@@ -1,0 +1,528 @@
+package com.bilipure.music.core.storage
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.bilipure.music.domain.model.ArticleFeedbackProfile
+import com.bilipure.music.domain.model.AudioQuality
+import com.bilipure.music.domain.model.DeepSeekModel
+import com.bilipure.music.domain.model.EqPreset
+import com.bilipure.music.domain.model.PlayMode
+import com.bilipure.music.domain.model.PlayerStyle
+import com.bilipure.music.domain.model.RoamMode
+import com.bilipure.music.ui.theme.AppLanguage
+import com.bilipure.music.ui.theme.AppThemeId
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+class AppPreferences(context: Context) {
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("bilipure_settings", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    private val _themeId = MutableStateFlow(loadInitialTheme())
+    val themeId: StateFlow<AppThemeId> = _themeId.asStateFlow()
+
+    private val _language = MutableStateFlow(
+        AppLanguage.fromId(prefs.getString(KEY_LANGUAGE, AppLanguage.ZH.id))
+    )
+    val language: StateFlow<AppLanguage> = _language.asStateFlow()
+
+    private fun loadInitialTheme(): AppThemeId = AppThemeId.fromId(prefs.getString(KEY_THEME, null))
+
+    private fun loadInitialPlayerStyle(): PlayerStyle {
+        if (!prefs.getBoolean(KEY_MIGRATED_PLAYER_STYLE_PW_V1, false)) {
+            prefs.edit()
+                .putBoolean(KEY_MIGRATED_PLAYER_STYLE_PW_V1, true)
+                .putString(KEY_PLAYER_STYLE, PlayerStyle.PURE_WHITE_CARD.id)
+                .apply()
+            return PlayerStyle.PURE_WHITE_CARD
+        }
+        return PlayerStyle.fromId(prefs.getString(KEY_PLAYER_STYLE, PlayerStyle.PURE_WHITE_CARD.id))
+    }
+
+    private val _playerStyle = MutableStateFlow(loadInitialPlayerStyle())
+    val playerStyle: StateFlow<PlayerStyle> = _playerStyle.asStateFlow()
+
+    private fun loadInitialAudioQuality(): AudioQuality {
+        val raw = prefs.getString(KEY_QUALITY, null)
+        if (!prefs.getBoolean(KEY_QUALITY_DEFAULT_192K_MIGRATED, false)) {
+            val migrated = if (raw.isNullOrBlank() || raw == AudioQuality.AUTO.id) {
+                AudioQuality.HIGH_192K
+            } else {
+                AudioQuality.fromId(raw)
+            }
+            prefs.edit()
+                .putString(KEY_QUALITY, migrated.id)
+                .putBoolean(KEY_QUALITY_DEFAULT_192K_MIGRATED, true)
+                .apply()
+            return migrated
+        }
+        return AudioQuality.fromId(raw ?: AudioQuality.HIGH_192K.id)
+    }
+
+    private val _audioQuality = MutableStateFlow(loadInitialAudioQuality())
+    val audioQuality: StateFlow<AudioQuality> = _audioQuality.asStateFlow()
+
+    private val _cleanTitleEnabled = MutableStateFlow(prefs.getBoolean(KEY_CLEAN_TITLE, true))
+    val cleanTitleEnabled: StateFlow<Boolean> = _cleanTitleEnabled.asStateFlow()
+
+    private val _showLyricTranslation = MutableStateFlow(prefs.getBoolean(KEY_LYRIC_TRANSLATION, true))
+    val showLyricTranslation: StateFlow<Boolean> = _showLyricTranslation.asStateFlow()
+
+    private val _autoPlayNext = MutableStateFlow(prefs.getBoolean(KEY_AUTO_PLAY_NEXT, true))
+    val autoPlayNext: StateFlow<Boolean> = _autoPlayNext.asStateFlow()
+
+    private val _volumeHapticEnabled = MutableStateFlow(prefs.getBoolean(KEY_VOLUME_HAPTIC, true))
+    val volumeHapticEnabled: StateFlow<Boolean> = _volumeHapticEnabled.asStateFlow()
+
+    private val _seekHapticEnabled = MutableStateFlow(prefs.getBoolean(KEY_SEEK_HAPTIC, true))
+    val seekHapticEnabled: StateFlow<Boolean> = _seekHapticEnabled.asStateFlow()
+
+    private val _autoAiLyrics = MutableStateFlow(prefs.getBoolean(KEY_AUTO_AI_LYRICS, true))
+    val autoAiLyrics: StateFlow<Boolean> = _autoAiLyrics.asStateFlow()
+
+    private val _ambientBgEnabled = MutableStateFlow(prefs.getBoolean(KEY_AMBIENT_BG, true))
+    val ambientBgEnabled: StateFlow<Boolean> = _ambientBgEnabled.asStateFlow()
+
+    private val _glassEffectEnabled = MutableStateFlow(prefs.getBoolean(KEY_GLASS_EFFECT, true))
+    val glassEffectEnabled: StateFlow<Boolean> = _glassEffectEnabled.asStateFlow()
+
+    private val _splashDurationMs = MutableStateFlow(
+        run {
+            if (!prefs.getBoolean(KEY_MIGRATED_SPLASH_2200_V1, false)) {
+                prefs.edit()
+                    .putInt(KEY_SPLASH_DURATION_MS, DEFAULT_SPLASH_DURATION_MS)
+                    .putBoolean(KEY_MIGRATED_SPLASH_2200_V1, true)
+                    .apply()
+                DEFAULT_SPLASH_DURATION_MS
+            } else {
+                prefs.getInt(KEY_SPLASH_DURATION_MS, DEFAULT_SPLASH_DURATION_MS).coerceIn(800, 4000)
+            }
+        }
+    )
+    val splashDurationMs: StateFlow<Int> = _splashDurationMs.asStateFlow()
+
+    private val _splashCustomImagePath = MutableStateFlow(prefs.getString(KEY_SPLASH_IMAGE_PATH, "").orEmpty())
+    val splashCustomImagePath: StateFlow<String> = _splashCustomImagePath.asStateFlow()
+
+    private val _splashCustomSlogan = MutableStateFlow(prefs.getString(KEY_SPLASH_SLOGAN, "").orEmpty())
+    val splashCustomSlogan: StateFlow<String> = _splashCustomSlogan.asStateFlow()
+
+    private val _splashShowLogo = MutableStateFlow(prefs.getBoolean(KEY_SPLASH_SHOW_LOGO, true))
+    val splashShowLogo: StateFlow<Boolean> = _splashShowLogo.asStateFlow()
+
+    private val _splashShowSlogan = MutableStateFlow(prefs.getBoolean(KEY_SPLASH_SHOW_SLOGAN, true))
+    val splashShowSlogan: StateFlow<Boolean> = _splashShowSlogan.asStateFlow()
+
+    private val _splashHapticEnabled = MutableStateFlow(prefs.getBoolean(KEY_SPLASH_HAPTIC, true))
+    val splashHapticEnabled: StateFlow<Boolean> = _splashHapticEnabled.asStateFlow()
+
+    private val _playMode = MutableStateFlow(
+        PlayMode.entries.getOrElse(prefs.getInt(KEY_PLAY_MODE, 0)) { PlayMode.SEQUENCE }
+    )
+    val playMode: StateFlow<PlayMode> = _playMode.asStateFlow()
+
+    private val _roamMode = MutableStateFlow(
+        RoamMode.fromId(prefs.getString(KEY_ROAM_MODE, RoamMode.BALANCED.id))
+    )
+    val roamMode: StateFlow<RoamMode> = _roamMode.asStateFlow()
+
+    private val _eqEnabled = MutableStateFlow(prefs.getBoolean(KEY_EQ_ENABLED, false))
+    val eqEnabled: StateFlow<Boolean> = _eqEnabled.asStateFlow()
+
+    private val _eqPreset = MutableStateFlow(
+        EqPreset.fromId(prefs.getString(KEY_EQ_PRESET, EqPreset.FLAT.id))
+    )
+    val eqPreset: StateFlow<EqPreset> = _eqPreset.asStateFlow()
+
+    // Auto-cache quota in MB (default 500 MB; 0 = disabled; stops caching new songs once reached)
+    private val _streamCacheLimitMb = MutableStateFlow(
+        prefs.getInt(KEY_STREAM_CACHE_LIMIT_MB, DEFAULT_STREAM_CACHE_LIMIT_MB).coerceIn(0, 20480)
+    )
+    val streamCacheLimitMb: StateFlow<Int> = _streamCacheLimitMb.asStateFlow()
+
+    private val _searchHistory = MutableStateFlow(loadSearchHistory())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
+    private val _playlistOrder = MutableStateFlow(loadPlaylistOrder())
+    val playlistOrder: StateFlow<List<String>> = _playlistOrder.asStateFlow()
+
+    private val _articleFeedback = MutableStateFlow(loadArticleFeedback())
+    val articleFeedback: StateFlow<ArticleFeedbackProfile> = _articleFeedback.asStateFlow()
+
+    private val _deepSeekApiKey = MutableStateFlow(prefs.getString(KEY_DEEPSEEK_API_KEY, "").orEmpty())
+    val deepSeekApiKey: StateFlow<String> = _deepSeekApiKey.asStateFlow()
+
+    private val _deepSeekBaseUrl = MutableStateFlow(
+        prefs.getString(KEY_DEEPSEEK_BASE_URL, DEFAULT_DEEPSEEK_BASE_URL).orEmpty()
+            .ifBlank { DEFAULT_DEEPSEEK_BASE_URL }
+    )
+    val deepSeekBaseUrl: StateFlow<String> = _deepSeekBaseUrl.asStateFlow()
+
+    private val _deepSeekModel = MutableStateFlow(
+        DeepSeekModel.fromId(prefs.getString(KEY_DEEPSEEK_MODEL, DeepSeekModel.V4_FLASH.id))
+    )
+    val deepSeekModel: StateFlow<DeepSeekModel> = _deepSeekModel.asStateFlow()
+
+    private val _deepSeekCustomModel = MutableStateFlow(
+        prefs.getString(KEY_DEEPSEEK_CUSTOM_MODEL, "").orEmpty()
+    )
+    val deepSeekCustomModel: StateFlow<String> = _deepSeekCustomModel.asStateFlow()
+
+    fun setTheme(theme: AppThemeId) {
+        val modeKey = if (theme.isDark) KEY_LAST_DARK_THEME else KEY_LAST_LIGHT_THEME
+        prefs.edit().putString(KEY_THEME, theme.id).putString(modeKey, theme.id).apply()
+        _themeId.value = theme
+    }
+
+    fun toggleDarkMode() {
+        val current = _themeId.value
+        val currentModeKey = if (current.isDark) KEY_LAST_DARK_THEME else KEY_LAST_LIGHT_THEME
+        val targetModeKey = if (current.isDark) KEY_LAST_LIGHT_THEME else KEY_LAST_DARK_THEME
+        val fallback = if (current.isDark) AppThemeId.PURE_WHITE_CARD else AppThemeId.DARK
+        val target = AppThemeId.fromId(prefs.getString(targetModeKey, fallback.id))
+        prefs.edit().putString(currentModeKey, current.id).apply()
+        setTheme(if (target.isDark != current.isDark) target else fallback)
+    }
+
+    fun setLanguage(lang: AppLanguage) {
+        _language.value = lang
+        prefs.edit().putString(KEY_LANGUAGE, lang.id).apply()
+    }
+
+    fun setPlayerStyle(style: PlayerStyle) {
+        _playerStyle.value = style
+        prefs.edit().putString(KEY_PLAYER_STYLE, style.id).apply()
+    }
+
+    fun setAudioQuality(quality: AudioQuality) {
+        _audioQuality.value = quality
+        prefs.edit().putString(KEY_QUALITY, quality.id).apply()
+    }
+
+    fun setCleanTitleEnabled(enabled: Boolean) {
+        _cleanTitleEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_CLEAN_TITLE, enabled).apply()
+    }
+
+    fun setShowLyricTranslation(enabled: Boolean) {
+        _showLyricTranslation.value = enabled
+        prefs.edit().putBoolean(KEY_LYRIC_TRANSLATION, enabled).apply()
+    }
+
+    fun setAutoPlayNext(enabled: Boolean) {
+        _autoPlayNext.value = enabled
+        prefs.edit().putBoolean(KEY_AUTO_PLAY_NEXT, enabled).apply()
+    }
+
+    fun setVolumeHapticEnabled(enabled: Boolean) {
+        _volumeHapticEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_VOLUME_HAPTIC, enabled).apply()
+    }
+
+    fun setSeekHapticEnabled(enabled: Boolean) {
+        _seekHapticEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_SEEK_HAPTIC, enabled).apply()
+    }
+
+    fun setAutoAiLyrics(enabled: Boolean) {
+        _autoAiLyrics.value = enabled
+        prefs.edit().putBoolean(KEY_AUTO_AI_LYRICS, enabled).apply()
+    }
+
+    fun setAmbientBgEnabled(enabled: Boolean) {
+        _ambientBgEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_AMBIENT_BG, enabled).apply()
+    }
+
+    fun setGlassEffectEnabled(enabled: Boolean) {
+        _glassEffectEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_GLASS_EFFECT, enabled).apply()
+    }
+
+    fun setSplashDurationMs(ms: Int) {
+        val clamped = ms.coerceIn(800, 4000)
+        _splashDurationMs.value = clamped
+        prefs.edit().putInt(KEY_SPLASH_DURATION_MS, clamped).apply()
+    }
+
+    fun setSplashCustomImagePath(path: String) {
+        _splashCustomImagePath.value = path
+        prefs.edit().putString(KEY_SPLASH_IMAGE_PATH, path).apply()
+    }
+
+    fun setSplashCustomSlogan(slogan: String) {
+        val clean = slogan.trim()
+        _splashCustomSlogan.value = clean
+        prefs.edit().putString(KEY_SPLASH_SLOGAN, clean).apply()
+    }
+
+    fun setSplashShowLogo(show: Boolean) {
+        _splashShowLogo.value = show
+        prefs.edit().putBoolean(KEY_SPLASH_SHOW_LOGO, show).apply()
+    }
+
+    fun setSplashShowSlogan(show: Boolean) {
+        _splashShowSlogan.value = show
+        prefs.edit().putBoolean(KEY_SPLASH_SHOW_SLOGAN, show).apply()
+    }
+
+    fun setSplashHapticEnabled(enabled: Boolean) {
+        _splashHapticEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_SPLASH_HAPTIC, enabled).apply()
+    }
+
+    fun setPlayMode(mode: PlayMode) {
+        _playMode.value = mode
+        prefs.edit().putInt(KEY_PLAY_MODE, mode.ordinal).apply()
+    }
+
+    fun setRoamMode(mode: RoamMode) {
+        _roamMode.value = mode
+        prefs.edit().putString(KEY_ROAM_MODE, mode.id).apply()
+    }
+
+    fun setEqEnabled(enabled: Boolean) {
+        _eqEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_EQ_ENABLED, enabled).apply()
+    }
+
+    fun setEqPreset(preset: EqPreset) {
+        _eqPreset.value = preset
+        prefs.edit().putString(KEY_EQ_PRESET, preset.id).apply()
+    }
+
+    fun saveCustomEqLevels(levels: List<Int>) {
+        prefs.edit().putString(KEY_EQ_CUSTOM_BANDS, levels.joinToString(",")).apply()
+    }
+
+    fun loadCustomEqLevels(): List<Int> {
+        val raw = prefs.getString(KEY_EQ_CUSTOM_BANDS, null) ?: return emptyList()
+        return raw.split(",").mapNotNull { it.trim().toIntOrNull() }
+    }
+
+    fun addSearchQuery(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return
+        val updated = (listOf(trimmed) + _searchHistory.value.filterNot { it.equals(trimmed, ignoreCase = true) })
+            .take(15)
+        _searchHistory.value = updated
+        prefs.edit().putString(KEY_SEARCH_HISTORY, json.encodeToString(updated)).apply()
+    }
+
+    fun removeSearchQuery(query: String) {
+        val updated = _searchHistory.value.filterNot { it == query }
+        _searchHistory.value = updated
+        prefs.edit().putString(KEY_SEARCH_HISTORY, json.encodeToString(updated)).apply()
+    }
+
+    fun clearSearchHistory() {
+        _searchHistory.value = emptyList()
+        prefs.edit().remove(KEY_SEARCH_HISTORY).apply()
+    }
+
+    fun setPlaylistOrder(keys: List<String>) {
+        val clean = keys.distinct()
+        _playlistOrder.value = clean
+        prefs.edit().putString(KEY_PLAYLIST_ORDER, json.encodeToString(clean)).apply()
+    }
+
+    private fun loadPlaylistOrder(): List<String> {
+        val raw = prefs.getString(KEY_PLAYLIST_ORDER, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    fun setDeepSeekConfig(
+        apiKey: String,
+        baseUrl: String,
+        model: DeepSeekModel,
+        customModelId: String = "",
+    ) {
+        val cleanKey = apiKey.trim()
+        val cleanUrl = baseUrl.trim().trimEnd('/').ifBlank { DEFAULT_DEEPSEEK_BASE_URL }
+        val cleanCustom = customModelId.trim()
+        _deepSeekApiKey.value = cleanKey
+        _deepSeekBaseUrl.value = cleanUrl
+        _deepSeekModel.value = model
+        _deepSeekCustomModel.value = cleanCustom
+        prefs.edit()
+            .putString(KEY_DEEPSEEK_API_KEY, cleanKey)
+            .putString(KEY_DEEPSEEK_BASE_URL, cleanUrl)
+            .putString(KEY_DEEPSEEK_MODEL, model.id)
+            .putString(KEY_DEEPSEEK_CUSTOM_MODEL, cleanCustom)
+            .apply()
+    }
+
+    fun effectiveDeepSeekModelId(): String =
+        _deepSeekCustomModel.value.trim().ifBlank { _deepSeekModel.value.id }
+
+    fun effectiveDeepSeekModelLabel(): String =
+        _deepSeekCustomModel.value.trim().ifBlank { _deepSeekModel.value.displayName }
+
+    fun hasDeepSeekKey(): Boolean = _deepSeekApiKey.value.isNotBlank()
+
+    fun saveExternalSessionJson(platformId: String, rawJson: String) {
+        prefs.edit().putString("$KEY_EXTERNAL_SESSION_PREFIX$platformId", rawJson).apply()
+    }
+
+    fun loadExternalSessionJson(platformId: String): String? =
+        prefs.getString("$KEY_EXTERNAL_SESSION_PREFIX$platformId", null)?.takeIf { it.isNotBlank() }
+
+    fun clearExternalSessionJson(platformId: String) {
+        prefs.edit().remove("$KEY_EXTERNAL_SESSION_PREFIX$platformId").apply()
+    }
+
+    private fun loadSearchHistory(): List<String> {
+        val raw = prefs.getString(KEY_SEARCH_HISTORY, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun loadArticleFeedback(): ArticleFeedbackProfile {
+        val raw = prefs.getString(KEY_ARTICLE_FEEDBACK, null) ?: return ArticleFeedbackProfile()
+        return runCatching { json.decodeFromString<ArticleFeedbackProfile>(raw) }
+            .getOrDefault(ArticleFeedbackProfile())
+    }
+
+    private fun persistArticleFeedback(profile: ArticleFeedbackProfile) {
+        _articleFeedback.value = profile
+        prefs.edit().putString(KEY_ARTICLE_FEEDBACK, json.encodeToString(profile)).apply()
+    }
+
+    fun applyArticleFeedback(
+        hideArticleId: Long? = null,
+        addLikedTags: List<String> = emptyList(),
+        addLikedAuthors: List<String> = emptyList(),
+        addDislikedTags: List<String> = emptyList(),
+        addDislikedAuthors: List<String> = emptyList(),
+        addDislikedReasons: List<String> = emptyList(),
+        addMutedKeyword: String? = null,
+    ) {
+        val cur = _articleFeedback.value
+        val cleanLikedTags = addLikedTags.map { it.trim() }.filter { it.isNotBlank() }
+        val cleanLikedAuthors = addLikedAuthors.map { it.trim() }.filter { it.isNotBlank() }
+        val cleanDislikedTags = addDislikedTags.map { it.trim() }.filter { it.isNotBlank() }
+        val cleanDislikedAuthors = addDislikedAuthors.map { it.trim() }.filter { it.isNotBlank() }
+        val cleanReasons = addDislikedReasons.map { it.trim() }.filter { it.isNotBlank() }
+        val cleanKeyword = addMutedKeyword?.trim()?.take(20)?.takeIf { it.isNotBlank() }
+
+        val newLikedTags = (cleanLikedTags + cur.likedTags.filterNot { it in cleanDislikedTags }).distinct().take(24)
+        val newLikedAuthors = (cleanLikedAuthors + cur.likedAuthors.filterNot { it in cleanDislikedAuthors }).distinct().take(20)
+        val newDislikedTags = (cleanDislikedTags + cur.dislikedTags.filterNot { it in cleanLikedTags }).distinct().take(24)
+        val newDislikedAuthors = (cleanDislikedAuthors + cur.dislikedAuthors.filterNot { it in cleanLikedAuthors }).distinct().take(24)
+        val newReasons = (cleanReasons + cur.dislikedReasons).distinct().take(12)
+        val newKeywords = (listOfNotNull(cleanKeyword) + cur.mutedKeywords).distinct().take(30)
+        val newHidden = (listOfNotNull(hideArticleId) + cur.hiddenArticleIds).distinct().take(120)
+
+        persistArticleFeedback(
+            ArticleFeedbackProfile(
+                likedTags = newLikedTags,
+                likedAuthors = newLikedAuthors,
+                dislikedTags = newDislikedTags,
+                dislikedAuthors = newDislikedAuthors,
+                mutedKeywords = newKeywords,
+                dislikedReasons = newReasons,
+                hiddenArticleIds = newHidden,
+            )
+        )
+    }
+
+    fun removeArticleFeedbackItem(
+        likedTag: String? = null,
+        dislikedTag: String? = null,
+        dislikedAuthor: String? = null,
+        mutedKeyword: String? = null,
+    ) {
+        val cur = _articleFeedback.value
+        persistArticleFeedback(
+            cur.copy(
+                likedTags = if (likedTag != null) cur.likedTags.filterNot { it == likedTag } else cur.likedTags,
+                dislikedTags = if (dislikedTag != null) cur.dislikedTags.filterNot { it == dislikedTag } else cur.dislikedTags,
+                dislikedAuthors = if (dislikedAuthor != null) cur.dislikedAuthors.filterNot { it == dislikedAuthor } else cur.dislikedAuthors,
+                mutedKeywords = if (mutedKeyword != null) cur.mutedKeywords.filterNot { it == mutedKeyword } else cur.mutedKeywords,
+            )
+        )
+    }
+
+    fun clearArticleFeedback() {
+        persistArticleFeedback(ArticleFeedbackProfile())
+    }
+
+    // Persistent sliding window of recently seen Bilibili column / dynamic IDs (prevents repeat posts!)
+    @Volatile
+    private var cachedSeenArticleIds: List<Long> = loadSeenArticleIds()
+
+    private fun loadSeenArticleIds(): List<Long> {
+        val raw = prefs.getString(KEY_SEEN_ARTICLE_IDS, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<Long>>(raw) }.getOrDefault(emptyList())
+    }
+
+    fun getSeenArticleIds(): Set<Long> = cachedSeenArticleIds.toSet()
+
+    fun recordSeenArticleIds(ids: Collection<Long>) {
+        if (ids.isEmpty()) return
+        val merged = (ids.filter { it > 0L } + cachedSeenArticleIds)
+            .distinct()
+            .take(450)
+        cachedSeenArticleIds = merged
+        prefs.edit().putString(KEY_SEEN_ARTICLE_IDS, json.encodeToString(merged)).apply()
+    }
+
+    fun setStreamCacheLimitMb(limitMb: Int) {
+        val clamped = limitMb.coerceIn(0, 20480)
+        _streamCacheLimitMb.value = clamped
+        prefs.edit().putInt(KEY_STREAM_CACHE_LIMIT_MB, clamped).apply()
+    }
+
+    fun clearSeenArticleIds() {
+        cachedSeenArticleIds = emptyList()
+        prefs.edit().remove(KEY_SEEN_ARTICLE_IDS).apply()
+    }
+
+    companion object {
+        private const val KEY_THEME = "theme_id"
+        private const val KEY_LAST_LIGHT_THEME = "last_light_theme_id"
+        private const val KEY_LAST_DARK_THEME = "last_dark_theme_id"
+        private const val KEY_LANGUAGE = "app_language"
+        private const val KEY_MIGRATED_MAJOR_OBSIDIAN_V1 = "migrated_major_obsidian_v1"
+        private const val KEY_MIGRATED_PLAYER_STYLE_PW_V1 = "migrated_player_style_pw_v1"
+        private const val KEY_PLAYER_STYLE = "player_style"
+        private const val KEY_QUALITY = "audio_quality"
+        private const val KEY_QUALITY_DEFAULT_192K_MIGRATED = "audio_quality_default_192k_v1"
+        private const val KEY_CLEAN_TITLE = "clean_title_enabled"
+        private const val KEY_LYRIC_TRANSLATION = "show_lyric_translation"
+        private const val KEY_AUTO_PLAY_NEXT = "auto_play_next"
+        private const val KEY_VOLUME_HAPTIC = "volume_haptic_enabled"
+        private const val KEY_SEEK_HAPTIC = "seek_haptic_enabled"
+        private const val KEY_AUTO_AI_LYRICS = "auto_ai_lyrics"
+        private const val KEY_AMBIENT_BG = "ambient_bg_enabled"
+        private const val KEY_GLASS_EFFECT = "glass_effect_enabled"
+        private const val KEY_SPLASH_DURATION_MS = "splash_duration_ms"
+        private const val KEY_MIGRATED_SPLASH_2200_V1 = "migrated_splash_2200_v1"
+        const val DEFAULT_SPLASH_DURATION_MS = 2200
+        private const val KEY_SPLASH_IMAGE_PATH = "splash_custom_image_path"
+        private const val KEY_SPLASH_SLOGAN = "splash_custom_slogan"
+        private const val KEY_SPLASH_SHOW_LOGO = "splash_show_logo"
+        private const val KEY_SPLASH_SHOW_SLOGAN = "splash_show_slogan"
+        private const val KEY_SPLASH_HAPTIC = "splash_haptic_enabled"
+        private const val KEY_PLAY_MODE = "play_mode"
+        private const val KEY_ROAM_MODE = "roam_mode"
+        private const val KEY_EQ_ENABLED = "eq_enabled"
+        private const val KEY_EQ_PRESET = "eq_preset"
+        private const val KEY_EQ_CUSTOM_BANDS = "eq_custom_bands"
+        private const val KEY_SEARCH_HISTORY = "search_history"
+        private const val KEY_PLAYLIST_ORDER = "mine_playlist_order"
+        private const val KEY_DEEPSEEK_API_KEY = "deepseek_api_key"
+        private const val KEY_DEEPSEEK_BASE_URL = "deepseek_base_url"
+        private const val KEY_DEEPSEEK_MODEL = "deepseek_model"
+        private const val KEY_DEEPSEEK_CUSTOM_MODEL = "deepseek_custom_model"
+        private const val KEY_EXTERNAL_SESSION_PREFIX = "external_music_session_"
+        private const val KEY_ARTICLE_FEEDBACK = "bili_article_feedback_profile"
+        private const val KEY_SEEN_ARTICLE_IDS = "bili_seen_article_ids_v1"
+        private const val KEY_STREAM_CACHE_LIMIT_MB = "stream_cache_limit_mb_v1"
+        const val DEFAULT_STREAM_CACHE_LIMIT_MB = 500
+        const val DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
+    }
+}
