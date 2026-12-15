@@ -289,7 +289,7 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        text = "Lite Music 1.0.0 · Android",
+                        text = "Lite Music 1.1.0 · Android",
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                         color = palette.textMuted,
                     )
@@ -811,7 +811,7 @@ fun SettingsScreen(
                 SettingsNavRow(
                     icon = Icons.Rounded.Info,
                     title = tr("关于应用", "About Lite Music"),
-                    subtitle = tr("Lite Music 1.0.0 · 原生 Kotlin + Compose", "Lite Music 1.0.0 · Native Kotlin & Compose"),
+                    subtitle = tr("Lite Music 1.1.0 · 原生 Kotlin + Compose", "Lite Music 1.1.0 · Native Kotlin & Compose"),
                     onClick = { infoDialogType = SettingsInfoDialogType.ABOUT },
                 )
                 SettingsNavRow(
@@ -1531,12 +1531,12 @@ fun SettingsScreen(
     infoDialogType?.let { type ->
         val (dialogTitle, dialogBody) = when (type) {
             SettingsInfoDialogType.ABOUT -> tr("关于 Lite Music", "About Lite Music") to tr(
-                "Lite Music v1.0.0 (Android)\n\n原生 Kotlin + Jetpack Compose + Media3 打造的极简高音质 B 站音乐播放器。\n\n支持 WBI 签名与 DASH Hi-Res / 杜比音频流、多源同步双语歌词、三大视觉播放页（纯白卡片 / 经典黑胶 / 纯白黑胶），以及 DeepSeek V4 Flash / V4 Pro 驱动的首页歌单定制、跨平台歌单匹配、单曲精确锁源与 AI 识词。",
-                "Lite Music v1.0.0 (Android)\n\nA native Kotlin + Jetpack Compose + Media3 hi-fi Bilibili music player.\n\nFeatures WBI-signed DASH Hi-Res & Dolby Atmos streaming, multi-source synced bilingual lyrics, three player visual styles (Ambient Cover / Dark Vinyl / Pure White Vinyl), and DeepSeek V4 Flash / V4 Pro powered curation, cross-platform playlist matching, precision source locking, and AI lyric recognition.",
+                "Lite Music v1.1.0 (Android)\n\n原生 Kotlin + Jetpack Compose + Media3 打造的极简高音质 B 站音乐与轻视听客户端。\n\n支持 WBI 签名与 DASH Hi-Res / 杜比音频流、多源同步双语歌词、三大视觉播放页（纯白卡片 / 经典黑胶 / 纯白黑胶）、首页下拉二楼「小电视」原生视频与实时弹幕、独立图文帖子专栏与搜索，以及 DeepSeek / 多平台 AI 驱动的智能推荐与跨平台歌单匹配。",
+                "Lite Music v1.1.0 (Android)\n\nA native Kotlin + Jetpack Compose + Media3 hi-fi Bilibili music & light media client.\n\nFeatures WBI-signed DASH Hi-Res & Dolby Atmos streaming, synced bilingual lyrics, three player visual styles, pull-down 'Little TV' native video space with live danmaku & aspect ratio control, Bilibili article column with dedicated search, and DeepSeek / multi-provider AI curation and playlist matching.",
             )
             SettingsInfoDialogType.CHANGELOG -> tr("更新日志", "Changelog") to tr(
-                "• v1.0.0 Lite 曜石旗舰版\n  - 全新 Lite Music 品牌标识与「Lite 曜石 / 澄明浅色」双视觉主题体系\n  - 新增全英文界面切换、自定义开屏画面与深度 APK 瘦身优化\n  - 基于 Stitch Obsidian Glass 全量重绘播放页、评论区、首页、歌单、我的与设置\n  - 首页接入 B 站官方音乐热度榜、DeepSeek AI 歌单定制与下拉刷新\n  - 「歌单」页支持网易云/QQ 歌单批量匹配与单曲精确锁源，切页不丢失进度",
-                "• v1.0.0 Lite Obsidian Edition\n  - Rebranded to Lite Music with a clean simplified soundwave icon\n  - Added full English UI switcher, custom splash studio & APK size optimization\n  - Full Stitch Obsidian Glass redesign across Player, Comments, Home, Match, Library & Settings\n  - Official Bilibili Music Top Charts, DeepSeek AI curation & pull-to-refresh\n  - Persistent cross-platform playlist matcher, exact track lock-on & long-press playlist sorting",
+                "• v1.1.0 小电视视频空间与帖子专栏升级\n  - 新增首页纯白卡片下拉二楼「小电视」视频空间（主页 / 二次元 / 学习 / 初音未来四分区）\n  - 新增原生 Media3 DASH 视频播放页，支持 5 档画面比例调节（适应 / 铺满 / 拉伸 / 16:9 / 4:3），彻底修复横屏画面拉扁变形\n  - 新增 B 站实时弹幕渲染、弹幕一键开关及 B 站风弹幕调节面板（显示区域 / 字体大小 / 不透明度 / 滚动速度）\n  - 帖子专栏新增独立「帖子搜索页」（含独立搜索历史与热门帖子直达）\n  - 帖子专栏视觉精简：新增头像框与黄蓝认证闪电角标、长方形 Lv 等级铭牌、极简文字分区栏与精细卡片排版\n\n• v1.0.0 首次开源正式版\n  - 原生 Kotlin + Compose 打造，支持游客听歌、跨平台歌单匹配、双语歌词、自动缓存与独立下载、图文阅读与多平台 AI 配置",
+                "• v1.1.0 Little TV Video Space & Post Column Upgrade\n  - Added pull-down second-floor 'Little TV' video feed (Home / ACG / Study / Hatsune Miku)\n  - Added native Media3 DASH video player with 5 aspect-ratio modes (Fit / Crop / Fill / 16:9 / 4:3), fixing landscape stretching\n  - Added real-time Bilibili danmaku renderer, quick toggle, and Bilibili-style settings panel (area / font size / opacity / speed)\n  - Added dedicated Post Search screen with independent search history & quick topic tags\n  - Refined Post Column UI with avatar frames, verification badges, rectangular Lv badges & compact minimalist tab bar\n\n• v1.0.0 Initial Open-Source Release\n  - Guest-ready Bilibili audio player, cross-platform playlist sync, bilingual lyrics, auto-cache & downloads, article reader, and multi-provider AI setup",
             )
             SettingsInfoDialogType.PRIVACY -> tr("隐私政策", "Privacy Policy") to tr(
                 "Lite Music 高度重视你的隐私与数据主权：\n\n• 你的播放历史、本地歌单、离线缓存文件、B 站登录 Cookie 与 DeepSeek API Key 均仅保存在本机应用私有目录，不会上传至任何第三方中转服务器。\n• 仅在你主动使用 AI 推荐、歌单匹配或 AI 识词时，相关歌曲标题与歌单摘要才会直接发送至你所配置的 DeepSeek 官方或自定义接口。\n• 你可以随时在「设置 → 数据管理」或「退出账号」中一键彻底清除本机数据。",

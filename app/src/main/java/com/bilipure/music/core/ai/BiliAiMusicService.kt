@@ -18,6 +18,7 @@ import com.bilipure.music.domain.model.ArticleCurationResult
 import com.bilipure.music.domain.model.ArticleFeedbackProfile
 import com.bilipure.music.domain.model.ArticleTopicTab
 import com.bilipure.music.domain.model.BiliArticleItem
+import com.bilipure.music.domain.model.BiliVideoItem
 import com.bilipure.music.domain.model.ExactMatchResult
 import com.bilipure.music.domain.model.ExactVersionPref
 import com.bilipure.music.domain.model.HomeAiCurationResult
@@ -25,7 +26,9 @@ import com.bilipure.music.domain.model.HomeCuratedPlaylist
 import com.bilipure.music.domain.model.HomeMoodTab
 import com.bilipure.music.domain.model.ImportedPlaylist
 import com.bilipure.music.domain.model.ImportedSong
+import com.bilipure.music.domain.model.LittleTvTab
 import com.bilipure.music.domain.model.Track
+import com.bilipure.music.domain.model.VideoCurationResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -165,6 +168,314 @@ class BiliAiMusicService(
             topicReservoirs.remove(topic)
             activePrefetchJobs.remove(topic)?.cancel()
         }
+    }
+
+    // =========================================================================
+    // Little TV (小电视) — 15-Video Rolling Reservoir & Curation Engine
+    // =========================================================================
+
+    private class VideoTabReservoir(
+        var nextRecallPage: Int = 1,
+        var summaryHint: String = "",
+        var usedAi: Boolean = false,
+        var updatedAtMs: Long = System.currentTimeMillis(),
+        val queue: ArrayDeque<BiliVideoItem> = ArrayDeque(),
+    )
+
+    private val videoReservoirs = ConcurrentHashMap<LittleTvTab, VideoTabReservoir>()
+    private val activeVideoPrefetchJobs = ConcurrentHashMap<LittleTvTab, Job>()
+    private val videoRefillMutex = Mutex()
+
+    fun invalidateVideoPrefetch(tab: LittleTvTab? = null) {
+        if (tab == null) {
+            videoReservoirs.clear()
+            activeVideoPrefetchJobs.values.forEach { it.cancel() }
+            activeVideoPrefetchJobs.clear()
+        } else {
+            videoReservoirs.remove(tab)
+            activeVideoPrefetchJobs.remove(tab)?.cancel()
+        }
+    }
+
+    fun popVideoReservoirBatch(
+        tab: LittleTvTab,
+        count: Int = VIDEO_PAGE_SIZE,
+        activeBvids: Set<String> = emptySet(),
+    ): Pair<Int, VideoCurationResult>? {
+        val reservoir = videoReservoirs[tab] ?: return null
+        synchronized(reservoir) {
+            if (System.currentTimeMillis() - reservoir.updatedAtMs > 12 * 60 * 1000L) {
+                reservoir.queue.clear()
+                return null
+            }
+            val picked = ArrayList<BiliVideoItem>(count)
+            val seenTitles = HashSet<String>()
+            while (picked.size < count && reservoir.queue.isNotEmpty()) {
+                val item = reservoir.queue.removeFirst()
+                if (item.bvid in activeBvids) continue
+                val tKey = normalizeTitleForDedup(item.title)
+                if (tKey.length >= 6 && !seenTitles.add(tKey)) continue
+                picked += item
+            }
+            if (picked.size < (count / 2).coerceAtLeast(5)) {
+                for (i in picked.lastIndex downTo 0) {
+                    reservoir.queue.addFirst(picked[i])
+                }
+                return null
+            }
+            val pageMark = reservoir.nextRecallPage
+            return pageMark to VideoCurationResult(
+                videos = picked,
+                summaryHint = reservoir.summaryHint,
+                usedAi = reservoir.usedAi,
+                hasMore = true,
+            )
+        }
+    }
+
+    fun ensureVideoReservoirFilled(
+        tab: LittleTvTab,
+        startPage: Int = 1,
+        seenBvids: Set<String> = emptySet(),
+        targetPoolSize: Int = VIDEO_RESERVOIR_TARGET,
+    ) {
+        val reservoir = videoReservoirs.computeIfAbsent(tab) {
+            VideoTabReservoir(nextRecallPage = startPage.coerceAtLeast(1))
+        }
+        val currentSize = synchronized(reservoir) {
+            if (reservoir.nextRecallPage < startPage) reservoir.nextRecallPage = startPage
+            reservoir.queue.size
+        }
+        if (currentSize >= targetPoolSize) return
+        if (activeVideoPrefetchJobs[tab]?.isActive == true) return
+
+        val job = prefetchScope.launch {
+            try {
+                var rounds = 0
+                while (rounds < 2) {
+                    if (biliApi.isRiskControlActive()) break
+                    val (sizeNow, pageToFetch, queuedBvids, queuedTitles) = synchronized(reservoir) {
+                        val bvids = reservoir.queue.map { it.bvid }.toSet()
+                        val titles = reservoir.queue.map { normalizeTitleForDedup(it.title) }.filter { it.length >= 6 }.toSet()
+                        Quad4(reservoir.queue.size, reservoir.nextRecallPage, bvids, titles)
+                    }
+                    if (sizeNow >= targetPoolSize) break
+                    if (rounds > 0) {
+                        delay(2_200L)
+                        if (biliApi.isRiskControlActive()) break
+                    }
+                    rounds++
+
+                    val batch = videoRefillMutex.withLock {
+                        if (biliApi.isRiskControlActive()) null
+                        else runCatching {
+                            curateLittleTvVideos(
+                                tab = tab,
+                                page = pageToFetch,
+                                excludeBvids = seenBvids + queuedBvids,
+                                activeBvids = queuedBvids,
+                                targetCount = targetPoolSize - sizeNow,
+                                isBackgroundPrefetch = true,
+                            )
+                        }.getOrNull()
+                    } ?: break
+
+                    if (batch.videos.isEmpty()) break
+                    val addedCount = synchronized(reservoir) {
+                        val existingBvids = reservoir.queue.map { it.bvid }.toHashSet()
+                        val existingTitles = queuedTitles.toHashSet()
+                        var added = 0
+                        for (v in batch.videos) {
+                            if (reservoir.queue.size >= targetPoolSize) break
+                            if (!existingBvids.add(v.bvid)) continue
+                            val tKey = normalizeTitleForDedup(v.title)
+                            if (tKey.length >= 6 && !existingTitles.add(tKey)) continue
+                            reservoir.queue.addLast(v)
+                            added++
+                        }
+                        reservoir.nextRecallPage = if (pageToFetch >= 20) 1 else pageToFetch + 1
+                        if (batch.summaryHint.isNotBlank()) reservoir.summaryHint = batch.summaryHint
+                        reservoir.usedAi = batch.usedAi
+                        reservoir.updatedAtMs = System.currentTimeMillis()
+                        added
+                    }
+                    if (addedCount == 0) break
+                }
+            } finally {
+                activeVideoPrefetchJobs.remove(tab)
+            }
+        }
+        activeVideoPrefetchJobs[tab] = job
+    }
+
+    private data class Quad4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+
+    /**
+     * Same multi-channel recall + strict anti-duplicate + DeepSeek compact curation (or guest random mode)
+     * as the article column engine, tuned for the 4 Little TV tabs (`主页 / 二次元 / 学习 / 初音未来`)
+     * with a lightweight 15-video pool.
+     */
+    suspend fun curateLittleTvVideos(
+        tab: LittleTvTab,
+        page: Int = 1,
+        excludeBvids: Set<String> = emptySet(),
+        activeBvids: Set<String> = emptySet(),
+        targetCount: Int = VIDEO_PAGE_SIZE,
+        isBackgroundPrefetch: Boolean = false,
+    ): VideoCurationResult = coroutineScope {
+        val isGuestRandom = !biliApi.isBiliLoggedIn()
+        val safePage = if (isGuestRandom) (1..10).random() else page.coerceAtLeast(1)
+        val softExclude = excludeBvids + activeBvids
+
+        fun deduplicateVideos(list: List<BiliVideoItem>, maxPerAuthor: Int = 2): List<BiliVideoItem> {
+            val seenBv = HashSet<String>()
+            val seenTitle = HashSet<String>()
+            val authorCounts = HashMap<String, Int>()
+            val out = ArrayList<BiliVideoItem>(list.size)
+            for (v in list) {
+                if (v.bvid.isBlank() || v.coverUrl.isBlank()) continue
+                if (v.durationSec in 1..15) continue // Skip ultra-short ad clips
+                if (!seenBv.add(v.bvid)) continue
+                val tKey = normalizeTitleForDedup(v.title)
+                if (tKey.length >= 6 && !seenTitle.add(tKey)) continue
+                val aKey = v.authorMid.takeIf { it > 0L }?.toString() ?: v.authorName.lowercase()
+                val cur = authorCounts[aKey] ?: 0
+                if (cur >= maxPerAuthor) continue
+                authorCounts[aKey] = cur + 1
+                out += v
+            }
+            return out
+        }
+
+        val primaryDef = async {
+            withTimeoutOrNull(4500L) {
+                runCatching {
+                    when (tab) {
+                        LittleTvTab.HOME -> biliApi.getVideoHomeFeed(page = safePage)
+                        LittleTvTab.ACG -> biliApi.getVideoRegionFeed(regionRid = 1, page = safePage)
+                        LittleTvTab.STUDY -> biliApi.getVideoRegionFeed(regionRid = 36, page = safePage)
+                        LittleTvTab.MIKU -> {
+                            val q = if (isGuestRandom) tab.seedQueries.random()
+                            else tab.seedQueries[(safePage - 1) % tab.seedQueries.size]
+                            val orders = listOf("totalrank", "click", "pubdate", "stow")
+                            biliApi.searchVideos(
+                                keyword = q,
+                                page = ((safePage - 1) % 10) + 1,
+                                order = orders[safePage % orders.size],
+                            )
+                        }
+                    }
+                }.getOrDefault(emptyList())
+            }.orEmpty()
+        }
+
+        val secondaryDef = async {
+            withTimeoutOrNull(4500L) {
+                runCatching {
+                    val pool = tab.seedQueries
+                    val pickedQuery = if (isGuestRandom) pool.random()
+                    else pool[(safePage + 1) % pool.size]
+                    val orders = listOf("totalrank", "click", "pubdate")
+                    biliApi.searchVideos(
+                        keyword = pickedQuery,
+                        page = ((safePage - 1) % 8) + 1,
+                        order = orders[(safePage + 1) % orders.size],
+                    )
+                }.getOrDefault(emptyList())
+            }.orEmpty()
+        }
+
+        val rawPool = buildList {
+            addAll(primaryDef.await())
+            if (!isBackgroundPrefetch || size < targetCount + 4) {
+                addAll(secondaryDef.await())
+            }
+        }
+
+        var fresh = deduplicateVideos(rawPool.filterNot { it.bvid in softExclude })
+        if (fresh.size < targetCount) {
+            fresh = deduplicateVideos(fresh + rawPool.filterNot { it.bvid in activeBvids })
+        }
+        if (fresh.isEmpty()) {
+            return@coroutineScope VideoCurationResult(
+                videos = emptyList(),
+                summaryHint = "暂时没有拉取到新的视频，下拉刷新试试",
+                usedAi = false,
+                hasMore = false,
+            )
+        }
+
+        if (isGuestRandom) {
+            val randomized = fresh.shuffled().take(targetCount)
+            return@coroutineScope VideoCurationResult(
+                videos = randomized,
+                summaryHint = "游客随机推送 · 已为你挑选 ${randomized.size} 个 B 站视频",
+                usedAi = false,
+                hasMore = true,
+            )
+        }
+
+        // Local quality ranking
+        val ranked = fresh.sortedByDescending { v ->
+            var s = 0L
+            s += (v.viewCount / 2500L).coerceAtMost(80L)
+            s += (v.likeCount / 200L).coerceAtMost(60L)
+            if (v.durationSec in 90..3600) s += 25L
+            if (v.authorAvatar.isNotBlank()) s += 10L
+            s
+        }.take(24)
+
+        if (!deepSeek.isConfigured() || isBackgroundPrefetch) {
+            val picked = ranked.take(targetCount)
+            return@coroutineScope VideoCurationResult(
+                videos = picked,
+                summaryHint = "已为你精选 ${picked.size} 个「${tab.label}」视频",
+                usedAi = false,
+                hasMore = true,
+            )
+        }
+
+        val candLines = ranked.mapIndexed { idx, v ->
+            "${idx + 1}. bv=${v.bvid} | ${v.title.take(44)} | UP:${v.authorName} | 播:${v.viewCount} | 时长:${v.durationSec}s"
+        }.joinToString("\n")
+        val sysPrompt = """
+你是「小电视」B 站视频精选主编。从候选中剔除低质水视频与重复题材，挑出恰好 $targetCount 个（不足则全选）最值得看的高质量视频并排序。
+当前分区：${tab.label}。只能选择候选已有 bv，不得编造或重复。
+严格输出极简 JSON：{"h":"10~18字导语","p":[["BV号","2~4字标签"]]}
+        """.trimIndent()
+        val aiObj = withTimeoutOrNull(3600L) {
+            runCatching {
+                deepSeek.chatJson(sysPrompt, "候选视频：\n$candLines", maxTokens = 280)
+            }.getOrNull()
+        }
+        if (aiObj != null) {
+            val byBv = ranked.associateBy { it.bvid }
+            val picks = (aiObj["p"].asArr() ?: emptyList()).mapNotNull { el ->
+                val tuple = el.asArr() ?: return@mapNotNull null
+                val bv = tuple.getOrNull(0)?.asPrim()?.contentOrNull?.trim().orEmpty()
+                val base = byBv[bv] ?: return@mapNotNull null
+                val tag = tuple.getOrNull(1)?.asPrim()?.contentOrNull?.trim().orEmpty().take(8)
+                base.copy(aiTag = tag)
+            }.distinctBy { it.bvid }
+            if (picks.isNotEmpty()) {
+                val used = picks.map { it.bvid }.toHashSet()
+                val finalList = (picks + ranked.filterNot { it.bvid in used }).take(targetCount)
+                return@coroutineScope VideoCurationResult(
+                    videos = finalList,
+                    summaryHint = aiObj.str("h").ifBlank { "DeepSeek 已为你精选 ${finalList.size} 个视频" },
+                    usedAi = true,
+                    hasMore = true,
+                )
+            }
+        }
+
+        val fallback = ranked.take(targetCount)
+        VideoCurationResult(
+            videos = fallback,
+            summaryHint = "已为你整理 ${fallback.size} 个「${tab.label}」视频",
+            usedAi = false,
+            hasMore = true,
+        )
     }
 
     /**
@@ -2161,6 +2472,8 @@ class BiliAiMusicService(
     companion object {
         const val COLUMN_PAGE_SIZE = 15
         const val COLUMN_RESERVOIR_TARGET = 90
+        const val VIDEO_PAGE_SIZE = 10
+        const val VIDEO_RESERVOIR_TARGET = 15
         const val SONY_MUSIC_CHINA_MID: Long = 486906719L
         const val UNIVERSAL_MUSIC_CHINA_MID: Long = 669334488L
 

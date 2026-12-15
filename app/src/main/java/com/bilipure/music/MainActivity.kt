@@ -83,6 +83,7 @@ import com.bilipure.music.domain.model.BiliArticleItem
 import com.bilipure.music.domain.model.BiliFavFolder
 import com.bilipure.music.domain.model.BiliFollowing
 import com.bilipure.music.domain.model.BiliUser
+import com.bilipure.music.domain.model.BiliVideoItem
 import com.bilipure.music.domain.model.HomeCuratedPlaylist
 import com.bilipure.music.domain.model.HomeMoodTab
 import com.bilipure.music.domain.model.Playlist
@@ -104,6 +105,7 @@ import com.bilipure.music.ui.components.VideoCommentsSheet
 import com.bilipure.music.ui.components.WhiteCardCompactMiniPlayerPill
 import com.bilipure.music.ui.components.WhiteCardFloatingDock
 import com.bilipure.music.ui.screens.AiMatchScreen
+import com.bilipure.music.ui.screens.ArticleSearchScreen
 import com.bilipure.music.ui.screens.ArtistDetailScreen
 import com.bilipure.music.ui.screens.BiliArticleColumnScreen
 import com.bilipure.music.ui.screens.BiliArticleReaderScreen
@@ -112,6 +114,8 @@ import com.bilipure.music.ui.screens.CollectionDetailScreen
 import com.bilipure.music.ui.screens.FollowingsScreen
 import com.bilipure.music.ui.screens.HomeScreen
 import com.bilipure.music.ui.screens.LibraryScreen
+import com.bilipure.music.ui.screens.LittleTvFeedScreen
+import com.bilipure.music.ui.screens.LittleTvPlayerScreen
 import com.bilipure.music.ui.screens.LocalPlaylistsListScreen
 import com.bilipure.music.ui.screens.NowPlayingScreen
 import com.bilipure.music.ui.screens.PureWhiteHomeScreen
@@ -172,10 +176,13 @@ private sealed class SubPage {
     data class BiliFavoriteFolder(val folder: BiliFavFolder) : SubPage()
     data class CuratedPlaylist(val curated: HomeCuratedPlaylist) : SubPage()
     data class Artist(val mid: Long) : SubPage()
+    data class ArticleSearch(val initialQuery: String = "") : SubPage()
     data class ArticleReader(
         val article: BiliArticleItem,
         val scrollToComments: Boolean = false,
     ) : SubPage()
+    data object LittleTv : SubPage()
+    data class LittleTvPlayer(val video: BiliVideoItem) : SubPage()
 }
 
 class MainActivity : ComponentActivity() {
@@ -343,6 +350,7 @@ private fun BiliPureRootShell(
     val showLyricTranslation by app.preferences.showLyricTranslation.collectAsState()
     val autoAiLyrics by app.preferences.autoAiLyrics.collectAsState()
     val searchHistory by app.preferences.searchHistory.collectAsState()
+    val articleSearchHistory by app.preferences.articleSearchHistory.collectAsState()
     val playlistOrder by app.preferences.playlistOrder.collectAsState()
     val articleFeedback by app.preferences.articleFeedback.collectAsState()
     val deepSeekApiKey by app.preferences.deepSeekApiKey.collectAsState()
@@ -400,6 +408,7 @@ private fun BiliPureRootShell(
     var selectedTab by remember { mutableStateOf(MainTab.HOME) }
     var subPage by remember { mutableStateOf<SubPage?>(null) }
     var returnSubPageAfterArtist by remember { mutableStateOf<SubPage?>(null) }
+    var returnSubPageAfterArticleReader by remember { mutableStateOf<SubPage?>(null) }
     var showNowPlaying by remember { mutableStateOf(false) }
 
     // 2-page HorizontalPager on Home: Page 0 = Bilibili Graphic Column (left), Page 1 = Music Home (default)
@@ -419,6 +428,18 @@ private fun BiliPureRootShell(
     var activeArticleSearch by remember { mutableStateOf("") }
     var articleSearchPage by remember { mutableStateOf(1) }
     var articleRequestSeq by remember { mutableStateOf(0) }
+    // Dedicated Post Search screen state (persists seamlessly when reading a post and returning)
+    var dedicatedArticleSearchQuery by remember { mutableStateOf("") }
+    var dedicatedArticleActiveQuery by remember { mutableStateOf("") }
+    var dedicatedArticleSearchResults by remember { mutableStateOf<List<BiliArticleItem>>(emptyList()) }
+    var dedicatedArticleSearchHint by remember { mutableStateOf("") }
+    var dedicatedArticleSearchUsedAi by remember { mutableStateOf(false) }
+    var dedicatedArticleSearchLoading by remember { mutableStateOf(false) }
+    var dedicatedArticleSearchLoadingMore by remember { mutableStateOf(false) }
+    var dedicatedArticleSearchHasMore by remember { mutableStateOf(true) }
+    var dedicatedArticleSearchPage by remember { mutableStateOf(1) }
+    var dedicatedArticleSearchError by remember { mutableStateOf<String?>(null) }
+    var dedicatedArticleSearchSeq by remember { mutableStateOf(0) }
     // Remembers advancing page cursor per topic so every pull-to-refresh surfaces brand-new posts
     val articleTopicRefreshCursors = remember { mutableStateMapOf<ArticleTopicTab, Int>() }
 
@@ -729,6 +750,7 @@ private fun BiliPureRootShell(
             followings = emptyList()
             // Switch column & music recommendations cleanly into guest random mode
             app.aiMusicService.invalidateColumnPrefetch(null)
+            app.aiMusicService.invalidateVideoPrefetch(null)
             Toast.makeText(context, tr(language, "已退出 B 站账号登录，已切换为游客随机推送模式", "Signed out of Bilibili · Guest random mode enabled"), Toast.LENGTH_SHORT).show()
         }
     }
@@ -1118,11 +1140,112 @@ private fun BiliPureRootShell(
         }
     }
 
+    fun clearDedicatedArticleSearch() {
+        dedicatedArticleSearchSeq++
+        dedicatedArticleSearchQuery = ""
+        dedicatedArticleActiveQuery = ""
+        dedicatedArticleSearchResults = emptyList()
+        dedicatedArticleSearchHint = ""
+        dedicatedArticleSearchUsedAi = false
+        dedicatedArticleSearchLoading = false
+        dedicatedArticleSearchLoadingMore = false
+        dedicatedArticleSearchHasMore = true
+        dedicatedArticleSearchPage = 1
+        dedicatedArticleSearchError = null
+    }
+
+    fun runDedicatedArticleSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isBlank()) {
+            clearDedicatedArticleSearch()
+            return
+        }
+        val reqId = ++dedicatedArticleSearchSeq
+        dedicatedArticleSearchQuery = clean
+        dedicatedArticleActiveQuery = clean
+        dedicatedArticleSearchPage = 1
+        dedicatedArticleSearchHasMore = true
+        dedicatedArticleSearchLoadingMore = false
+        dedicatedArticleSearchResults = emptyList()
+        dedicatedArticleSearchError = null
+        dedicatedArticleSearchLoading = true
+        app.preferences.addArticleSearchQuery(clean)
+        scope.launch {
+            runCatching {
+                app.aiMusicService.aiSearchBiliArticles(query = clean, page = 1, targetCount = 15)
+            }.onSuccess { result ->
+                if (reqId == dedicatedArticleSearchSeq) {
+                    dedicatedArticleSearchResults = result.articles
+                    dedicatedArticleSearchHint = result.summaryHint
+                    dedicatedArticleSearchUsedAi = result.usedAi
+                    dedicatedArticleSearchHasMore = result.hasMore && result.articles.isNotEmpty()
+                    dedicatedArticleSearchLoading = false
+                    if (result.articles.isNotEmpty()) {
+                        scope.launch {
+                            val enriched = runCatching { app.biliApi.enrichArticleAuthors(result.articles) }
+                                .getOrDefault(result.articles)
+                            if (reqId == dedicatedArticleSearchSeq) {
+                                val byId = enriched.associateBy { it.id }
+                                dedicatedArticleSearchResults = dedicatedArticleSearchResults.map { byId[it.id] ?: it }
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                if (reqId == dedicatedArticleSearchSeq) {
+                    dedicatedArticleSearchError = err.message ?: "搜索失败，请稍后重试"
+                    dedicatedArticleSearchHasMore = false
+                    dedicatedArticleSearchLoading = false
+                }
+            }
+        }
+    }
+
+    fun loadMoreDedicatedArticleSearch() {
+        if (dedicatedArticleSearchLoading || dedicatedArticleSearchLoadingMore || !dedicatedArticleSearchHasMore) return
+        val active = dedicatedArticleActiveQuery.trim()
+        if (active.isBlank()) return
+        val reqId = dedicatedArticleSearchSeq
+        val nextPage = dedicatedArticleSearchPage + 1
+        val currentIds = dedicatedArticleSearchResults.map { it.id }.toSet()
+        dedicatedArticleSearchLoadingMore = true
+        scope.launch {
+            val result = runCatching {
+                app.aiMusicService.aiSearchBiliArticles(
+                    query = active,
+                    page = nextPage,
+                    excludeIds = currentIds,
+                    targetCount = 15,
+                )
+            }.getOrNull()
+            if (reqId == dedicatedArticleSearchSeq) {
+                val fresh = result?.articles.orEmpty().filterNot { it.id in currentIds }
+                if (fresh.isNotEmpty()) {
+                    dedicatedArticleSearchPage = nextPage
+                    dedicatedArticleSearchResults = dedicatedArticleSearchResults + fresh
+                    dedicatedArticleSearchHasMore = result?.hasMore ?: false
+                    scope.launch {
+                        val enriched = runCatching { app.biliApi.enrichArticleAuthors(fresh) }
+                            .getOrDefault(fresh)
+                        if (reqId == dedicatedArticleSearchSeq) {
+                            val byId = enriched.associateBy { it.id }
+                            dedicatedArticleSearchResults = dedicatedArticleSearchResults.map { byId[it.id] ?: it }
+                        }
+                    }
+                } else {
+                    dedicatedArticleSearchHasMore = false
+                }
+                dedicatedArticleSearchLoadingMore = false
+            }
+        }
+    }
+
     fun toggleFeedArticleLike(item: BiliArticleItem) {
         val nextLiked = !item.isLiked
         val nextCount = (item.likeCount + if (nextLiked) 1L else -1L).coerceAtLeast(0L)
         val optimistic = item.copy(isLiked = nextLiked, likeCount = nextCount)
         articleItems = articleItems.map { if (it.id == item.id) optimistic else it }
+        dedicatedArticleSearchResults = dedicatedArticleSearchResults.map { if (it.id == item.id) optimistic else it }
         scope.launch {
             val res = if (item.isDynamic) {
                 app.biliApi.toggleDynamicLike(dynamicId = item.dynamicId, like = nextLiked)
@@ -1131,6 +1254,7 @@ private fun BiliPureRootShell(
             }
             res.onFailure { err ->
                 articleItems = articleItems.map { if (it.id == item.id) item else it }
+                dedicatedArticleSearchResults = dedicatedArticleSearchResults.map { if (it.id == item.id) item else it }
                 Toast.makeText(context, err.message ?: "点赞失败", Toast.LENGTH_SHORT).show()
             }
         }
@@ -1238,7 +1362,14 @@ private fun BiliPureRootShell(
                 if (subPage is SubPage.Artist && returnSubPageAfterArtist != null) {
                     subPage = returnSubPageAfterArtist
                     returnSubPageAfterArtist = null
+                } else if (subPage is SubPage.ArticleReader && returnSubPageAfterArticleReader != null) {
+                    subPage = returnSubPageAfterArticleReader
+                    returnSubPageAfterArticleReader = null
                 } else {
+                    if (subPage is SubPage.ArticleSearch) {
+                        clearDedicatedArticleSearch()
+                    }
+                    returnSubPageAfterArticleReader = null
                     subPage = null
                 }
             }
@@ -1256,7 +1387,7 @@ private fun BiliPureRootShell(
     val hasMiniPlayer = playbackState.currentTrack != null
     val bottomBarClearance = PaddingValues(
         bottom = when {
-            palette.isPureWhiteCard && (subPage == SubPage.Settings || subPage == SubPage.Search) -> 24.dp
+            palette.isPureWhiteCard && (subPage == SubPage.Settings || subPage == SubPage.Search || subPage is SubPage.ArticleSearch) -> 24.dp
             palette.isPureWhiteCard -> 88.dp
             hasMiniPlayer -> 168.dp
             else -> 104.dp
@@ -1423,6 +1554,38 @@ private fun BiliPureRootShell(
                             onBack = { subPage = null },
                         )
 
+                        SubPage.LittleTv -> LittleTvFeedScreen(
+                            biliApi = app.biliApi,
+                            aiMusicService = app.aiMusicService,
+                            onOpenVideo = { video ->
+                                subPage = SubPage.LittleTvPlayer(video)
+                            },
+                            onPlayAudioOnly = { track ->
+                                app.playerController.playTrack(track, listOf(track))
+                                subPage = null
+                                showNowPlaying = true
+                            },
+                            onExitToMusic = { subPage = null },
+                        )
+
+                        is SubPage.LittleTvPlayer -> LittleTvPlayerScreen(
+                            initialVideo = target.video,
+                            biliHttp = app.httpClient,
+                            biliApi = app.biliApi,
+                            preferences = app.preferences,
+                            onPauseBackgroundMusic = { app.playerController.pause() },
+                            onPlayAudioOnly = { track ->
+                                app.playerController.playTrack(track, listOf(track))
+                                subPage = null
+                                showNowPlaying = true
+                            },
+                            onOpenAuthorProfile = { mid ->
+                                returnSubPageAfterArtist = target
+                                subPage = SubPage.Artist(mid)
+                            },
+                            onBack = { subPage = SubPage.LittleTv },
+                        )
+
                         SubPage.Settings -> SettingsScreen(
                             currentTheme = themeId,
                             currentLanguage = language,
@@ -1491,7 +1654,10 @@ private fun BiliPureRootShell(
                             onClearStreamCache = { app.streamCacheManager.clearAllCache() },
                             onClearLyricsCache = { app.lyricsRepository.clearCache() },
                             onClearHistory = { app.libraryRepository.clearHistory() },
-                            onClearSearchHistory = { app.preferences.clearSearchHistory() },
+                            onClearSearchHistory = {
+                            app.preferences.clearSearchHistory()
+                            app.preferences.clearArticleSearchHistory()
+                        },
                             onBack = { subPage = null },
                         )
 
@@ -1744,6 +1910,76 @@ private fun BiliPureRootShell(
                             onTrackMore = { actionSheetTrack = it },
                         )
 
+                        is SubPage.ArticleSearch -> ArticleSearchScreen(
+                            api = app.biliApi,
+                            query = dedicatedArticleSearchQuery,
+                            activeQuery = dedicatedArticleActiveQuery,
+                            results = dedicatedArticleSearchResults,
+                            summaryHint = dedicatedArticleSearchHint,
+                            usedAi = dedicatedArticleSearchUsedAi,
+                            isLoading = dedicatedArticleSearchLoading,
+                            isLoadingMore = dedicatedArticleSearchLoadingMore,
+                            hasMore = dedicatedArticleSearchHasMore,
+                            errorMsg = dedicatedArticleSearchError,
+                            searchHistory = articleSearchHistory,
+                            feedbackProfile = articleFeedback,
+                            initialQuery = target.initialQuery,
+                            bottomContentPadding = bottomBarClearance,
+                            onQueryChange = { dedicatedArticleSearchQuery = it },
+                            onExecuteSearch = { q -> runDedicatedArticleSearch(q) },
+                            onClearSearch = { clearDedicatedArticleSearch() },
+                            onLoadMore = { loadMoreDedicatedArticleSearch() },
+                            onRemoveHistory = { app.preferences.removeArticleSearchQuery(it) },
+                            onClearHistory = { app.preferences.clearArticleSearchHistory() },
+                            onOpenArticle = { item ->
+                                returnSubPageAfterArticleReader = SubPage.ArticleSearch()
+                                subPage = SubPage.ArticleReader(item, scrollToComments = false)
+                            },
+                            onOpenArticleComments = { item ->
+                                returnSubPageAfterArticleReader = SubPage.ArticleSearch()
+                                subPage = SubPage.ArticleReader(item, scrollToComments = true)
+                            },
+                            onToggleArticleLike = { item -> toggleFeedArticleLike(item) },
+                            onSubmitArticleFeedback = { item, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw ->
+                                app.aiMusicService.invalidateColumnPrefetch()
+                                app.preferences.applyArticleFeedback(
+                                    hideArticleId = if (hideCard) item.id else null,
+                                    addLikedTags = likedTags,
+                                    addLikedAuthors = likedAuthors,
+                                    addDislikedTags = dislikedTags,
+                                    addDislikedAuthors = dislikedAuthors,
+                                    addDislikedReasons = reasons,
+                                    addMutedKeyword = mutedKw,
+                                )
+                                scheduleArticlePrefetch(articleTopic, articlePage + 1, articleDynamicOffset)
+                                if (hideCard) {
+                                    dedicatedArticleSearchResults = dedicatedArticleSearchResults.filterNot { it.id == item.id }
+                                    articleItems = articleItems.filterNot { it.id == item.id }
+                                    Toast.makeText(context, "已反馈给 AI，将减少类似内容推荐", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, "已记住你的喜好，AI 将多推荐此类图文", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onRemoveFeedbackItem = { likedTag, dislikedTag, dislikedAuthor, mutedKw ->
+                                app.aiMusicService.invalidateColumnPrefetch()
+                                app.preferences.removeArticleFeedbackItem(
+                                    likedTag = likedTag,
+                                    dislikedTag = dislikedTag,
+                                    dislikedAuthor = dislikedAuthor,
+                                    mutedKeyword = mutedKw,
+                                )
+                            },
+                            onClearFeedbackProfile = {
+                                app.aiMusicService.invalidateColumnPrefetch()
+                                app.preferences.clearArticleFeedback()
+                            },
+                            onBack = {
+                                clearDedicatedArticleSearch()
+                                returnSubPageAfterArticleReader = null
+                                subPage = null
+                            },
+                        )
+
                         is SubPage.ArticleReader -> BiliArticleReaderScreen(
                             article = target.article,
                             biliApi = app.biliApi,
@@ -1752,6 +1988,7 @@ private fun BiliPureRootShell(
                             scrollToCommentsInitially = target.scrollToComments,
                             onArticleUpdated = { updated ->
                                 articleItems = articleItems.map { if (it.id == updated.id) updated else it }
+                                dedicatedArticleSearchResults = dedicatedArticleSearchResults.map { if (it.id == updated.id) updated else it }
                             },
                             onOpenAuthorProfile = { mid ->
                                 returnSubPageAfterArtist = target
@@ -1759,14 +1996,20 @@ private fun BiliPureRootShell(
                             },
                             onSearchRelated = { query ->
                                 returnSubPageAfterArtist = null
-                                subPage = null
+                                returnSubPageAfterArticleReader = null
                                 selectedTab = MainTab.HOME
                                 scope.launch { homePagerState.scrollToPage(0) }
-                                searchArticleColumn(query)
+                                clearDedicatedArticleSearch()
+                                subPage = SubPage.ArticleSearch(initialQuery = query)
                             },
                             onBack = {
                                 returnSubPageAfterArtist = null
-                                subPage = null
+                                if (returnSubPageAfterArticleReader != null) {
+                                    subPage = returnSubPageAfterArticleReader
+                                    returnSubPageAfterArticleReader = null
+                                } else {
+                                    subPage = null
+                                }
                             },
                         )
                     }
@@ -1851,6 +2094,11 @@ private fun BiliPureRootShell(
                                             if (activeArticleSearch.isNotBlank()) {
                                                 loadArticleColumn(topic = articleTopic, clearCurrent = true)
                                             }
+                                        },
+                                        onOpenSearch = {
+                                            clearDedicatedArticleSearch()
+                                            returnSubPageAfterArticleReader = null
+                                            subPage = SubPage.ArticleSearch()
                                         },
                                         onSelectTopic = { tab ->
                                             articleSearchInput = ""
@@ -1958,6 +2206,7 @@ private fun BiliPureRootShell(
                                                 }
                                             }
                                         },
+                                        onOpenLittleTv = { subPage = SubPage.LittleTv },
                                         onRefreshJp = { refreshJpBatch() },
                                         onRefreshEnglish = { refreshEnglishBatch() },
                                         onRefreshInstrumental = { refreshInstrumentalBatch() },
@@ -2187,7 +2436,10 @@ private fun BiliPureRootShell(
                             onClearStreamCache = { app.streamCacheManager.clearAllCache() },
                             onClearLyricsCache = { app.lyricsRepository.clearCache() },
                             onClearHistory = { app.libraryRepository.clearHistory() },
-                            onClearSearchHistory = { app.preferences.clearSearchHistory() },
+                            onClearSearchHistory = {
+                            app.preferences.clearSearchHistory()
+                            app.preferences.clearArticleSearchHistory()
+                        },
                         )
                     }
                 }
@@ -2247,7 +2499,7 @@ private fun BiliPureRootShell(
                     )
                 }
             }
-            if (subPage != null && subPage != SubPage.Settings && subPage != SubPage.Search && subPage !is SubPage.ArticleReader && playbackState.currentTrack != null) {
+            if (subPage != null && subPage != SubPage.Settings && subPage != SubPage.Search && subPage !is SubPage.ArticleSearch && subPage !is SubPage.ArticleReader && subPage != SubPage.LittleTv && subPage !is SubPage.LittleTvPlayer && playbackState.currentTrack != null) {
                 // Subpages (AI Match, Collections): centered compact pure-white Mini Player pill only (hidden on Search & Settings!)
                 Box(
                     modifier = Modifier
@@ -2492,6 +2744,7 @@ private fun BiliPureRootShell(
             onLoginSuccess = { openedConfirmation ->
                 showQrLogin = false
                 app.aiMusicService.invalidateColumnPrefetch(null)
+                app.aiMusicService.invalidateVideoPrefetch(null)
                 loadUserAndFavorites()
                 if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                     Toast.makeText(context, "B 站账号登录成功！正在同步收藏夹", Toast.LENGTH_SHORT).show()

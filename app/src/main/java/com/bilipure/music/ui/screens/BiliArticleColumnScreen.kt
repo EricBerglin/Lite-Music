@@ -12,6 +12,7 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,10 +30,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.graphics.Path
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -144,6 +147,7 @@ fun BiliArticleColumnScreen(
     onSearchQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
+    onOpenSearch: () -> Unit = {},
     onSelectTopic: (ArticleTopicTab) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
@@ -271,100 +275,122 @@ fun BiliArticleColumnScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // 1. Pinned Minimal Header Row
+        // 1. Pinned Minimal Header Row: Left Pink 「帖子专栏」 pill + Center Clean Search Capsule + Right 「首页」 pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 14.dp, top = 10.dp, bottom = 8.dp),
+                .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Box(
+                modifier = Modifier
+                    .height(32.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.accentSoft)
+                    .border(
+                        width = 0.8.dp,
+                        color = palette.accent.copy(alpha = if (palette.isDark) 0.42f else 0.28f),
+                        shape = RoundedCornerShape(50),
+                    )
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = "B站专栏",
-                    fontSize = 22.sp,
+                    text = "帖子专栏",
+                    fontSize = 14.5.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = palette.textPrimary,
-                    letterSpacing = (-0.4).sp,
+                    color = if (palette.isDark) palette.accent else palette.roseChipText,
+                    letterSpacing = 0.2.sp,
+                    maxLines = 1,
+                    softWrap = false,
                 )
-                Row(
-                    modifier = Modifier
-                        .pressableScale()
-                        .clip(RoundedCornerShape(50))
-                        .background(if (hasDeepSeekKey) palette.accentSoft else palette.bgElevated)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenDeepSeekConfig()
-                        }
-                        .padding(horizontal = 8.dp, vertical = 3.5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.5.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = if (hasDeepSeekKey) palette.accent else palette.textMuted,
-                        modifier = Modifier.size(11.5.dp),
+            }
+
+            // Clean Search Capsule (tap to open dedicated Post Search page, matching Song Search UX)
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(32.dp)
+                    .pressableScale()
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.bgElevated)
+                    .border(
+                        width = 0.7.dp,
+                        color = if (activeSearchQuery.isNotBlank()) palette.accent.copy(alpha = 0.45f) else Color.Transparent,
+                        shape = RoundedCornerShape(50),
                     )
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        focusManager.clearFocus()
+                        onOpenSearch()
+                    }
+                    .padding(start = 10.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "搜索帖子",
+                    tint = palette.textSecondary,
+                    modifier = Modifier.size(16.dp),
+                )
+                if (activeSearchQuery.isNotBlank()) {
                     Text(
-                        text = if (hasDeepSeekKey) "DeepSeek" else "配置 AI",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (hasDeepSeekKey) palette.roseChipText else palette.textSecondary,
+                        text = activeSearchQuery,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(palette.bgSurface)
+                            .clickable {
+                                focusManager.clearFocus()
+                                onClearSearch()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "清除搜索",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(12.dp),
+                        )
+                    }
                 }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .pressableScale()
-                        .clip(CircleShape)
-                        .background(palette.bgElevated)
-                        .clickable(enabled = !isLoading) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onRefresh()
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    SpinningRefreshArrow(
-                        spinning = isLoading,
-                        iconSize = 17.dp,
-                        tint = palette.accent,
-                        contentDescription = "刷新专栏",
-                    )
-                }
-
-                // Top-right 「首页」 pill: smoothly scrolls back to the top of the Column feed (showing search & topic pills)
-                Box(
-                    modifier = Modifier
-                        .pressableScale()
-                        .clip(RoundedCornerShape(50))
-                        .background(palette.bgElevated)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            focusManager.clearFocus()
-                            scope.launch {
-                                listState.animateScrollToItem(0)
-                            }
+            // Top-right 「首页」 pill: smoothly scrolls back to the top of the Column feed
+            Box(
+                modifier = Modifier
+                    .height(32.dp)
+                    .pressableScale()
+                    .clip(RoundedCornerShape(50))
+                    .background(palette.bgElevated)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        focusManager.clearFocus()
+                        scope.launch {
+                            listState.animateScrollToItem(0)
                         }
-                        .padding(horizontal = 12.dp, vertical = 5.5.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "首页",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.textPrimary,
-                    )
-                }
+                    }
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "首页",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
 
@@ -435,175 +461,80 @@ fun BiliArticleColumnScreen(
                         .weight(1f),
                     contentPadding = PaddingValues(bottom = bottomBarClearance + 24.dp),
                 ) {
-                    // Page-Top-Only Search Bar + Topic Recommendation Pills (scrolls cleanly out of view, never pops out mid-scroll!)
+                    // Page-Top-Only Topic Recommendation Pills (scrolls cleanly out of view, never pops out mid-scroll!)
                     item(key = "column_top_controls") {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            // DeepSeek Intelligent Search Bar
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                                    .height(40.dp)
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(palette.bgElevated)
-                                    .border(
-                                        width = 0.7.dp,
-                                        color = if (activeSearchQuery.isNotBlank()) palette.accent.copy(alpha = 0.45f) else Color.Transparent,
-                                        shape = RoundedCornerShape(20.dp),
-                                    )
-                                    .padding(start = 12.dp, end = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                            ) {
-                                Icon(
-                                    imageVector = if (hasDeepSeekKey) Icons.Rounded.AutoAwesome else Icons.Rounded.Search,
-                                    contentDescription = null,
-                                    tint = palette.accent,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Box(
-                                    modifier = Modifier.weight(1f),
-                                    contentAlignment = Alignment.CenterStart,
-                                ) {
-                                    if (searchQuery.isEmpty()) {
-                                        Text(
-                                            text = if (hasDeepSeekKey) "DeepSeek 检索 B 站高质图文…" else "搜索 B 站图文专栏…",
-                                            fontSize = 13.sp,
-                                            color = palette.textMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = searchQuery,
-                                        onValueChange = onSearchQueryChange,
-                                        singleLine = true,
-                                        textStyle = TextStyle(
-                                            color = palette.textPrimary,
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                        ),
-                                        cursorBrush = SolidColor(palette.accent),
-                                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                        keyboardActions = KeyboardActions(
-                                            onSearch = {
-                                                focusManager.clearFocus()
-                                                if (searchQuery.isNotBlank()) onSubmitSearch(searchQuery)
-                                            },
-                                        ),
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                }
-                                if (searchQuery.isNotEmpty() || activeSearchQuery.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(24.dp)
-                                            .clip(CircleShape)
-                                            .background(palette.bgSurface)
-                                            .clickable {
-                                                focusManager.clearFocus()
-                                                onClearSearch()
-                                            },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Close,
-                                            contentDescription = "清除搜索",
-                                            tint = palette.textSecondary,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                    }
-                                }
-                                if (searchQuery.isNotBlank()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .pressableScale()
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(palette.accentFill)
-                                            .clickable {
-                                                focusManager.clearFocus()
-                                                onSubmitSearch(searchQuery)
-                                            }
-                                            .padding(horizontal = 11.dp, vertical = 5.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = if (hasDeepSeekKey) "AI 搜" else "搜索",
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = palette.onAccentFill,
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Broad-Interest Category Recommendation Pills + 「更多」 expandable 9-zone drawer
+                            // Compact Heybox-Style Minimalist Text Tab Bar (zero bulky pill whitespace)
                             val visibleRowTabs = remember(selectedTopic) {
                                 val base = ArticleTopicTab.primaryTabs
                                 if (selectedTopic.isMoreCategory) base + selectedTopic else base
                             }
                             LazyRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 7.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 items(visibleRowTabs, key = { it.id }) { tab ->
                                     val selected = activeSearchQuery.isBlank() && tab == selectedTopic
                                     Box(
                                         modifier = Modifier
-                                            .pressableScale()
-                                            .clip(RoundedCornerShape(50))
-                                            .background(if (selected) palette.accentFill else palette.bgElevated)
-                                            .clickable {
+                                            .clickable(
+                                                interactionSource = null,
+                                                indication = null,
+                                            ) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 focusManager.clearFocus()
                                                 showMoreTopics = false
                                                 onSelectTopic(tab)
                                             }
-                                            .padding(horizontal = 13.dp, vertical = 5.5.dp),
+                                            .padding(vertical = 3.dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Text(
                                             text = tab.label,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) palette.onAccentFill else palette.textSecondary,
+                                            fontSize = if (selected) 14.5.sp else 13.5.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (selected) {
+                                                if (palette.isDark) palette.textPrimary else Color(0xFF14161A)
+                                            } else {
+                                                palette.textSecondary
+                                            },
+                                            maxLines = 1,
+                                            softWrap = false,
                                         )
                                     }
                                 }
 
-                                // 「更多」 Pill to expand 9 additional official Bilibili column zones
+                                // Compact 「更多」 text trigger for 9 additional official Bilibili column zones
                                 item(key = "more_topics_pill") {
                                     Row(
                                         modifier = Modifier
-                                            .pressableScale()
-                                            .clip(RoundedCornerShape(50))
-                                            .background(if (showMoreTopics) palette.accentSoft else palette.bgElevated)
-                                            .border(
-                                                width = 0.7.dp,
-                                                color = if (showMoreTopics) palette.accent.copy(alpha = 0.45f) else palette.divider,
-                                                shape = RoundedCornerShape(50),
-                                            )
-                                            .clickable {
+                                            .clickable(
+                                                interactionSource = null,
+                                                indication = null,
+                                            ) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 focusManager.clearFocus()
                                                 showMoreTopics = !showMoreTopics
                                             }
-                                            .padding(start = 12.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
+                                            .padding(vertical = 3.dp),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(1.dp),
                                     ) {
                                         Text(
                                             text = if (showMoreTopics) "收起" else "更多",
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (showMoreTopics) FontWeight.Bold else FontWeight.Normal,
                                             color = if (showMoreTopics) palette.accent else palette.textSecondary,
+                                            maxLines = 1,
+                                            softWrap = false,
                                         )
                                         Icon(
                                             imageVector = if (showMoreTopics) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
                                             contentDescription = "展开更多分区",
                                             tint = if (showMoreTopics) palette.accent else palette.textSecondary,
-                                            modifier = Modifier.size(16.dp),
+                                            modifier = Modifier.size(15.dp),
                                         )
                                     }
                                 }
@@ -789,8 +720,8 @@ fun BiliArticleColumnScreen(
                                 onMoreClick = { feedbackTargetArticle = article },
                             )
                             HorizontalDivider(
-                                color = if (palette.isDark) palette.divider.copy(alpha = 0.55f) else Color(0xFFF1F3F6),
-                                thickness = 0.9.dp,
+                                color = if (palette.isDark) Color(0xFF161920) else Color(0xFFF5F7FA),
+                                thickness = 3.5.dp,
                             )
                         }
 
@@ -878,7 +809,7 @@ fun BiliArticleColumnScreen(
  * - Row 5: Bottom category chip + warm milestone/AI badge (left) & Comment + Like counters (right)
  */
 @Composable
-private fun HeyboxStyleArticleCard(
+internal fun HeyboxStyleArticleCard(
     article: BiliArticleItem,
     usedAi: Boolean,
     onClick: () -> Unit,
@@ -899,9 +830,9 @@ private fun HeyboxStyleArticleCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = 15.dp, vertical = 10.dp),
     ) {
-        // Row 1: Author Avatar + Name + User Level (Lv.X) + Reading Count + More (`···`)
+        // Row 1: Author Avatar + Name + User Level (Lv.X) + More (`···`)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -909,38 +840,19 @@ private fun HeyboxStyleArticleCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier.weight(1f),
             ) {
-                if (article.authorAvatar.isNotBlank()) {
-                    AsyncImage(
-                        model = article.authorAvatar,
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(23.dp)
-                            .clip(CircleShape)
-                            .background(palette.bgElevated),
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(23.dp)
-                            .clip(CircleShape)
-                            .background(palette.accentSoft),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = article.authorName.take(1).ifBlank { "B" },
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.accent,
-                        )
-                    }
-                }
+                BiliAuthorAvatarWithFrame(
+                    avatarUrl = article.authorAvatar,
+                    pendantUrl = article.authorPendantUrl,
+                    officialType = article.authorOfficialType,
+                    fallbackInitial = article.authorName.take(1).ifBlank { "B" },
+                    avatarSize = 22.dp,
+                )
                 Text(
                     text = article.authorName.ifBlank { "B站专栏作者" },
-                    fontSize = 13.sp,
+                    fontSize = 11.8.sp,
                     fontWeight = FontWeight.Medium,
                     color = palette.textSecondary,
                     maxLines = 1,
@@ -950,25 +862,6 @@ private fun HeyboxStyleArticleCard(
                 if (article.authorLevel > 0) {
                     BiliLevelBadge(level = article.authorLevel)
                 }
-                if (article.viewCount > 0L) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Visibility,
-                            contentDescription = null,
-                            tint = palette.textMuted.copy(alpha = 0.78f),
-                            modifier = Modifier.size(12.dp),
-                        )
-                        Text(
-                            text = "${Formatters.formatPlayCount(article.viewCount)}阅读",
-                            fontSize = 11.sp,
-                            color = palette.textMuted,
-                            maxLines = 1,
-                        )
-                    }
-                }
             }
 
             Icon(
@@ -976,44 +869,45 @@ private fun HeyboxStyleArticleCard(
                 contentDescription = "偏好反馈与更多",
                 tint = palette.textMuted.copy(alpha = 0.72f),
                 modifier = Modifier
-                    .size(24.dp)
+                    .size(22.dp)
                     .clip(CircleShape)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onMoreClick()
                     }
-                    .padding(2.dp),
+                    .padding(1.5.dp),
             )
         }
 
-        // Row 2: Crisp Bold Title
-        Spacer(Modifier.height(8.dp))
+        // Row 2: Crisp Bold Title (deep ink contrast)
+        Spacer(Modifier.height(5.dp))
         Text(
             text = article.title,
-            fontSize = 16.5.sp,
-            lineHeight = 23.sp,
+            fontSize = 14.4.sp,
+            lineHeight = 19.5.sp,
             fontWeight = FontWeight.Bold,
-            color = palette.textPrimary,
+            color = if (palette.isDark) palette.textPrimary else Color(0xFF14161A),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
 
-        // Row 3: Clean Body Excerpt (2 lines max)
+        // Row 3: Clean Body Excerpt (compact size & softer light tone for crisp title hierarchy)
         if (excerpt.isNotBlank()) {
-            Spacer(Modifier.height(5.dp))
+            Spacer(Modifier.height(3.dp))
             Text(
                 text = excerpt,
-                fontSize = 13.8.sp,
-                lineHeight = 20.5.sp,
-                color = palette.textSecondary,
+                fontSize = 12.sp,
+                lineHeight = 16.5.sp,
+                fontWeight = FontWeight.Normal,
+                color = if (palette.isDark) Color(0xFFA2AAB8) else Color(0xFF939AA6),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
 
-        // Row 4: Heybox-Style Compact Image Grid (1 square, 2 side-by-side, or 3-column grid)
+        // Row 4: Heybox-Style Compact Image Grid (smaller thumbnails to show more posts per screen)
         if (displayImages.isNotEmpty()) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(7.dp))
             when (displayImages.size) {
                 1 -> {
                     AsyncImage(
@@ -1021,14 +915,14 @@ private fun HeyboxStyleArticleCard(
                         contentDescription = article.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(width = 148.dp, height = 148.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .size(width = 118.dp, height = 118.dp)
+                            .clip(RoundedCornerShape(8.dp))
                             .background(palette.bgElevated),
                     )
                 }
                 2 -> {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         displayImages.forEach { imgUrl ->
                             AsyncImage(
@@ -1036,8 +930,8 @@ private fun HeyboxStyleArticleCard(
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(width = 132.dp, height = 132.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .size(width = 106.dp, height = 106.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(palette.bgElevated),
                             )
                         }
@@ -1046,14 +940,14 @@ private fun HeyboxStyleArticleCard(
                 else -> {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         displayImages.take(3).forEachIndexed { idx, imgUrl ->
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .height(92.dp)
+                                    .clip(RoundedCornerShape(8.dp))
                                     .background(palette.bgElevated),
                             ) {
                                 AsyncImage(
@@ -1066,14 +960,14 @@ private fun HeyboxStyleArticleCard(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.BottomEnd)
-                                            .padding(5.dp)
-                                            .clip(RoundedCornerShape(6.dp))
+                                            .padding(4.dp)
+                                            .clip(RoundedCornerShape(5.dp))
                                             .background(Color(0x99000000))
-                                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
+                                            .padding(horizontal = 4.5.dp, vertical = 1.dp),
                                     ) {
                                         Text(
                                             text = "+${displayImages.size - 3}",
-                                            fontSize = 10.sp,
+                                            fontSize = 9.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = Color.White,
                                         )
@@ -1087,30 +981,32 @@ private fun HeyboxStyleArticleCard(
         }
 
         // Row 5: Bottom Topic/Heat Pills (left) + Comment & Interactive Like Counts (right)
-        Spacer(Modifier.height(11.dp))
+        Spacer(Modifier.height(7.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f),
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(4.5.dp),
+                verticalArrangement = Arrangement.spacedBy(3.5.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 8.dp),
             ) {
                 val topicLabel = article.aiTag.ifBlank { article.categoryName.ifBlank { "专栏" } }
                 Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
+                        .clip(RoundedCornerShape(4.dp))
                         .background(if (palette.isDark) palette.bgElevated else Color(0xFFF3F5F8))
-                        .padding(horizontal = 6.5.dp, vertical = 3.dp),
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.5.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(13.dp)
-                            .clip(RoundedCornerShape(3.dp))
+                            .size(10.5.dp)
+                            .clip(RoundedCornerShape(2.5.dp))
                             .background(palette.accent),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -1118,32 +1014,63 @@ private fun HeyboxStyleArticleCard(
                             imageVector = Icons.Rounded.Tag,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(9.5.dp),
+                            modifier = Modifier.size(7.5.dp),
                         )
                     }
                     Text(
                         text = topicLabel,
-                        fontSize = 11.sp,
+                        fontSize = 9.5.sp,
+                        lineHeight = 12.sp,
                         fontWeight = FontWeight.Medium,
                         color = palette.textSecondary,
                         maxLines = 1,
+                        softWrap = false,
                     )
+                }
+
+                if (article.viewCount > 0L) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(if (palette.isDark) palette.bgElevated else Color(0xFFF3F5F8))
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Visibility,
+                            contentDescription = null,
+                            tint = palette.textMuted.copy(alpha = 0.85f),
+                            modifier = Modifier.size(9.5.dp),
+                        )
+                        Text(
+                            text = "${Formatters.formatPlayCount(article.viewCount)}阅读",
+                            fontSize = 9.5.sp,
+                            lineHeight = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
 
                 val milestoneLabel = buildHeyboxHeatBadge(article)
                 if (milestoneLabel.isNotBlank()) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
+                            .clip(RoundedCornerShape(4.dp))
                             .background(if (palette.isDark) Color(0xFF3A2C1D) else Color(0xFFFFF4E6))
-                            .padding(horizontal = 6.5.dp, vertical = 3.dp),
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
                     ) {
                         Text(
                             text = milestoneLabel,
-                            fontSize = 10.5.sp,
+                            fontSize = 9.5.sp,
+                            lineHeight = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (palette.isDark) Color(0xFFFBBF77) else Color(0xFFD97706),
                             maxLines = 1,
+                            softWrap = false,
                         )
                     }
                 }
@@ -1228,7 +1155,7 @@ private val CONTENT_FEEDBACK_REASONS = listOf(
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun ArticleFeedbackSheet(
+internal fun ArticleFeedbackSheet(
     article: BiliArticleItem,
     feedbackProfile: ArticleFeedbackProfile,
     onDismiss: () -> Unit,
@@ -1263,15 +1190,12 @@ private fun ArticleFeedbackSheet(
     val selectedDislikedTags = remember(article.id) { mutableStateListOf<String>() }
     var dislikeAuthor by remember(article.id) { mutableStateOf(false) }
     val selectedReasons = remember(article.id) { mutableStateListOf<String>() }
-    var mutedInput by remember(article.id) { mutableStateOf("") }
-    var showManagePanel by remember(article.id) { mutableStateOf(false) }
 
     val hasSelection = selectedLikedTags.isNotEmpty() ||
         likeAuthor ||
         selectedDislikedTags.isNotEmpty() ||
         dislikeAuthor ||
-        selectedReasons.isNotEmpty() ||
-        mutedInput.isNotBlank()
+        selectedReasons.isNotEmpty()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1468,136 +1392,6 @@ private fun ArticleFeedbackSheet(
                 }
             }
 
-            // Section 4: 关键词屏蔽 + 管理已屏蔽词条 >
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "关键词屏蔽",
-                        fontSize = 14.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = palette.textPrimary,
-                    )
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { showManagePanel = !showManagePanel }
-                            .padding(horizontal = 4.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = if (showManagePanel) "收起偏好管理" else "管理已屏蔽与 AI 偏好",
-                            fontSize = 12.sp,
-                            color = palette.textMuted,
-                        )
-                        Icon(
-                            imageVector = if (showManagePanel) Icons.Rounded.KeyboardArrowUp else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                            contentDescription = null,
-                            tint = palette.textMuted,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(42.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.bgElevated)
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                        if (mutedInput.isEmpty()) {
-                            Text(
-                                text = "添加后，含关键词的内容将减少推荐",
-                                fontSize = 13.sp,
-                                color = palette.textMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = mutedInput,
-                            onValueChange = { if (it.length <= 20) mutedInput = it },
-                            singleLine = true,
-                            textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.5.sp),
-                            cursorBrush = SolidColor(palette.accent),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
-                    Text(
-                        text = "${mutedInput.length}/20",
-                        fontSize = 11.5.sp,
-                        color = palette.textMuted,
-                    )
-                }
-
-                // Inline AI Preference & Blocked Keyword Manager
-                AnimatedVisibility(visible = showManagePanel) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.bgElevated.copy(alpha = 0.7f))
-                            .padding(11.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (!feedbackProfile.hasAnyPreference) {
-                            Text(
-                                text = "暂未设置 AI 偏好或屏蔽词条",
-                                fontSize = 12.sp,
-                                color = palette.textMuted,
-                            )
-                        } else {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                feedbackProfile.likedTags.forEach { tag ->
-                                    RemovablePrefChip("喜欢:$tag", isPositive = true) {
-                                        onRemoveFeedbackItem(tag, null, null, null)
-                                    }
-                                }
-                                feedbackProfile.dislikedTags.forEach { tag ->
-                                    RemovablePrefChip("少推:$tag", isPositive = false) {
-                                        onRemoveFeedbackItem(null, tag, null, null)
-                                    }
-                                }
-                                feedbackProfile.dislikedAuthors.forEach { au ->
-                                    RemovablePrefChip("屏蔽UP:$au", isPositive = false) {
-                                        onRemoveFeedbackItem(null, null, au, null)
-                                    }
-                                }
-                                feedbackProfile.mutedKeywords.forEach { kw ->
-                                    RemovablePrefChip("屏蔽词:$kw", isPositive = false) {
-                                        onRemoveFeedbackItem(null, null, null, kw)
-                                    }
-                                }
-                            }
-                            Text(
-                                text = "重置全部 AI 推荐偏好",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = palette.danger,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable {
-                                        onClearFeedbackProfile()
-                                        Toast.makeText(context, "已重置全部专栏 AI 偏好", Toast.LENGTH_SHORT).show()
-                                    }
-                                    .padding(vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-            }
-
             // Bottom Row: Left ⚠ 举报 + Right Full-Width 「提交」
             Row(
                 modifier = Modifier
@@ -1650,8 +1444,7 @@ private fun ArticleFeedbackSheet(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val isNegative = selectedDislikedTags.isNotEmpty() ||
                                 dislikeAuthor ||
-                                selectedReasons.isNotEmpty() ||
-                                mutedInput.isNotBlank()
+                                selectedReasons.isNotEmpty()
                             onSubmit(
                                 isNegative,
                                 selectedLikedTags.toList(),
@@ -1659,7 +1452,7 @@ private fun ArticleFeedbackSheet(
                                 selectedDislikedTags.toList(),
                                 if (dislikeAuthor && article.authorName.isNotBlank()) listOf(article.authorName) else emptyList(),
                                 selectedReasons.toList(),
-                                mutedInput.trim().takeIf { it.isNotBlank() },
+                                null,
                             )
                         },
                     contentAlignment = Alignment.Center,
@@ -1776,4 +1569,100 @@ internal fun formatArticleDate(sec: Long): String {
     return runCatching {
         SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(sec * 1000L))
     }.getOrDefault("")
+}
+
+/**
+ * Authentic Bilibili author avatar with optional avatar pendant frame (头像框)
+ * and official verification lightning badge (0 = 个人认证黄闪电, 1 = 机构/官方认证蓝闪电).
+ */
+@Composable
+internal fun BiliAuthorAvatarWithFrame(
+    avatarUrl: String,
+    pendantUrl: String,
+    officialType: Int,
+    fallbackInitial: String,
+    avatarSize: Dp = 24.dp,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalBiliPurePalette.current
+    val hasPendant = pendantUrl.isNotBlank()
+    val hasBadge = officialType == 0 || officialType == 1
+    // Authentic Bilibili pendant frame ratio (~1.62x of inner circular avatar)
+    val frameSize = if (hasPendant) avatarSize * 1.62f else avatarSize
+    val badgeSize = (avatarSize * 0.44f).coerceIn(10.dp, 15.dp)
+
+    Box(
+        modifier = modifier.size(frameSize),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (avatarUrl.isNotBlank()) {
+            AsyncImage(
+                model = avatarUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(avatarSize)
+                    .clip(CircleShape)
+                    .background(palette.bgElevated),
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(avatarSize)
+                    .clip(CircleShape)
+                    .background(palette.accentSoft),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = fallbackInitial.take(1).ifBlank { "B" },
+                    fontSize = (avatarSize.value * 0.45f).sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.accent,
+                )
+            }
+        }
+
+        if (hasPendant) {
+            AsyncImage(
+                model = pendantUrl,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(frameSize),
+            )
+        }
+
+        if (hasBadge) {
+            val badgeBg = if (officialType == 0) Color(0xFFFFB800) else Color(0xFF28A9FF)
+            val borderCol = if (palette.isDark) palette.bgCanvas else Color.White
+            val avatarHalf = avatarSize / 2f
+            val cornerOffset = avatarHalf - badgeSize * 0.42f
+            Box(
+                modifier = Modifier
+                    .offset(x = cornerOffset, y = cornerOffset)
+                    .size(badgeSize)
+                    .clip(CircleShape)
+                    .background(borderCol)
+                    .padding(0.9.dp)
+                    .clip(CircleShape)
+                    .background(badgeBg),
+                contentAlignment = Alignment.Center,
+            ) {
+                // Crisp white Bilibili lightning bolt (小闪电)
+                Canvas(modifier = Modifier.fillMaxSize().padding(1.6.dp)) {
+                    val w = size.width
+                    val h = size.height
+                    val bolt = Path().apply {
+                        moveTo(w * 0.60f, h * 0.04f)
+                        lineTo(w * 0.16f, h * 0.54f)
+                        lineTo(w * 0.48f, h * 0.54f)
+                        lineTo(w * 0.36f, h * 0.96f)
+                        lineTo(w * 0.84f, h * 0.44f)
+                        lineTo(w * 0.52f, h * 0.44f)
+                        close()
+                    }
+                    drawPath(path = bolt, color = Color.White)
+                }
+            }
+        }
+    }
 }

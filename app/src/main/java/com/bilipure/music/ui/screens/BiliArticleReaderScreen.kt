@@ -793,32 +793,13 @@ fun BiliArticleReaderScreen(
                             }
                             .padding(end = 8.dp, top = 2.dp, bottom = 2.dp),
                     ) {
-                        if (displayItem.authorAvatar.isNotBlank()) {
-                            AsyncImage(
-                                model = displayItem.authorAvatar,
-                                contentDescription = "进入作者主页",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.bgElevated),
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(CircleShape)
-                                    .background(palette.accentSoft),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = displayItem.authorName.take(1).ifBlank { "B" },
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.accent,
-                                )
-                            }
-                        }
+                        BiliAuthorAvatarWithFrame(
+                            avatarUrl = displayItem.authorAvatar,
+                            pendantUrl = displayItem.authorPendantUrl,
+                            officialType = displayItem.authorOfficialType,
+                            fallbackInitial = displayItem.authorName.take(1).ifBlank { "B" },
+                            avatarSize = 34.dp,
+                        )
                         Column {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,

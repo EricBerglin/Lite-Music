@@ -135,6 +135,7 @@ fun PureWhiteHomeScreen(
     cleanTitleEnabled: Boolean,
     bottomContentPadding: PaddingValues,
     onPullRefresh: () -> Unit,
+    onOpenLittleTv: () -> Unit = {},
     onRefreshJp: () -> Unit,
     onRefreshEnglish: () -> Unit,
     onRefreshInstrumental: () -> Unit,
@@ -276,14 +277,23 @@ fun PureWhiteHomeScreen(
     val instrumentalGroups = remember(instrumentalTracks, dailyTracks) { buildFourGroupsOfTen(instrumentalTracks, dailyTracks) }
     val chineseGroups = remember(chineseTracks, dailyTracks) { buildFourGroupsOfTen(chineseTracks, dailyTracks) }
 
-    val pullFraction = pullState.distanceFraction.coerceIn(0f, 1.5f)
+    val rawPullFraction = pullState.distanceFraction.coerceAtLeast(0f)
+    val pullFraction = rawPullFraction.coerceAtMost(2.5f)
+    val secondFloorThreshold = 1.85f
     var thresholdCrossed by remember { mutableStateOf(false) }
-    LaunchedEffect(pullFraction, isRefreshing) {
-        if (!isRefreshing && pullFraction >= 1f && !thresholdCrossed) {
+    var secondFloorArmed by remember { mutableStateOf(false) }
+    LaunchedEffect(rawPullFraction, isRefreshing) {
+        if (!isRefreshing && rawPullFraction >= 1f && !thresholdCrossed) {
             thresholdCrossed = true
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        } else if (pullFraction < 0.08f && !isRefreshing) {
+        } else if (rawPullFraction < 0.08f && !isRefreshing) {
             thresholdCrossed = false
+        }
+        if (!isRefreshing && rawPullFraction >= secondFloorThreshold && !secondFloorArmed) {
+            secondFloorArmed = true
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        } else if (rawPullFraction < secondFloorThreshold - 0.18f && !isRefreshing) {
+            secondFloorArmed = false
         }
     }
     LaunchedEffect(isRefreshing) {
@@ -299,26 +309,26 @@ fun PureWhiteHomeScreen(
     }
     LaunchedEffect(pullFraction, isRefreshing) {
         if (!isRefreshing) {
-            iconRotation.snapTo(pullFraction * 320f)
+            iconRotation.snapTo(pullFraction.coerceAtMost(1.5f) * 320f)
         }
     }
 
     val targetSpaceDp = when {
         isScrolledDown -> 0.dp
         isRefreshing -> 60.dp
-        pullFraction > 0.01f -> {
-            val raw = if (pullFraction <= 1f) {
-                pullFraction * 66f
-            } else {
-                66f + (pullFraction - 1f) * 26f
+        rawPullFraction > 0.01f -> {
+            val raw = when {
+                rawPullFraction <= 1f -> rawPullFraction * 66f
+                rawPullFraction < secondFloorThreshold -> 66f + (rawPullFraction - 1f) * 58f
+                else -> 115f + (rawPullFraction - secondFloorThreshold) * 36f
             }
-            raw.coerceAtMost(84f).dp
+            raw.coerceAtMost(148f).dp
         }
         else -> 0.dp
     }
     val pullSpaceDp by animateDpAsState(
         targetValue = targetSpaceDp,
-        animationSpec = if (!isRefreshing && pullFraction > 0.01f && !isScrolledDown) {
+        animationSpec = if (!isRefreshing && rawPullFraction > 0.01f && !isScrolledDown) {
             spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh)
         } else {
             spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
@@ -407,10 +417,17 @@ fun PureWhiteHomeScreen(
             }
         }
 
-        // Scrollable Feed with Silky Spring Pull-Down Whitespace + Clean Rotating Sakura-Pink Arrow (Zero Shadow Artifacts / Zero Clipping)
+        // Scrollable Feed with Two-Stage Pull-Down: Stage 1 Refresh -> Stage 2 ("二楼") Little TV Portal!
         PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = onPullRefresh,
+            onRefresh = {
+                if (secondFloorArmed || rawPullFraction >= secondFloorThreshold) {
+                    secondFloorArmed = false
+                    onOpenLittleTv()
+                } else {
+                    onPullRefresh()
+                }
+            },
             state = pullState,
             indicator = {},
             modifier = Modifier
@@ -428,37 +445,83 @@ fun PureWhiteHomeScreen(
                             .clipToBounds(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        // Stationary circular white badge (NEVER rotated -> zero diamond/rhombus shadow corners!)
-                        Box(
-                            modifier = Modifier
-                                .graphicsLayer {
-                                    alpha = reveal
-                                    scaleX = badgeScale
-                                    scaleY = badgeScale
+                        if (secondFloorArmed && !isRefreshing) {
+                            // Stage 2: Second-Floor Portal Banner -> Pink Little TV!
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(palette.accentSoft)
+                                        .border(
+                                            0.9.dp,
+                                            Color(0xFFFB7299).copy(alpha = 0.35f),
+                                            RoundedCornerShape(50),
+                                        )
+                                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    BiliPinkLittleTvIcon(size = 24.dp)
+                                    Text(
+                                        text = "松手进入小电视",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFFFB7299),
+                                    )
                                 }
-                                .size(36.dp)
-                                .shadow(
-                                    elevation = 3.dp,
-                                    shape = CircleShape,
-                                    ambientColor = Color(0x14111216),
-                                    spotColor = Color(0x0E111216),
+                                Text(
+                                    text = "主页 · 二次元 · 学习 · 初音未来",
+                                    fontSize = 11.sp,
+                                    color = palette.textMuted,
                                 )
-                                .clip(CircleShape)
-                                .background(palette.bgSurface)
-                                .border(0.6.dp, (if (palette.isDark) palette.glassBorder else Color(0x10111216)), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            // ONLY the inner pink arrow icon rotates!
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = tr("下拉刷新", "Refresh"),
-                                tint = palette.accent,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .graphicsLayer {
-                                        rotationZ = iconRotation.value
-                                    },
-                            )
+                            }
+                        } else {
+                            // Stage 1: Clean Rotating Sakura-Pink Arrow + subtle 2nd-floor pull hint
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .graphicsLayer {
+                                            alpha = reveal
+                                            scaleX = badgeScale
+                                            scaleY = badgeScale
+                                        }
+                                        .size(36.dp)
+                                        .shadow(
+                                            elevation = 3.dp,
+                                            shape = CircleShape,
+                                            ambientColor = Color(0x14111216),
+                                            spotColor = Color(0x0E111216),
+                                        )
+                                        .clip(CircleShape)
+                                        .background(palette.bgSurface)
+                                        .border(0.6.dp, (if (palette.isDark) palette.glassBorder else Color(0x10111216)), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = tr("下拉刷新", "Refresh"),
+                                        tint = palette.accent,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .graphicsLayer {
+                                                rotationZ = iconRotation.value
+                                            },
+                                    )
+                                }
+                                if (!isRefreshing && rawPullFraction > 1.05f) {
+                                    Text(
+                                        text = "继续下拉进入小电视",
+                                        fontSize = 11.sp,
+                                        color = palette.textMuted,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

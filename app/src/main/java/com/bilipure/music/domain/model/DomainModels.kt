@@ -552,6 +552,9 @@ data class BiliArticleItem(
     val authorName: String = "",
     val authorMid: Long = 0L,
     val authorAvatar: String = "",
+    val authorPendantUrl: String = "",
+    // Bilibili official_verify.type: 0 = 个人认证(黄闪电), 1 = 机构/官方认证(蓝闪电), -1 = 无认证
+    val authorOfficialType: Int = -1,
     val authorLevel: Int = 0,
     val categoryName: String = "",
     val viewCount: Long = 0L,
@@ -619,5 +622,170 @@ data class ArticleFeedbackProfile(
             mutedKeywords.isNotEmpty() ||
             dislikedReasons.isNotEmpty()
 }
+
+// =========================================================================
+// Little TV (小电视) — YouTube-Style Bilibili Video Space Models
+// =========================================================================
+
+enum class LittleTvTab(
+    val id: String,
+    val label: String,
+    val regionRid: Int,
+    val seedQueries: List<String>,
+) {
+    HOME(
+        id = "home",
+        label = "主页",
+        regionRid = 0,
+        seedQueries = listOf(
+            "高分 必看 深度长视频",
+            "纪录片 人文 科普 精选",
+            "科技 评测 体验 完整版",
+            "宝藏 UP主 精选 视频",
+        ),
+    ),
+    ACG(
+        id = "acg",
+        label = "二次元",
+        regionRid = 1,
+        seedQueries = listOf(
+            "新番 漫评 深度解析",
+            "二次元 动画 手书 AMV",
+            "国创 番剧 杂谈 推荐",
+            "动漫 名场面 高燃 混剪",
+            "二次元 日常 整活 动画",
+        ),
+    ),
+    STUDY(
+        id = "study",
+        label = "学习",
+        regionRid = 36,
+        seedQueries = listOf(
+            "知识 科普 深度讲解",
+            "英语 学习 方法 干货",
+            "AI 工具 实战 效率 教程",
+            "历史 人文 纪录片 解读",
+            "硬核 科学 思维 公开课",
+        ),
+    ),
+    MIKU(
+        id = "miku",
+        label = "初音未来",
+        regionRid = 0,
+        seedQueries = listOf(
+            "初音未来 MIKU 演唱会 现场",
+            "初音未来 原创曲 PV 殿堂曲",
+            "VOCALOID 初音未来 术力口",
+            "初音未来 魔法未来 Live",
+            "初音未来 翻调 精选 MV",
+        ),
+    ),
+}
+
+data class BiliVideoItem(
+    val bvid: String,
+    val aid: Long = 0L,
+    val cid: Long = 0L,
+    val title: String,
+    val desc: String = "",
+    val coverUrl: String = "",
+    val authorName: String = "",
+    val authorMid: Long = 0L,
+    val authorAvatar: String = "",
+    val authorPendantUrl: String = "",
+    val authorOfficialType: Int = -1,
+    val authorLevel: Int = 0,
+    val durationSec: Int = 0,
+    val viewCount: Long = 0L,
+    val likeCount: Long = 0L,
+    val replyCount: Long = 0L,
+    val favoriteCount: Long = 0L,
+    val publishTimeSec: Long = 0L,
+    val tname: String = "",
+    val aiTag: String = "",
+    val isLiked: Boolean = false,
+    val isFavorited: Boolean = false,
+    val isAuthorFollowed: Boolean = false,
+) {
+    fun toAudioTrack(): Track {
+        return Track(
+            bvid = bvid,
+            cid = cid,
+            aid = aid,
+            title = title,
+            cleanTitle = title,
+            artist = authorName,
+            artistMid = authorMid,
+            coverUrl = coverUrl,
+            durationSec = durationSec,
+            playCount = viewCount,
+        )
+    }
+}
+
+data class BiliVideoQualityOption(
+    val qn: Int,
+    val label: String,
+    val videoUrl: String,
+    val videoBackups: List<String> = emptyList(),
+    val audioUrl: String = "",
+    val audioBackups: List<String> = emptyList(),
+    val mimeType: String = "video/mp4",
+    val isMuxedDurl: Boolean = false,
+)
+
+data class BiliVideoPlayResult(
+    val cid: Long,
+    val options: List<BiliVideoQualityOption>,
+    val activeIndex: Int,
+)
+
+data class VideoCurationResult(
+    val videos: List<BiliVideoItem>,
+    val summaryHint: String = "",
+    val usedAi: Boolean = false,
+    val hasMore: Boolean = true,
+)
+
+enum class VideoAspectMode(
+    val id: String,
+    val label: String,
+    val description: String,
+) {
+    FIT("fit", "适应", "保持视频原始比例，不变形不裁切"),
+    CROP("crop", "铺满", "等比放大铺满画面，无黑边不变形"),
+    FILL("fill", "拉伸", "强制拉伸填满播放区域"),
+    RATIO_16_9("16_9", "16:9", "强制按 16:9 宽屏比例显示"),
+    RATIO_4_3("4_3", "4:3", "强制按 4:3 传统比例显示");
+
+    companion object {
+        fun fromId(id: String?): VideoAspectMode =
+            entries.firstOrNull { it.id == id } ?: FIT
+    }
+}
+
+data class BiliDanmakuItem(
+    val timeMs: Long,
+    val text: String,
+    // Bilibili mode: 1/2/3 = rolling, 4 = bottom fixed, 5 = top fixed
+    val mode: Int = 1,
+    val colorRgb: Int = 0xFFFFFF,
+    val fontSizeSp: Int = 25,
+)
+
+@Serializable
+data class DanmakuConfig(
+    val enabled: Boolean = true,
+    // 0.25f = 1/4屏, 0.50f = 半屏, 0.75f = 3/4屏, 1.0f = 全屏
+    val areaFraction: Float = 0.50f,
+    // 0.6f .. 1.5f (default 1.0f = 100%)
+    val fontScale: Float = 1.0f,
+    // 0.1f .. 1.0f (default 0.85f = 85%)
+    val opacity: Float = 0.85f,
+    // 0.5f .. 2.0f (default 1.0f = 适中)
+    val speedMultiplier: Float = 1.0f,
+)
+
+
 
 

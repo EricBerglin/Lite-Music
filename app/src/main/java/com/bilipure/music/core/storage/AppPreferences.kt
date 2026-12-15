@@ -4,11 +4,13 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.bilipure.music.domain.model.ArticleFeedbackProfile
 import com.bilipure.music.domain.model.AudioQuality
+import com.bilipure.music.domain.model.DanmakuConfig
 import com.bilipure.music.domain.model.DeepSeekModel
 import com.bilipure.music.domain.model.EqPreset
 import com.bilipure.music.domain.model.PlayMode
 import com.bilipure.music.domain.model.PlayerStyle
 import com.bilipure.music.domain.model.RoamMode
+import com.bilipure.music.domain.model.VideoAspectMode
 import com.bilipure.music.ui.theme.AppLanguage
 import com.bilipure.music.ui.theme.AppThemeId
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -147,11 +149,22 @@ class AppPreferences(context: Context) {
     private val _searchHistory = MutableStateFlow(loadSearchHistory())
     val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
 
+    private val _articleSearchHistory = MutableStateFlow(loadArticleSearchHistory())
+    val articleSearchHistory: StateFlow<List<String>> = _articleSearchHistory.asStateFlow()
+
     private val _playlistOrder = MutableStateFlow(loadPlaylistOrder())
     val playlistOrder: StateFlow<List<String>> = _playlistOrder.asStateFlow()
 
     private val _articleFeedback = MutableStateFlow(loadArticleFeedback())
     val articleFeedback: StateFlow<ArticleFeedbackProfile> = _articleFeedback.asStateFlow()
+
+    private val _videoAspectMode = MutableStateFlow(
+        VideoAspectMode.fromId(prefs.getString(KEY_VIDEO_ASPECT_MODE, VideoAspectMode.FIT.id))
+    )
+    val videoAspectMode: StateFlow<VideoAspectMode> = _videoAspectMode.asStateFlow()
+
+    private val _danmakuConfig = MutableStateFlow(loadDanmakuConfig())
+    val danmakuConfig: StateFlow<DanmakuConfig> = _danmakuConfig.asStateFlow()
 
     private val _deepSeekApiKey = MutableStateFlow(prefs.getString(KEY_DEEPSEEK_API_KEY, "").orEmpty())
     val deepSeekApiKey: StateFlow<String> = _deepSeekApiKey.asStateFlow()
@@ -324,6 +337,26 @@ class AppPreferences(context: Context) {
         prefs.edit().remove(KEY_SEARCH_HISTORY).apply()
     }
 
+    fun addArticleSearchQuery(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return
+        val updated = (listOf(trimmed) + _articleSearchHistory.value.filterNot { it.equals(trimmed, ignoreCase = true) })
+            .take(15)
+        _articleSearchHistory.value = updated
+        prefs.edit().putString(KEY_ARTICLE_SEARCH_HISTORY, json.encodeToString(updated)).apply()
+    }
+
+    fun removeArticleSearchQuery(query: String) {
+        val updated = _articleSearchHistory.value.filterNot { it == query }
+        _articleSearchHistory.value = updated
+        prefs.edit().putString(KEY_ARTICLE_SEARCH_HISTORY, json.encodeToString(updated)).apply()
+    }
+
+    fun clearArticleSearchHistory() {
+        _articleSearchHistory.value = emptyList()
+        prefs.edit().remove(KEY_ARTICLE_SEARCH_HISTORY).apply()
+    }
+
     fun setPlaylistOrder(keys: List<String>) {
         val clean = keys.distinct()
         _playlistOrder.value = clean
@@ -377,6 +410,11 @@ class AppPreferences(context: Context) {
 
     private fun loadSearchHistory(): List<String> {
         val raw = prefs.getString(KEY_SEARCH_HISTORY, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun loadArticleSearchHistory(): List<String> {
+        val raw = prefs.getString(KEY_ARTICLE_SEARCH_HISTORY, null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
     }
 
@@ -476,6 +514,27 @@ class AppPreferences(context: Context) {
         prefs.edit().putInt(KEY_STREAM_CACHE_LIMIT_MB, clamped).apply()
     }
 
+    fun setVideoAspectMode(mode: VideoAspectMode) {
+        _videoAspectMode.value = mode
+        prefs.edit().putString(KEY_VIDEO_ASPECT_MODE, mode.id).apply()
+    }
+
+    fun updateDanmakuConfig(config: DanmakuConfig) {
+        val sanitized = config.copy(
+            areaFraction = config.areaFraction.coerceIn(0.25f, 1.0f),
+            fontScale = config.fontScale.coerceIn(0.6f, 1.5f),
+            opacity = config.opacity.coerceIn(0.1f, 1.0f),
+            speedMultiplier = config.speedMultiplier.coerceIn(0.5f, 2.0f),
+        )
+        _danmakuConfig.value = sanitized
+        prefs.edit().putString(KEY_DANMAKU_CONFIG, json.encodeToString(sanitized)).apply()
+    }
+
+    private fun loadDanmakuConfig(): DanmakuConfig {
+        val raw = prefs.getString(KEY_DANMAKU_CONFIG, null) ?: return DanmakuConfig()
+        return runCatching { json.decodeFromString<DanmakuConfig>(raw) }.getOrDefault(DanmakuConfig())
+    }
+
     fun clearSeenArticleIds() {
         cachedSeenArticleIds = emptyList()
         prefs.edit().remove(KEY_SEEN_ARTICLE_IDS).apply()
@@ -513,6 +572,7 @@ class AppPreferences(context: Context) {
         private const val KEY_EQ_PRESET = "eq_preset"
         private const val KEY_EQ_CUSTOM_BANDS = "eq_custom_bands"
         private const val KEY_SEARCH_HISTORY = "search_history"
+        private const val KEY_ARTICLE_SEARCH_HISTORY = "bili_article_search_history"
         private const val KEY_PLAYLIST_ORDER = "mine_playlist_order"
         private const val KEY_DEEPSEEK_API_KEY = "deepseek_api_key"
         private const val KEY_DEEPSEEK_BASE_URL = "deepseek_base_url"
@@ -522,6 +582,8 @@ class AppPreferences(context: Context) {
         private const val KEY_ARTICLE_FEEDBACK = "bili_article_feedback_profile"
         private const val KEY_SEEN_ARTICLE_IDS = "bili_seen_article_ids_v1"
         private const val KEY_STREAM_CACHE_LIMIT_MB = "stream_cache_limit_mb_v1"
+        private const val KEY_VIDEO_ASPECT_MODE = "little_tv_video_aspect_mode_v1"
+        private const val KEY_DANMAKU_CONFIG = "little_tv_danmaku_config_v1"
         const val DEFAULT_STREAM_CACHE_LIMIT_MB = 500
         const val DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
     }

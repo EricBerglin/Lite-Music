@@ -647,6 +647,13 @@ class PlayerController(
         controller.play()
     }
 
+    fun pause() {
+        val ctrl = mediaController ?: return
+        if (ctrl.isPlaying) {
+            ctrl.pause()
+        }
+    }
+
     fun togglePlayPause() {
         val ctrl = mediaController
         if (ctrl == null) {
