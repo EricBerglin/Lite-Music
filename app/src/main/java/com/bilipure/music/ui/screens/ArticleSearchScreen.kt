@@ -624,7 +624,7 @@ fun ArticleSearchScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (palette.isDark) palette.bgCanvas else Color.White),
+                            .background(palette.feedPageBg),
                     ) {
                         HeyboxStyleArticleCard(
                             article = article,
@@ -635,7 +635,7 @@ fun ArticleSearchScreen(
                             onMoreClick = { feedbackTargetArticle = article },
                         )
                         HorizontalDivider(
-                            color = if (palette.isDark) Color(0xFF161920) else Color(0xFFF5F7FA),
+                            color = if (palette.isDark) palette.divider else Color(0xFFF5F7FA),
                             thickness = 3.5.dp,
                         )
                     }

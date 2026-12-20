@@ -55,6 +55,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import com.bilipure.music.core.search.ArticleReadingPositionStore
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -75,6 +77,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -87,6 +90,9 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.bilipure.music.core.ai.BiliAiMusicService
 import com.bilipure.music.core.network.BiliApiService
+import com.bilipure.music.core.recommend.RecBehaviorType
+import com.bilipure.music.core.recommend.RecContentType
+import com.bilipure.music.core.recommend.RecommendationConfig
 import com.bilipure.music.core.util.Formatters
 import com.bilipure.music.domain.model.BiliArticleBlock
 import com.bilipure.music.domain.model.BiliArticleDetail
@@ -99,6 +105,7 @@ import com.bilipure.music.ui.components.AnimatedLikeCountText
 import com.bilipure.music.ui.components.BiliCommentComposerSheet
 import com.bilipure.music.ui.components.BiliLevelBadge
 import com.bilipure.music.ui.components.BiliLikeBurstIcon
+import com.bilipure.music.ui.components.CommentReplyTarget
 import com.bilipure.music.ui.components.CommentCard
 import com.bilipure.music.ui.components.HeyboxCommentsHeaderRow
 import com.bilipure.music.ui.components.ImageGalleryLightboxDialog
@@ -135,7 +142,20 @@ fun BiliArticleReaderScreen(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val savedPos = remember(article.id) { ArticleReadingPositionStore.get(article.id) }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = savedPos?.first ?: 0,
+        initialFirstVisibleItemScrollOffset = savedPos?.second ?: 0,
+    )
+    DisposableEffect(article.id, listState) {
+        onDispose {
+            ArticleReadingPositionStore.save(
+                articleId = article.id,
+                firstVisibleItemIndex = listState.firstVisibleItemIndex,
+                firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+            )
+        }
+    }
     val commentsPageListState = rememberLazyListState()
     val pagerState = rememberPagerState(
         initialPage = if (scrollToCommentsInitially) 1 else 0,
@@ -154,13 +174,50 @@ fun BiliArticleReaderScreen(
     var isFavoritingArticle by remember(article.id) { mutableStateOf(false) }
     var isFollowingAuthor by remember(article.id) { mutableStateOf(false) }
     var showCommentComposer by remember(article.id) { mutableStateOf(false) }
-    var replyTargetComment by remember(article.id) { mutableStateOf<BiliComment?>(null) }
+    var replyTargetComment by remember(article.id) { mutableStateOf<CommentReplyTarget?>(null) }
     var commentDraft by remember(article.id) { mutableStateOf("") }
     var isPostingComment by remember(article.id) { mutableStateOf(false) }
     var biliEmotes by remember { mutableStateOf<List<BiliEmote>>(emptyList()) }
     val emoteMap = remember(biliEmotes) { biliEmotes.associate { it.text to it.url } }
     var relatedSearchQuery by remember(article.id) {
         mutableStateOf(extractLocalRelatedSearchQuery(article.title, article.categoryName))
+    }
+
+    // Track real article reading duration (>= 15s -> +4 interest weight) & comment tab viewing (+2 weight)
+    DisposableEffect(article.id) {
+        val enteredAtMs = System.currentTimeMillis()
+        onDispose {
+            val readMs = (System.currentTimeMillis() - enteredAtMs).coerceAtLeast(0L)
+            if (readMs >= RecommendationConfig.ARTICLE_DEEP_READ_MS) {
+                aiMusicService.recommendationEngine.recordBehavior(
+                    type = RecContentType.ARTICLE,
+                    contentId = currentItem.canonicalRecId,
+                    behavior = RecBehaviorType.READ_15S,
+                    title = currentItem.title,
+                    authorMid = currentItem.authorMid,
+                    category = currentItem.categoryName,
+                    secondaryId = currentItem.secondaryRecId,
+                    coverUrl = currentItem.coverUrl,
+                    dwellMs = readMs,
+                    tags = currentItem.tags,
+                )
+            }
+        }
+    }
+    LaunchedEffect(pagerState.currentPage, article.id) {
+        if (pagerState.currentPage == 1) {
+            aiMusicService.recommendationEngine.recordBehavior(
+                type = RecContentType.ARTICLE,
+                contentId = currentItem.canonicalRecId,
+                behavior = RecBehaviorType.OPEN_COMMENTS,
+                title = currentItem.title,
+                authorMid = currentItem.authorMid,
+                category = currentItem.categoryName,
+                secondaryId = currentItem.secondaryRecId,
+                coverUrl = currentItem.coverUrl,
+                tags = currentItem.tags,
+            )
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -213,7 +270,7 @@ fun BiliArticleReaderScreen(
             }
     }
 
-    fun loadCommentsFirstPage(mode: CommentSortMode) {
+    fun loadCommentsFirstPage(mode: CommentSortMode, targetItem: BiliArticleItem = currentItem) {
         scope.launch {
             commentsLoading = true
             commentsError = null
@@ -221,10 +278,10 @@ fun BiliArticleReaderScreen(
             expandedSubs.clear()
             runCatching {
                 biliApi.getArticleComments(
-                    cvId = article.effectiveCommentOid,
+                    cvId = targetItem.effectiveCommentOid,
                     sortMode = mode,
                     page = 1,
-                    replyType = article.effectiveCommentType,
+                    replyType = targetItem.effectiveCommentType,
                 )
             }.onSuccess { res ->
                 comments = res.comments
@@ -237,8 +294,14 @@ fun BiliArticleReaderScreen(
         }
     }
 
-    LaunchedEffect(article.id, commentSort) {
-        loadCommentsFirstPage(commentSort)
+    val resolvedCommentOid = currentItem.effectiveCommentOid
+    val resolvedCommentType = currentItem.effectiveCommentType
+    val waitingForOpusCommentMeta = currentItem.isDynamic && currentItem.commentOid <= 0L && detail == null && loadError == null
+
+    LaunchedEffect(article.id, resolvedCommentOid, resolvedCommentType, waitingForOpusCommentMeta, commentSort) {
+        if (!waitingForOpusCommentMeta) {
+            loadCommentsFirstPage(commentSort, currentItem)
+        }
     }
 
     val isOnCommentsPage by remember(pagerState) {
@@ -284,10 +347,10 @@ fun BiliArticleReaderScreen(
             val pageToFetch = existing?.nextPage ?: 1
             runCatching {
                 biliApi.getSubReplies(
-                    aid = article.effectiveCommentOid,
+                    aid = currentItem.effectiveCommentOid,
                     rootRpid = comment.rpid,
                     page = pageToFetch,
-                    replyType = article.effectiveCommentType,
+                    replyType = currentItem.effectiveCommentType,
                 )
             }.onSuccess { (subs, serverHasMore) ->
                 val prevList = existing?.fetched.orEmpty()
@@ -312,10 +375,10 @@ fun BiliArticleReaderScreen(
             val nextPage = commentsPage + 1
             runCatching {
                 biliApi.getArticleComments(
-                    cvId = article.effectiveCommentOid,
+                    cvId = currentItem.effectiveCommentOid,
                     sortMode = commentSort,
                     page = nextPage,
-                    replyType = article.effectiveCommentType,
+                    replyType = currentItem.effectiveCommentType,
                 )
             }.onSuccess { res ->
                 commentsPage = nextPage
@@ -344,6 +407,19 @@ fun BiliArticleReaderScreen(
             }
             likeRes
                 .onSuccess {
+                    if (nextLiked) {
+                        aiMusicService.recommendationEngine.recordBehavior(
+                            type = RecContentType.ARTICLE,
+                            contentId = prev.canonicalRecId,
+                            behavior = RecBehaviorType.LIKE,
+                            title = prev.title,
+                            authorMid = prev.authorMid,
+                            category = prev.categoryName,
+                            secondaryId = prev.secondaryRecId,
+                            coverUrl = prev.coverUrl,
+                            tags = prev.tags,
+                        )
+                    }
                     Toast.makeText(
                         context,
                         if (nextLiked) "已点赞并同步至 B 站" else "已取消点赞",
@@ -377,6 +453,19 @@ fun BiliArticleReaderScreen(
             }
             favRes
                 .onSuccess {
+                    if (nextFav) {
+                        aiMusicService.recommendationEngine.recordBehavior(
+                            type = RecContentType.ARTICLE,
+                            contentId = prev.canonicalRecId,
+                            behavior = RecBehaviorType.FAVORITE,
+                            title = prev.title,
+                            authorMid = prev.authorMid,
+                            category = prev.categoryName,
+                            secondaryId = prev.secondaryRecId,
+                            coverUrl = prev.coverUrl,
+                            tags = prev.tags,
+                        )
+                    }
                     Toast.makeText(
                         context,
                         if (nextFav) "已收藏并同步至 B 站图文收藏夹" else "已取消 B 站图文收藏",
@@ -428,10 +517,10 @@ fun BiliArticleReaderScreen(
         likingRpids[target.rpid] = true
         scope.launch {
             biliApi.toggleCommentLike(
-                oid = article.effectiveCommentOid,
+                oid = currentItem.effectiveCommentOid,
                 rpid = target.rpid,
                 like = nextLiked,
-                replyType = article.effectiveCommentType,
+                replyType = currentItem.effectiveCommentType,
             ).onFailure { err ->
                 likedOverrides[target.rpid] = prevState
                 Toast.makeText(context, err.message ?: "点赞失败", Toast.LENGTH_SHORT).show()
@@ -445,13 +534,23 @@ fun BiliArticleReaderScreen(
         if ((text.isBlank() && uploadedPictures.isEmpty()) || isPostingComment) return
         isPostingComment = true
         val targetReply = replyTargetComment
+        val finalMessage = if (
+            targetReply != null &&
+            targetReply.isSubReply &&
+            text.isNotBlank() &&
+            !text.startsWith("回复 @")
+        ) {
+            "回复 @${targetReply.parentComment.userName} :$text"
+        } else {
+            text
+        }
         scope.launch {
             biliApi.postComment(
-                oid = article.effectiveCommentOid,
-                message = text,
-                replyType = article.effectiveCommentType,
-                rootRpid = targetReply?.rpid ?: 0L,
-                parentRpid = targetReply?.rpid ?: 0L,
+                oid = currentItem.effectiveCommentOid,
+                message = finalMessage,
+                replyType = currentItem.effectiveCommentType,
+                rootRpid = targetReply?.rootComment?.rpid ?: 0L,
+                parentRpid = targetReply?.parentComment?.rpid ?: 0L,
                 pictures = uploadedPictures,
             )
                 .onSuccess { posted ->
@@ -470,16 +569,17 @@ fun BiliArticleReaderScreen(
                             commentSort = CommentSortMode.LATEST
                         }
                     } else if (posted != null) {
-                        val existing = expandedSubs[targetReply.rpid]
-                        val merged = listOf(posted) + (existing?.fetched ?: targetReply.subReplies)
-                        expandedSubs[targetReply.rpid] = SubReplyExpansionState(
+                        val root = targetReply.rootComment
+                        val existing = expandedSubs[root.rpid]
+                        val merged = listOf(posted) + (existing?.fetched ?: root.subReplies)
+                        expandedSubs[root.rpid] = SubReplyExpansionState(
                             fetched = merged.distinctBy { it.rpid },
-                            visibleCount = (existing?.visibleCount ?: targetReply.subReplies.size) + 1,
+                            visibleCount = (existing?.visibleCount ?: root.subReplies.size) + 1,
                             nextPage = existing?.nextPage ?: 1,
-                            hasMoreFromServer = existing?.hasMoreFromServer ?: (targetReply.replyCount > targetReply.subReplies.size),
+                            hasMoreFromServer = existing?.hasMoreFromServer ?: (root.replyCount > root.subReplies.size),
                         )
                         comments = comments.map {
-                            if (it.rpid == targetReply.rpid) it.copy(replyCount = it.replyCount + 1) else it
+                            if (it.rpid == root.rpid) it.copy(replyCount = it.replyCount + 1) else it
                         }
                     }
                     Toast.makeText(context, "评论已发布并同步至 B 站", Toast.LENGTH_SHORT).show()
@@ -497,7 +597,7 @@ fun BiliArticleReaderScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (palette.isDark) palette.bgCanvas else Color.White)
+            .background(palette.feedPageBg)
             .statusBarsPadding(),
     ) {
         // Top App Bar: Back (left) + Spacious Centered 「正文 | 评论」 Tabs + Bilibili Little-TV Capsule (right)
@@ -580,7 +680,7 @@ fun BiliArticleReaderScreen(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = "bilibili",
+                    text = "小电视",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.textPrimary,
@@ -636,7 +736,7 @@ fun BiliArticleReaderScreen(
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 text = "正在加载 B 站专栏评论…",
-                                fontSize = 12.5.sp,
+                                fontSize = 11.5.sp,
                                 color = palette.textSecondary,
                             )
                         }
@@ -652,11 +752,11 @@ fun BiliArticleReaderScreen(
                         ) {
                             Text(
                                 text = commentsError.orEmpty(),
-                                fontSize = 13.sp,
+                                fontSize = 11.5.sp,
                                 color = palette.textSecondary,
                             )
                             TextButton(onClick = { loadCommentsFirstPage(commentSort) }) {
-                                Text("点击重试", color = palette.accent)
+                                Text("点击重试", fontSize = 12.sp, color = palette.accent)
                             }
                         }
                     }
@@ -671,7 +771,7 @@ fun BiliArticleReaderScreen(
                         ) {
                             Text(
                                 text = "暂无专栏评论",
-                                fontSize = 13.sp,
+                                fontSize = 11.5.sp,
                                 color = palette.textMuted,
                             )
                         }
@@ -716,7 +816,7 @@ fun BiliArticleReaderScreen(
                                     WhiteCardRefreshLoader(badgeSize = 30.dp, iconSize = 17.dp)
                                 } else {
                                     TextButton(onClick = { loadMoreCommentsPage() }) {
-                                        Text("加载更多评论", color = palette.accent, fontWeight = FontWeight.SemiBold)
+                                        Text("加载更多评论", fontSize = 12.sp, color = palette.accent, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
                             }
@@ -731,7 +831,7 @@ fun BiliArticleReaderScreen(
                             ) {
                                 Text(
                                     text = "暂无更多内容",
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     color = palette.textMuted.copy(alpha = 0.75f),
                                 )
                             }
@@ -760,14 +860,14 @@ fun BiliArticleReaderScreen(
                         top = 16.dp,
                         bottom = 26.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
             // 1. Title
             item(key = "title") {
                 Text(
                     text = displayItem.title,
-                    fontSize = 21.5.sp,
-                    lineHeight = 30.5.sp,
+                    fontSize = 18.sp,
+                    lineHeight = 25.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.textPrimary,
                     letterSpacing = (-0.2).sp,
@@ -862,45 +962,7 @@ fun BiliArticleReaderScreen(
                 }
             }
 
-            // 3. DeepSeek Recommendation Reason Callout
-            if (article.aiReason.isNotBlank()) {
-                item(key = "ai_reason") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(palette.accentSoft.copy(alpha = if (palette.isDark) 0.52f else 0.72f))
-                            .padding(horizontal = 13.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.Top,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .size(15.dp),
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "DeepSeek 导读",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.accent,
-                            )
-                            Text(
-                                text = article.aiReason,
-                                fontSize = 13.sp,
-                                lineHeight = 19.sp,
-                                color = palette.textPrimary,
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4. Article Body Blocks
+            // 3. Article Body Blocks (DeepSeek summary callout removed for cleaner reading)
             if (isLoading) {
                 item(key = "loading") {
                     Column(
@@ -1000,21 +1062,21 @@ fun BiliArticleReaderScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 8.dp, bottom = 2.dp),
+                                    .padding(top = 6.dp, bottom = 1.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .width(3.5.dp)
-                                        .height(18.dp)
+                                        .width(3.dp)
+                                        .height(15.dp)
                                         .clip(RoundedCornerShape(2.dp))
                                         .background(palette.accent),
                                 )
                                 Text(
                                     text = block.text,
-                                    fontSize = 17.5.sp,
-                                    lineHeight = 25.sp,
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 21.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = palette.textPrimary,
                                 )
@@ -1024,9 +1086,9 @@ fun BiliArticleReaderScreen(
                         is BiliArticleBlock.Paragraph -> {
                             Text(
                                 text = block.text,
-                                fontSize = 15.5.sp,
-                                lineHeight = 27.5.sp,
-                                letterSpacing = 0.25.sp,
+                                fontSize = 13.8.sp,
+                                lineHeight = 21.5.sp,
+                                letterSpacing = 0.15.sp,
                                 color = palette.textPrimary.copy(alpha = 0.92f),
                             )
                         }
@@ -1035,22 +1097,22 @@ fun BiliArticleReaderScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(palette.bgElevated)
-                                    .padding(horizontal = 13.dp, vertical = 11.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
                             ) {
                                 Box(
                                     modifier = Modifier
                                         .width(3.dp)
-                                        .height(22.dp)
+                                        .height(19.dp)
                                         .clip(RoundedCornerShape(2.dp))
                                         .background(palette.accent.copy(alpha = 0.7f)),
                                 )
                                 Text(
                                     text = block.text,
-                                    fontSize = 14.sp,
-                                    lineHeight = 23.sp,
+                                    fontSize = 12.8.sp,
+                                    lineHeight = 19.5.sp,
                                     color = palette.textSecondary,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -1081,7 +1143,7 @@ fun BiliArticleReaderScreen(
                                 if (block.caption.isNotBlank()) {
                                     Text(
                                         text = block.caption,
-                                        fontSize = 12.sp,
+                                        fontSize = 11.sp,
                                         color = palette.textMuted,
                                         textAlign = TextAlign.Center,
                                     )
@@ -1274,7 +1336,7 @@ fun BiliArticleReaderScreen(
             ) {
                 Text(
                     text = if (commentDraft.isNotBlank()) commentDraft else "来说点什么吧!",
-                    fontSize = 13.5.sp,
+                    fontSize = 12.5.sp,
                     color = if (commentDraft.isNotBlank()) palette.textPrimary else palette.textMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1291,30 +1353,40 @@ fun BiliArticleReaderScreen(
                     ) { toggleArticleLike() }
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                BiliLikeBurstIcon(
-                    liked = displayItem.isLiked,
-                    activeIcon = Icons.Rounded.ThumbUp,
-                    inactiveIcon = Icons.Outlined.ThumbUp,
-                    activeTint = palette.accent,
-                    inactiveTint = palette.textSecondary,
-                    contentDescription = "点赞",
-                    iconSize = 21.dp,
-                    itemKey = displayItem.id,
-                    tiltDegrees = -20f,
-                )
-                AnimatedLikeCountText(
-                    count = displayItem.likeCount,
-                    displayText = if (displayItem.likeCount > 0L) {
-                        Formatters.formatPlayCount(displayItem.likeCount).ifBlank { displayItem.likeCount.toString() }
-                    } else {
-                        "点赞"
-                    },
-                    fontSize = 10.5.sp,
-                    fontWeight = if (displayItem.isLiked) FontWeight.Bold else FontWeight.Medium,
-                    color = if (displayItem.isLiked) palette.accent else palette.textSecondary,
-                )
+                Box(
+                    modifier = Modifier.size(22.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    BiliLikeBurstIcon(
+                        liked = displayItem.isLiked,
+                        activeIcon = Icons.Rounded.ThumbUp,
+                        inactiveIcon = Icons.Outlined.ThumbUp,
+                        activeTint = palette.accent,
+                        inactiveTint = palette.textSecondary,
+                        contentDescription = "点赞",
+                        iconSize = 20.dp,
+                        itemKey = displayItem.id,
+                        tiltDegrees = -20f,
+                    )
+                }
+                Box(
+                    modifier = Modifier.height(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnimatedLikeCountText(
+                        count = displayItem.likeCount,
+                        displayText = if (displayItem.likeCount > 0L) {
+                            Formatters.formatPlayCount(displayItem.likeCount).ifBlank { displayItem.likeCount.toString() }
+                        } else {
+                            "点赞"
+                        },
+                        fontSize = 10.5.sp,
+                        fontWeight = if (displayItem.isLiked) FontWeight.Bold else FontWeight.Medium,
+                        color = if (displayItem.isLiked) palette.accent else palette.textSecondary,
+                    )
+                }
             }
 
             // Favorite (synced directly to Bilibili column favorites)
@@ -1324,29 +1396,43 @@ fun BiliArticleReaderScreen(
                     .clickable(enabled = !isFavoritingArticle) { toggleArticleFavorite() }
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Icon(
-                    imageVector = if (displayItem.isFavorited) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                    contentDescription = "收藏并同步B站",
-                    tint = if (displayItem.isFavorited) palette.accent else palette.textSecondary,
+                Box(
                     modifier = Modifier.size(22.dp),
-                )
-                Text(
-                    text = if (displayItem.isFavorited) {
-                        if (displayItem.favoriteCount > 0L) {
-                            Formatters.formatPlayCount(displayItem.favoriteCount).ifBlank { "已收藏" }
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (displayItem.isFavorited) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                        contentDescription = "收藏并同步B站",
+                        tint = if (displayItem.isFavorited) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier.height(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (displayItem.isFavorited) {
+                            if (displayItem.favoriteCount > 0L) {
+                                Formatters.formatPlayCount(displayItem.favoriteCount).ifBlank { "已收藏" }
+                            } else {
+                                "已收藏"
+                            }
                         } else {
-                            "已收藏"
-                        }
-                    } else {
-                        "收藏"
-                    },
-                    fontSize = 10.5.sp,
-                    fontWeight = if (displayItem.isFavorited) FontWeight.Bold else FontWeight.Medium,
-                    color = if (displayItem.isFavorited) palette.accent else palette.textSecondary,
-                    maxLines = 1,
-                )
+                            "收藏"
+                        },
+                        fontSize = 10.5.sp,
+                        fontWeight = if (displayItem.isFavorited) FontWeight.Bold else FontWeight.Medium,
+                        color = if (displayItem.isFavorited) palette.accent else palette.textSecondary,
+                        maxLines = 1,
+                        style = TextStyle(
+                            fontFeatureSettings = "tnum",
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        ),
+                    )
+                }
             }
 
             // Direct Switch to Comments Page (with live reply count)
@@ -1359,25 +1445,39 @@ fun BiliArticleReaderScreen(
                     }
                     .padding(horizontal = 4.dp, vertical = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.ChatBubble,
-                    contentDescription = "直达评论区",
-                    tint = if (isOnCommentsPage) palette.accent else palette.textSecondary,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = if (commentsTotal > 0L) {
-                        Formatters.formatPlayCount(commentsTotal).ifBlank { commentsTotal.toString() }
-                    } else {
-                        "评论"
-                    },
-                    fontSize = 10.5.sp,
-                    fontWeight = if (isOnCommentsPage) FontWeight.Bold else FontWeight.Medium,
-                    color = if (isOnCommentsPage) palette.accent else palette.textSecondary,
-                    maxLines = 1,
-                )
+                Box(
+                    modifier = Modifier.size(22.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChatBubble,
+                        contentDescription = "直达评论区",
+                        tint = if (isOnCommentsPage) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                Box(
+                    modifier = Modifier.height(16.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (commentsTotal > 0L) {
+                            Formatters.formatPlayCount(commentsTotal).ifBlank { commentsTotal.toString() }
+                        } else {
+                            "评论"
+                        },
+                        fontSize = 10.5.sp,
+                        fontWeight = if (isOnCommentsPage) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isOnCommentsPage) palette.accent else palette.textSecondary,
+                        maxLines = 1,
+                        style = TextStyle(
+                            fontFeatureSettings = "tnum",
+                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        ),
+                    )
+                }
             }
         }
     }
@@ -1387,7 +1487,7 @@ fun BiliArticleReaderScreen(
         BiliCommentComposerSheet(
             api = biliApi,
             placeholder = if (replyTargetComment != null) {
-                "回复 @${replyTargetComment!!.userName}..."
+                "回复 @${replyTargetComment!!.parentComment.userName}..."
             } else {
                 "来说点什么吧!"
             },

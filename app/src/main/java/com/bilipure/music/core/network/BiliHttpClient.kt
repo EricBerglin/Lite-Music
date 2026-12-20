@@ -11,10 +11,13 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
@@ -38,11 +41,25 @@ class BiliHttpClient(
         coerceInputValues = true
     }
 
+    val smartDns = SmartDualStackDns()
+    private val getCoalescer = RequestCoalescer<String, JsonObject>()
+
+    private val apiPool = ConnectionPool(8, 3, TimeUnit.MINUTES)
+    private val mediaPool = ConnectionPool(10, 5, TimeUnit.MINUTES)
+    private val imagePool = ConnectionPool(8, 3, TimeUnit.MINUTES)
+    private val externalPool = ConnectionPool(6, 2, TimeUnit.MINUTES)
+
     val apiClient: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .dns(smartDns)
+        .connectionPool(apiPool)
+        .dispatcher(Dispatcher().apply { maxRequests = 24; maxRequestsPerHost = 6 })
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(18, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .addInterceptor(TransientRetryInterceptor(maxRetries = 2, baseDelayMs = 220L))
         .addInterceptor { chain ->
             val orig = chain.request()
             val builder = orig.newBuilder()
@@ -66,12 +83,17 @@ class BiliHttpClient(
         .build()
 
     /**
-     * Dedicated OkHttpClient for ExoPlayer media streaming and offline cache download.
-     * Always attaches Referer, UA, and full Cookie header so CDN origin fallback succeeds.
+     * Highest-priority dedicated OkHttpClient for ExoPlayer audio/video streaming and offline cache download.
+     * Isolated connection pool & dispatcher so covers/API requests never starve playback!
      */
     val mediaClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(smartDns)
+        .connectionPool(mediaPool)
+        .dispatcher(Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 10 })
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .followSslRedirects(true)
         .addInterceptor { chain ->
@@ -88,13 +110,50 @@ class BiliHttpClient(
         .build()
 
     /**
-     * Lightweight client for third-party lyrics APIs without Bilibili cookies/referer.
+     * Dedicated OkHttpClient for Coil image loading (covers, avatars, article photos).
+     * Separate dispatcher & pool prevents heavy image grids from delaying music/video playback.
      */
-    val externalClient: OkHttpClient = OkHttpClient.Builder()
+    val imageClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(smartDns)
+        .connectionPool(imagePool)
+        .dispatcher(Dispatcher().apply { maxRequests = 24; maxRequestsPerHost = 6 })
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .addInterceptor { chain ->
+            val orig = chain.request()
+            val builder = orig.newBuilder()
+            if (orig.header("User-Agent").isNullOrBlank()) builder.header("User-Agent", DESKTOP_UA)
+            if (orig.header("Referer").isNullOrBlank()) builder.header("Referer", BILI_REFERER)
+            chain.proceed(builder.build())
+        }
+        .build()
+
+    /**
+     * Lightweight client for third-party lyrics / AI / GitHub APIs without Bilibili cookies/referer.
+     */
+    val externalClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(smartDns)
+        .connectionPool(externalPool)
+        .dispatcher(Dispatcher().apply { maxRequests = 16; maxRequestsPerHost = 4 })
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(14, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
+
+    /**
+     * Evicts stale idle sockets and DNS cache entries immediately on WiFi <-> Cellular handoff.
+     */
+    fun onNetworkSwitch() {
+        smartDns.evictAll()
+        apiPool.evictAll()
+        mediaPool.evictAll()
+        imagePool.evictAll()
+        externalPool.evictAll()
+    }
 
     val wbiSigner = WbiSigner(
         keyFetcher = { force -> fetchWbiKeys(force) }
@@ -112,11 +171,27 @@ class BiliHttpClient(
 
     fun isInRiskCooldown(): Boolean = System.currentTimeMillis() < riskCooldownUntilMs
 
+    fun riskCooldownRemainingMs(): Long = (riskCooldownUntilMs - System.currentTimeMillis()).coerceAtLeast(0L)
+
     fun tripRiskCooldown(durationMs: Long = 3 * 60 * 1000L) {
-        val target = System.currentTimeMillis() + durationMs
+        val clamped = durationMs.coerceIn(30_000L, 30 * 60 * 1000L)
+        val target = System.currentTimeMillis() + clamped
         if (target > riskCooldownUntilMs) {
             riskCooldownUntilMs = target
         }
+    }
+
+    private fun parseRetryAfterMs(headerValue: String?): Long? {
+        val raw = headerValue?.trim().orEmpty()
+        if (raw.isBlank()) return null
+        raw.toLongOrNull()?.let { seconds ->
+            return (seconds * 1000L).coerceIn(5_000L, 30 * 60 * 1000L)
+        }
+        return runCatching {
+            val fmt = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", java.util.Locale.US)
+            val date = fmt.parse(raw) ?: return@runCatching null
+            (date.time - System.currentTimeMillis()).coerceIn(5_000L, 30 * 60 * 1000L)
+        }.getOrNull()
     }
 
     /**
@@ -140,7 +215,7 @@ class BiliHttpClient(
             if (!forceRefresh && recheckBuvid3 && recheckTicket) return@withLock
             if (forceRefresh && (lockedNow - lastGuestRefreshMs) < 4_000L && recheckBuvid3) return@withLock
 
-            withTimeoutOrNull(4_500L) {
+            withTimeoutOrNull(8_500L) {
                 runCatching { warmUpHomepageCookies() }
                 if (cookieJar.getCookie("buvid3").isNullOrBlank() || cookieJar.getCookie("buvid4").isNullOrBlank()) {
                     runCatching { fetchBuvid() }
@@ -252,13 +327,36 @@ class BiliHttpClient(
         signed: Boolean = false,
         referer: String? = null,
         origin: String? = null,
+    ): JsonObject {
+        val coalesceKey = buildString {
+            append(baseUrl)
+            append('|')
+            append(signed)
+            if (params.isNotEmpty()) {
+                append('|')
+                params.entries.sortedBy { it.key }.forEach { (k, v) ->
+                    append(k).append('=').append(v).append('&')
+                }
+            }
+        }
+        return getCoalescer.execute(coalesceKey) {
+            getBiliJsonInternal(baseUrl, params, signed, referer, origin)
+        }
+    }
+
+    private suspend fun getBiliJsonInternal(
+        baseUrl: String,
+        params: Map<String, String> = emptyMap(),
+        signed: Boolean = false,
+        referer: String? = null,
+        origin: String? = null,
     ): JsonObject = withContext(Dispatchers.IO) {
         // Guarantee authentic buvid3 + b_nut cookies exist BEFORE the very first guest request fires
         if (cookieJar.getCookie("buvid3").isNullOrBlank()) {
             bootstrapDevice(forceRefresh = false)
         }
 
-        suspend fun executeOnce(useSigned: Boolean, forceRefreshKeys: Boolean): Pair<Int, JsonObject> {
+        suspend fun executeOnce(useSigned: Boolean, forceRefreshKeys: Boolean): Triple<Int, JsonObject, Long?> {
             val query = when {
                 useSigned -> wbiSigner.signParams(params, forceRefresh = forceRefreshKeys)
                 params.isNotEmpty() -> WbiSigner.encodeUnsigned(params)
@@ -271,18 +369,19 @@ class BiliHttpClient(
             val request = reqBuilder.build()
             return apiClient.newCall(request).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
-                if (resp.code == 412) {
-                    return@use 412 to JsonObject(emptyMap())
+                val retryAfterMs = parseRetryAfterMs(resp.header("Retry-After"))
+                if (resp.code == 412 || resp.code == 429) {
+                    return@use Triple(resp.code, JsonObject(emptyMap()), retryAfterMs)
                 }
                 if (!resp.isSuccessful) {
                     throw IOException("HTTP ${resp.code} for $baseUrl")
                 }
                 val parsed = json.parseToJsonElement(raw).asObj() ?: JsonObject(emptyMap())
-                resp.code to parsed
+                Triple(resp.code, parsed, retryAfterMs)
             }
         }
 
-        var (httpCode, obj) = executeOnce(useSigned = signed, forceRefreshKeys = false)
+        var (httpCode, obj, retryAfterMs) = executeOnce(useSigned = signed, forceRefreshKeys = false)
         val bizCode = obj.int("code", 0)
         if (httpCode == 412 || bizCode == -352 || bizCode == -412) {
             // Refresh authentic server-paired buvid3/b_nut + bili_ticket AND WBI keys before retrying
@@ -291,21 +390,25 @@ class BiliHttpClient(
             val retry = executeOnce(useSigned = signed, forceRefreshKeys = true)
             httpCode = retry.first
             obj = retry.second
+            retryAfterMs = retry.third ?: retryAfterMs
             val retryBiz = obj.int("code", 0)
             if (!signed && (httpCode == 412 || retryBiz == -352 || retryBiz == -412)) {
                 val signedRetry = executeOnce(useSigned = true, forceRefreshKeys = false)
                 httpCode = signedRetry.first
                 obj = signedRetry.second
+                retryAfterMs = signedRetry.third ?: retryAfterMs
             }
         }
 
-        if (httpCode == 412) {
-            tripRiskCooldown()
-            throw BiliApiException(-412, "请求被风控拦截，请稍后重试或扫码登录 B 站账号")
+        if (httpCode == 412 || httpCode == 429) {
+            tripRiskCooldown(maxOf(retryAfterMs ?: 0L, 3 * 60 * 1000L))
+            val code = if (httpCode == 429) -429 else -412
+            val msg = if (httpCode == 429) "请求过于频繁，请稍后重试" else "请求被风控拦截，请稍后重试或扫码登录 B 站账号"
+            throw BiliApiException(code, msg)
         }
         val finalCode = obj.int("code", 0)
-        if (finalCode == -352 || finalCode == -412 || finalCode == -799) {
-            tripRiskCooldown()
+        if (finalCode == -352 || finalCode == -412 || finalCode == -429 || finalCode == -799) {
+            tripRiskCooldown(maxOf(retryAfterMs ?: 0L, 3 * 60 * 1000L))
         }
         if (finalCode != 0) {
             val msg = obj.str("message").ifBlank { obj.str("msg").ifBlank { "未知接口错误" } }

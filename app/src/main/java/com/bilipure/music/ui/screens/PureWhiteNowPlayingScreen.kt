@@ -95,6 +95,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.LocalDensity
+import com.bilipure.music.core.lyrics.LyricsTimeline
 import com.bilipure.music.core.util.Formatters
 import com.bilipure.music.domain.model.PlayMode
 import com.bilipure.music.domain.model.Track
@@ -102,10 +106,16 @@ import com.bilipure.music.player.PlaybackUiState
 import com.bilipure.music.ui.components.BiliLikeBurstIcon
 import com.bilipure.music.ui.components.CoverArtwork
 import com.bilipure.music.ui.components.SpinningRefreshArrow
+import com.bilipure.music.ui.components.UnifiedLyricCenterScrollEffect
 import com.bilipure.music.ui.components.WhiteCardRefreshLoader
+import com.bilipure.music.ui.components.formatLyricOffsetSeconds
+import com.bilipure.music.ui.components.rememberActiveLyricIndex
+import com.bilipure.music.ui.components.rememberLyricAutoScrollPaused
 import com.bilipure.music.ui.theme.BiliPureMotion
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import com.bilipure.music.ui.theme.LocalPlayerHapticConfig
+import com.bilipure.music.ui.theme.comicHardShadow
+import com.bilipure.music.ui.theme.comicPaperBackground
 import com.bilipure.music.ui.theme.pressableScale
 import com.bilipure.music.ui.theme.rememberSeekHapticTracker
 import com.bilipure.music.ui.theme.rememberVolumeHapticTracker
@@ -148,6 +158,9 @@ internal fun PureWhiteNowPlayingContent(
     onToggleLyricTranslation: () -> Unit,
     onAiRecognizeLyrics: () -> Unit,
     onOpenManualLyricSearch: () -> Unit,
+    onOpenLyricCalibration: () -> Unit = {},
+    onCalibrateLyricToLine: (Int) -> Unit = {},
+    onOpenLyricSources: () -> Unit = {},
 ) {
     val palette = LocalBiliPurePalette.current
     val context = LocalContext.current
@@ -162,7 +175,8 @@ internal fun PureWhiteNowPlayingContent(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (palette.isDark) palette.bgCanvas else palette.bgSurface),
+            .background(if (palette.isDark || palette.isComicCard) palette.bgCanvas else palette.bgSurface)
+            .comicPaperBackground(palette),
     ) {
         AnimatedContent(
             targetState = showLyrics,
@@ -186,7 +200,7 @@ internal fun PureWhiteNowPlayingContent(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        val topPillBg = if (palette.isDark) palette.bgElevated else Color(0xFFF3F4F7)
+                        val topPillBg = palette.softPillBg
                         Box(
                             modifier = Modifier
                                 .size(40.dp)
@@ -233,7 +247,7 @@ internal fun PureWhiteNowPlayingContent(
                                 modifier = Modifier.size(20.dp),
                             )
                             Text(
-                                text = "bilibili",
+                                text = "小电视",
                                 style = MaterialTheme.typography.labelLarge.copy(
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -271,7 +285,7 @@ internal fun PureWhiteNowPlayingContent(
                             .padding(vertical = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        val frameShape = RoundedCornerShape(28.dp)
+                        val frameShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(28.dp)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(0.90f)
@@ -280,14 +294,23 @@ internal fun PureWhiteNowPlayingContent(
                                     scaleX = artScale
                                     scaleY = artScale
                                 }
-                                .shadow(
-                                    elevation = 22.dp,
-                                    shape = frameShape,
-                                    ambientColor = Color(0x1E111216),
-                                    spotColor = Color(0x1A111216),
+                                .then(
+                                    if (palette.isComicCard) {
+                                        Modifier.comicHardShadow(palette, offsetX = 5.dp, offsetY = 5.dp, cornerRadius = 3.dp)
+                                    } else {
+                                        Modifier.shadow(
+                                            elevation = 22.dp,
+                                            shape = frameShape,
+                                            ambientColor = Color(0x1E111216),
+                                            spotColor = Color(0x1A111216),
+                                        )
+                                    }
                                 )
                                 .clip(frameShape)
                                 .background(palette.bgSurface)
+                                .then(
+                                    if (palette.isComicCard) Modifier.border(2.2.dp, palette.comicBorder, frameShape) else Modifier
+                                )
                                 .clickable { onSetShowLyrics(true) }
                                 .padding(13.dp),
                         ) {
@@ -362,7 +385,7 @@ internal fun PureWhiteNowPlayingContent(
                                     .size(40.dp)
                                     .pressableScale()
                                     .background(
-                                        color = if (palette.isDark) palette.bgElevated else Color(0xFFF3F4F7),
+                                        color = palette.softPillBg,
                                         shape = CircleShape,
                                     )
                                     .clickable(
@@ -389,7 +412,7 @@ internal fun PureWhiteNowPlayingContent(
                                     .size(40.dp)
                                     .pressableScale()
                                     .clip(CircleShape)
-                                    .background(if (palette.isDark) palette.bgElevated else Color(0xFFF3F4F7))
+                                    .background(palette.softPillBg)
                                     .clickable {
                                         val shareText = "${track.effectiveTitle(cleanTitleEnabled)} - ${track.artist}\nhttps://www.bilibili.com/video/${track.bvid}"
                                         val send = Intent(Intent.ACTION_SEND).apply {
@@ -631,6 +654,9 @@ internal fun PureWhiteNowPlayingContent(
                     onToggleTranslation = onToggleLyricTranslation,
                     onAiRecognizeLyrics = onAiRecognizeLyrics,
                     onOpenManualSearch = onOpenManualLyricSearch,
+                    onOpenCalibration = onOpenLyricCalibration,
+                    onCalibrateToLine = onCalibrateLyricToLine,
+                    onOpenSources = onOpenLyricSources,
                 )
             }
         }
@@ -833,6 +859,7 @@ private fun PureWhiteVolumeBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PureWhiteOversizedLyricsView(
     state: PlaybackUiState,
@@ -844,29 +871,34 @@ private fun PureWhiteOversizedLyricsView(
     onToggleTranslation: () -> Unit,
     onAiRecognizeLyrics: () -> Unit,
     onOpenManualSearch: () -> Unit,
+    onOpenCalibration: () -> Unit = {},
+    onCalibrateToLine: (Int) -> Unit = {},
+    onOpenSources: () -> Unit = {},
 ) {
     val palette = LocalBiliPurePalette.current
-    val softControlBackground = if (palette.isDark) palette.bgElevated else Color(0xFFF3F4F7)
-    val posMs by positionFlow.collectAsState()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val softControlBackground = palette.softPillBg
     val doc = state.lyricsDocument
-    val offsetMs = doc?.offsetMs ?: 0L
-    val adjustedMs = (posMs + offsetMs).coerceAtLeast(0L)
+    val effectiveOffsetMs = doc?.effectiveOffsetMs ?: 0L
+    val isSynced = doc?.isSynced == true
     val lines = doc?.lines.orEmpty()
-    val activeIdx = remember(adjustedMs, lines) {
-        if (lines.isEmpty()) -1 else {
-            val idx = lines.indexOfLast { it.timeMs <= adjustedMs }
-            if (idx < 0) 0 else idx
-        }
-    }
+    val activeIdx by rememberActiveLyricIndex(doc, positionFlow)
     val listState = rememberLazyListState()
+    var viewportHeightPx by remember { mutableStateOf(0) }
+    val (pauseAutoScroll, resumeAutoScroll) = rememberLyricAutoScrollPaused(listState)
 
-    LaunchedEffect(activeIdx) {
-        if (activeIdx >= 0 && lines.isNotEmpty()) {
-            runCatching {
-                listState.animateScrollToItem((activeIdx - 1).coerceAtLeast(0))
-            }
-        }
-    }
+    UnifiedLyricCenterScrollEffect(
+        listState = listState,
+        lines = lines,
+        activeIndex = activeIdx,
+        isSynced = isSynced,
+        viewportHeightPx = viewportHeightPx,
+        pauseAutoScroll = pauseAutoScroll,
+        documentKey = "${state.currentTrack?.uniqueKey.orEmpty()}_${doc?.sourceId.orEmpty()}",
+        headerItemCount = 0,
+        centerFraction = 0.49f,
+    )
 
     Column(
         modifier = Modifier
@@ -887,7 +919,7 @@ private fun PureWhiteOversizedLyricsView(
                     .size(40.dp)
                     .pressableScale()
                     .clip(CircleShape)
-                    .background(if (palette.isDark) palette.bgElevated else Color(0xFFF3F4F7))
+                    .background(palette.softPillBg)
                     .clickable(onClick = onBackToCover),
                 contentAlignment = Alignment.Center,
             ) {
@@ -903,7 +935,7 @@ private fun PureWhiteOversizedLyricsView(
                     .size(40.dp)
                     .pressableScale()
                     .clip(CircleShape)
-                    .background(if (palette.isDark) palette.bgElevated else Color(0xFFF3F4F7))
+                    .background(palette.softPillBg)
                     .clickable(onClick = onOpenMore),
                 contentAlignment = Alignment.Center,
             ) {
@@ -921,6 +953,7 @@ private fun PureWhiteOversizedLyricsView(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .onSizeChanged { viewportHeightPx = it.height }
                 .clickable(
                     interactionSource = null,
                     indication = null,
@@ -958,41 +991,67 @@ private fun PureWhiteOversizedLyricsView(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = tr("暂无匹配歌词", "No Synced Lyrics Yet"),
+                            text = tr("暂未匹配到准确歌词", "No Accurate Lyrics Yet"),
                             style = MaterialTheme.typography.displaySmall.copy(
-                                fontSize = 34.sp,
+                                fontSize = 32.sp,
                                 fontWeight = FontWeight.ExtraBold,
                             ),
                             color = palette.accent,
                         )
                         Text(
-                            text = tr("试试底部的「AI 识词」或「搜歌词」", "Try AI Lyrics or Search below"),
+                            text = state.aiLyricHint?.takeIf { it.isNotBlank() }
+                                ?: tr("试试底部的「AI 识词」「搜歌词」或「换源」", "Try AI Lyrics, Search, or Sources below"),
                             style = MaterialTheme.typography.titleMedium,
                             color = palette.textMuted,
                         )
                     }
                 }
                 else -> {
+                    val dynamicVerticalPad = with(density) { (viewportHeightPx * 0.45f).toDp() }.coerceAtLeast(110.dp)
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(top = 110.dp, bottom = 160.dp),
+                        contentPadding = PaddingValues(vertical = dynamicVerticalPad),
                         verticalArrangement = Arrangement.spacedBy(28.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        itemsIndexed(lines) { index, line ->
-                            val isActive = index == activeIdx
-                            val isPast = index < activeIdx
+                        itemsIndexed(
+                            items = lines,
+                            key = { idx, line -> "${idx}_${line.timeMs}" },
+                        ) { index, line ->
+                            val isActive = index == activeIdx && isSynced
+                            val isPast = activeIdx >= 0 && index < activeIdx
                             val lineColor = when {
                                 isActive -> palette.accent
+                                !isSynced -> palette.textPrimary
                                 isPast -> if (palette.isDark) palette.textMuted.copy(alpha = 0.72f) else Color(0xFFB8BDC8).copy(alpha = 0.55f)
-                                index == activeIdx + 1 -> if (palette.isDark) palette.textSecondary else Color(0xFF4A4E5A)
+                                activeIdx >= 0 && index == activeIdx + 1 -> if (palette.isDark) palette.textSecondary else Color(0xFF4A4E5A)
                                 else -> if (palette.isDark) palette.textMuted else Color(0xFFAEB4C0).copy(alpha = 0.60f)
                             }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSeekTo((line.timeMs - offsetMs).coerceAtLeast(0L)) }
+                                    .combinedClickable(
+                                        onClick = {
+                                            if (isSynced && line.timeMs >= 0L) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                val seekMs = LyricsTimeline.mapLyricTimeToPlaybackMs(
+                                                    lyricTimeMs = line.timeMs,
+                                                    offsetMs = effectiveOffsetMs,
+                                                    timeScale = doc?.timeScale ?: 1.0,
+                                                )
+                                                onSeekTo(seekMs)
+                                                resumeAutoScroll()
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (isSynced && line.timeMs >= 0L) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onCalibrateToLine(index)
+                                                resumeAutoScroll()
+                                            }
+                                        },
+                                    )
                                     .padding(vertical = 2.dp),
                             ) {
                                 Text(
@@ -1073,9 +1132,9 @@ private fun PureWhiteOversizedLyricsView(
                 modifier = Modifier
                     .pressableScale()
                     .clip(RoundedCornerShape(50))
-                    .background(if (palette.isDark) palette.bgElevated else Color(0xFFF3F4F7))
+                    .background(palette.softPillBg)
                     .clickable(onClick = onOpenManualSearch)
-                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Text(
                     text = tr("搜歌词", "Search"),
@@ -1085,6 +1144,44 @@ private fun PureWhiteOversizedLyricsView(
                     ),
                     color = palette.textPrimary,
                 )
+            }
+
+            if (isSynced) {
+                Box(
+                    modifier = Modifier
+                        .pressableScale()
+                        .clip(RoundedCornerShape(50))
+                        .background(if (effectiveOffsetMs != 0L) palette.accentSoft else softControlBackground)
+                        .clickable(onClick = onOpenCalibration)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = if (effectiveOffsetMs != 0L) formatLyricOffsetSeconds(effectiveOffsetMs) else tr("校准", "Sync"),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = if (effectiveOffsetMs != 0L) palette.accent else palette.textPrimary,
+                    )
+                }
+            } else if (state.lyricCandidates.isNotEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .pressableScale()
+                        .clip(RoundedCornerShape(50))
+                        .background(softControlBackground)
+                        .clickable(onClick = onOpenSources)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Text(
+                        text = tr("换源", "Source"),
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = palette.textPrimary,
+                    )
+                }
             }
         }
     }

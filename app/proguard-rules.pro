@@ -58,3 +58,21 @@
 -keep class androidx.media3.session.MediaSessionService { *; }
 -keep class androidx.media3.exoplayer.audio.** { <init>(...); }
 -keep class androidx.media3.datasource.okhttp.** { <init>(...); }
+
+# WorkManager + internal Room WorkDatabase_Impl + App Startup (required under R8 full mode + repackageclasses)
+-keep class * extends androidx.work.ListenableWorker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class * extends androidx.work.InputMerger {
+    public <init>();
+}
+-keep class * extends androidx.room.RoomDatabase {
+    public <init>();
+}
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keep class androidx.work.impl.WorkDatabase { *; }
+-keep class * extends androidx.startup.Initializer {
+    public <init>();
+}
+-keep class androidx.work.WorkManagerInitializer { *; }
+-keep class com.bilipure.music.core.preload.ReservePreloadWorker { *; }

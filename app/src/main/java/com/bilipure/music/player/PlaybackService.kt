@@ -15,6 +15,7 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.RenderersFactory
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.audio.MediaCodecAudioRenderer
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -44,6 +45,7 @@ class PlaybackService : MediaSessionService() {
     private var mediaSession: MediaSession? = null
     private var exoPlayer: ExoPlayer? = null
     private var equalizer: Equalizer? = null
+    private var loudnessProcessor: LoudnessProcessor? = null
     private var currentAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
 
     @OptIn(UnstableApi::class)
@@ -59,6 +61,12 @@ class PlaybackService : MediaSessionService() {
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
 
+        val loudness = LoudnessProcessor(initialEnabled = app.preferences.loudnessNormalizationEnabled.value)
+        loudnessProcessor = loudness
+        val audioSink = DefaultAudioSink.Builder(this)
+            .setAudioProcessors(arrayOf(loudness))
+            .build()
+
         // Audio-only RenderersFactory & ExtractorsFactory:
         // Strips video/subtitle/image extractors & video/camera renderers via R8 without affecting
         // any audio codec (Bilibili DASH m4s/AAC/FLAC Hi-Res/Dolby, MP4, MP3, OGG, WAV, MKV, FLV).
@@ -67,8 +75,10 @@ class PlaybackService : MediaSessionService() {
                 MediaCodecAudioRenderer(
                     this,
                     MediaCodecSelector.DEFAULT,
+                    /* enableDecoderFallback = */ true,
                     eventHandler,
                     audioListener,
+                    audioSink,
                 )
             )
         }
@@ -85,13 +95,13 @@ class PlaybackService : MediaSessionService() {
             )
         }
 
-        // 6-minute / 48 MB mega-buffer so full Hi-Res / 192K songs finish buffering in RAM before screen-off
+        // 6-minute / 48 MB mega-buffer with fast 900ms startup for snappy click-to-play & screen-off reliability
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 60_000,
                 /* maxBufferMs = */ 360_000,
-                /* bufferForPlaybackMs = */ 1_200,
-                /* bufferForPlaybackAfterRebufferMs = */ 2_500,
+                /* bufferForPlaybackMs = */ 900,
+                /* bufferForPlaybackAfterRebufferMs = */ 2_000,
             )
             .setTargetBufferBytes(48 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
@@ -249,6 +259,10 @@ class PlaybackService : MediaSessionService() {
             val targetMb = (factor * maxGain).toInt().coerceIn(minMb, maxMb)
             runCatching { eq.setBandLevel(i.toShort(), targetMb.toShort()) }
         }
+    }
+
+    fun setLoudnessNormalizationEnabled(enabled: Boolean) {
+        loudnessProcessor?.enabled = enabled
     }
 
     fun setEqualizerEnabled(enabled: Boolean): List<EqualizerBandState> {

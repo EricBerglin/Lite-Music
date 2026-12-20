@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -38,7 +39,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -60,6 +63,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -86,6 +92,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -103,13 +110,21 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.bilipure.music.core.ai.BiliAiMusicService
 import com.bilipure.music.core.network.BiliApiService
+import com.bilipure.music.core.preload.ContentReserveConfig
+import com.bilipure.music.core.preload.ContentReserveManager
+import com.bilipure.music.core.preload.PreloadPriority
+import com.bilipure.music.core.recommend.RecBehaviorType
+import com.bilipure.music.core.recommend.RecContentType
+import com.bilipure.music.core.recommend.RecommendationConfig
 import com.bilipure.music.core.util.Formatters
 import com.bilipure.music.domain.model.BiliVideoItem
 import com.bilipure.music.domain.model.LittleTvTab
 import com.bilipure.music.domain.model.Track
+import com.bilipure.music.ui.components.LazyListExposureTracker
 import com.bilipure.music.ui.components.SpinningRefreshArrow
 import com.bilipure.music.ui.components.WhiteCardRefreshLoader
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
+import com.bilipure.music.ui.theme.comicPaperBackground
 import com.bilipure.music.ui.theme.pressableScale
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -131,6 +146,15 @@ import kotlinx.coroutines.launch
 fun LittleTvFeedScreen(
     biliApi: BiliApiService,
     aiMusicService: BiliAiMusicService,
+    reserveManager: ContentReserveManager? = null,
+    initialSelectedTab: LittleTvTab = LittleTvTab.HOME,
+    onSelectTab: (LittleTvTab) -> Unit = {},
+    cachedTabVideos: MutableMap<LittleTvTab, List<BiliVideoItem>>? = null,
+    cachedTabScrollPos: MutableMap<LittleTvTab, Pair<Int, Int>>? = null,
+    onOpenSearch: () -> Unit = {},
+    onOpenMyProfile: () -> Unit = {},
+    onOpenAnimeHub: () -> Unit = {},
+    onOpenQrLogin: () -> Unit = {},
     onOpenVideo: (BiliVideoItem) -> Unit,
     onPlayAudioOnly: (Track) -> Unit,
     onExitToMusic: () -> Unit,
@@ -141,26 +165,41 @@ fun LittleTvFeedScreen(
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
 
-    val pageBg = if (palette.isDark) palette.bgCanvas else Color.White
-    val biliPink = Color(0xFFFB7299)
+    val pageBg = palette.feedPageBg
+    val biliPink = palette.brandAccent
 
-    var selectedTab by remember { mutableStateOf(LittleTvTab.HOME) }
-    var videos by remember { mutableStateOf<List<BiliVideoItem>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
+    var selectedTab by remember { mutableStateOf(initialSelectedTab) }
+    var videos by remember { mutableStateOf(cachedTabVideos?.get(initialSelectedTab).orEmpty()) }
+    var isLoading by remember { mutableStateOf(videos.isEmpty()) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var hasMore by remember { mutableStateOf(true) }
     var requestSeq by remember { mutableIntStateOf(0) }
     val tabPages = remember { mutableStateMapOf<LittleTvTab, Int>() }
-    val seenBvids = remember { mutableSetOf<String>() }
+    val seenBvids = remember {
+        mutableSetOf<String>().apply {
+            cachedTabVideos?.values?.forEach { list -> list.forEach { add(it.bvid) } }
+        }
+    }
 
     var showSearchBar by remember { mutableStateOf(false) }
     var searchInput by remember { mutableStateOf("") }
     var activeSearch by remember { mutableStateOf("") }
     var searchPage by remember { mutableIntStateOf(1) }
 
+    // Dedicated chronological cursor state for 「关注UP」
+    var followingOffset by remember { mutableStateOf("") }
+    var followingPage by remember { mutableIntStateOf(1) }
+    var followingNeedsLogin by remember { mutableStateOf(false) }
+    var followingError by remember { mutableStateOf<String?>(null) }
+
     var moreMenuVideo by remember { mutableStateOf<BiliVideoItem?>(null) }
 
-    val listState = rememberLazyListState()
+    val initialScrollPos = remember { cachedTabScrollPos?.get(initialSelectedTab) ?: (0 to 0) }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialScrollPos.first,
+        initialFirstVisibleItemScrollOffset = initialScrollPos.second,
+    )
+    val tabRowState = rememberLazyListState()
     val pullState = rememberPullToRefreshState()
 
     fun enrichAsync(reqId: Int, batch: List<BiliVideoItem>) {
@@ -176,13 +215,66 @@ fun LittleTvFeedScreen(
 
     fun loadTab(tab: LittleTvTab, advancePage: Boolean = false, clearFirst: Boolean = false) {
         val reqId = ++requestSeq
+        val switchingTab = tab != selectedTab
         selectedTab = tab
+        onSelectTab(tab)
+        if (switchingTab) {
+            cachedTabScrollPos?.set(tab, 0 to 0)
+            scope.launch { runCatching { listState.scrollToItem(0) } }
+        }
         activeSearch = ""
         showSearchBar = false
         hasMore = true
         isLoadingMore = false
+        followingNeedsLogin = false
+        followingError = null
+
+        // Dedicated chronological feed for 「关注UP」 (no random reservoir shuffling)
+        if (tab == LittleTvTab.FOLLOWING) {
+            if (clearFirst) videos = emptyList()
+            followingOffset = ""
+            followingPage = 1
+            if (!biliApi.isBiliLoggedIn()) {
+                videos = emptyList()
+                isLoading = false
+                hasMore = false
+                followingNeedsLogin = true
+                return
+            }
+            isLoading = true
+            scope.launch {
+                val result = biliApi.getFollowingVideoUpdates(offset = "", page = 1)
+                if (reqId == requestSeq) {
+                    result.onSuccess { pageRes ->
+                        videos = pageRes.videos
+                        followingOffset = pageRes.nextOffset
+                        followingPage = 1
+                        hasMore = pageRes.hasMore
+                        followingNeedsLogin = false
+                        followingError = null
+                        isLoading = false
+                        if (pageRes.videos.isNotEmpty()) {
+                            enrichAsync(reqId, pageRes.videos)
+                        }
+                    }.onFailure { err ->
+                        val isAuthErr = err.message?.contains("登录") == true
+                        followingNeedsLogin = isAuthErr
+                        followingError = err.message ?: "获取关注 UP 主更新失败"
+                        hasMore = false
+                        isLoading = false
+                    }
+                }
+            }
+            return
+        }
 
         val activeBvids = if (tab == selectedTab) videos.map { it.bvid }.toSet() else emptySet()
+        // Record visit for dynamic inventory prioritization
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            reserveManager?.recordPoolVisit(ContentReserveConfig.videoPoolKey(tab))
+        }
+
+        // Layer 1 (RAM fast path): in-memory rolling reservoir
         val popped = aiMusicService.popVideoReservoirBatch(
             tab = tab,
             count = BiliAiMusicService.VIDEO_PAGE_SIZE,
@@ -192,51 +284,101 @@ fun LittleTvFeedScreen(
             val (nextP, res) = popped
             tabPages[tab] = nextP
             videos = res.videos
-            res.videos.forEach { seenBvids.add(it.bvid) }
             isLoading = false
             enrichAsync(reqId, res.videos)
-            aiMusicService.ensureVideoReservoirFilled(
-                tab = tab,
-                startPage = if (nextP >= 20) 1 else nextP + 1,
-                seenBvids = seenBvids.toSet(),
-                targetPoolSize = BiliAiMusicService.VIDEO_RESERVOIR_TARGET,
-            )
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                reserveManager?.ingestVideos(tab, res.videos, source = "ram_hit", nextPageCursor = nextP, markConsumed = true)
+                reserveManager?.maybeScheduleVideoRefill(tab, priority = PreloadPriority.P2_ACTIVE_PARTITION)
+            }
             return
         }
 
         val prevPage = tabPages[tab] ?: 0
-        val nextPage = if (advancePage) (if (prevPage >= 20) 1 else prevPage + 1) else prevPage.coerceAtLeast(1)
-        tabPages[tab] = nextPage
-        if (clearFirst) videos = emptyList()
+        val nextPage = if (advancePage) {
+            if (prevPage >= RecommendationConfig.MAX_VIDEO_RECALL_PAGE) 1 else prevPage + 1
+        } else {
+            prevPage.coerceAtLeast(1)
+        }
+        // NEVER wipe current list before refresh completes (only clear when switching tabs & no cache exists)
+        if (clearFirst && switchingTab) {
+            videos = cachedTabVideos?.get(tab).orEmpty()
+        }
         isLoading = true
 
         scope.launch {
-            val res = runCatching {
-                aiMusicService.curateLittleTvVideos(
+            // Layer 1 & 2 (Persistent SQLite reserve — instant <100ms offline/cold-start delivery!)
+            val reservePop = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                aiMusicService.recommendationEngine.ensureInitialized()
+                reserveManager?.popVideoBatch(
                     tab = tab,
-                    page = nextPage,
-                    excludeBvids = seenBvids.toSet(),
+                    count = BiliAiMusicService.VIDEO_PAGE_SIZE,
                     activeBvids = activeBvids,
-                    targetCount = BiliAiMusicService.VIDEO_PAGE_SIZE,
+                    allowSecondaryLayer = !advancePage,
                 )
+            }
+            if (reqId != requestSeq) return@launch
+            if (reservePop != null && reservePop.items.size >= 6) {
+                tabPages[tab] = reservePop.nextPageCursor
+                videos = reservePop.items
+                hasMore = true
+                isLoading = false
+                enrichAsync(reqId, reservePop.items)
+                if (reservePop.needsRefill) {
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        reserveManager?.maybeScheduleVideoRefill(tab, priority = PreloadPriority.P2_ACTIVE_PARTITION)
+                    }
+                }
+                return@launch
+            }
+
+            // Layer 3: P1 foreground online incremental fetch (preempts background preloads!)
+            val res = runCatching {
+                val execBlock: suspend () -> com.bilipure.music.domain.model.VideoCurationResult = {
+                    aiMusicService.curateLittleTvVideos(
+                        tab = tab,
+                        page = nextPage,
+                        excludeBvids = emptySet(),
+                        activeBvids = activeBvids,
+                        targetCount = BiliAiMusicService.VIDEO_PAGE_SIZE,
+                    )
+                }
+                if (reserveManager != null) {
+                    reserveManager.scheduler.runForegroundPriority(execBlock)
+                } else {
+                    execBlock()
+                }
             }.getOrNull()
             if (reqId == requestSeq) {
                 val list = res?.videos.orEmpty()
-                if (list.isNotEmpty() || clearFirst) {
-                    videos = list
-                }
-                list.forEach { seenBvids.add(it.bvid) }
-                hasMore = res?.hasMore ?: false
-                isLoading = false
                 if (list.isNotEmpty()) {
+                    tabPages[tab] = nextPage
+                    videos = list
+                    hasMore = res?.hasMore ?: true
                     enrichAsync(reqId, list)
-                    aiMusicService.ensureVideoReservoirFilled(
-                        tab = tab,
-                        startPage = if (nextPage >= 20) 1 else nextPage + 1,
-                        seenBvids = seenBvids.toSet(),
-                        targetPoolSize = BiliAiMusicService.VIDEO_RESERVOIR_TARGET,
-                    )
+                    val upcomingPage = if (nextPage >= RecommendationConfig.MAX_VIDEO_RECALL_PAGE) 1 else nextPage + 1
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        reserveManager?.ingestVideos(tab, list, source = "online", nextPageCursor = upcomingPage, markConsumed = true)
+                        reserveManager?.maybeScheduleVideoRefill(tab, priority = PreloadPriority.P2_ACTIVE_PARTITION)
+                    }
+                } else {
+                    // Layer 2 fallback on offline/rate-limit if screen is empty; Layer 4 keeps existing list intact!
+                    val fallbackReserve = if (videos.isEmpty()) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            reserveManager?.popVideoBatch(
+                                tab = tab,
+                                count = BiliAiMusicService.VIDEO_PAGE_SIZE,
+                                activeBvids = emptySet(),
+                                allowSecondaryLayer = true,
+                            )?.items.orEmpty()
+                        }
+                    } else emptyList()
+                    if (fallbackReserve.isNotEmpty()) {
+                        videos = fallbackReserve
+                    } else if (videos.isNotEmpty()) {
+                        Toast.makeText(context, "暂未获取到更多新视频，已保留当前列表", Toast.LENGTH_SHORT).show()
+                    }
                 }
+                isLoading = false
             }
         }
     }
@@ -291,6 +433,35 @@ fun LittleTvFeedScreen(
         }
 
         val tab = selectedTab
+        if (tab == LittleTvTab.FOLLOWING) {
+            val nextP = followingPage + 1
+            val curOffset = followingOffset
+            if (curOffset.isBlank()) {
+                hasMore = false
+                isLoadingMore = false
+                return
+            }
+            scope.launch {
+                val res = biliApi.getFollowingVideoUpdates(offset = curOffset, page = nextP)
+                if (reqId == requestSeq) {
+                    res.onSuccess { pageRes ->
+                        val fresh = pageRes.videos.filterNot { it.bvid in currentBvids }
+                        followingOffset = pageRes.nextOffset
+                        followingPage = nextP
+                        if (fresh.isNotEmpty()) {
+                            videos = videos + fresh
+                            enrichAsync(reqId, fresh)
+                        }
+                        hasMore = pageRes.hasMore && fresh.isNotEmpty()
+                    }.onFailure {
+                        hasMore = false
+                    }
+                    isLoadingMore = false
+                }
+            }
+            return
+        }
+
         val popped = aiMusicService.popVideoReservoirBatch(
             tab = tab,
             count = BiliAiMusicService.VIDEO_PAGE_SIZE,
@@ -302,43 +473,67 @@ fun LittleTvFeedScreen(
             if (fresh.isNotEmpty()) {
                 tabPages[tab] = nextP
                 videos = videos + fresh
-                fresh.forEach { seenBvids.add(it.bvid) }
                 isLoadingMore = false
                 enrichAsync(reqId, fresh)
                 aiMusicService.ensureVideoReservoirFilled(
                     tab = tab,
-                    startPage = if (nextP >= 20) 1 else nextP + 1,
-                    seenBvids = seenBvids.toSet(),
+                    startPage = if (nextP >= RecommendationConfig.MAX_VIDEO_RECALL_PAGE) 1 else nextP + 1,
+                    seenBvids = emptySet(),
                     targetPoolSize = BiliAiMusicService.VIDEO_RESERVOIR_TARGET,
                 )
                 return
             }
         }
 
-        val nextP = ((tabPages[tab] ?: 1) % 20) + 1
+        val nextP = ((tabPages[tab] ?: 1) % RecommendationConfig.MAX_VIDEO_RECALL_PAGE) + 1
         scope.launch {
-            val res = runCatching {
-                aiMusicService.curateLittleTvVideos(
+            val reserveMore = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                reserveManager?.popVideoBatch(
                     tab = tab,
-                    page = nextP,
-                    excludeBvids = seenBvids.toSet(),
+                    count = BiliAiMusicService.VIDEO_PAGE_SIZE,
                     activeBvids = currentBvids,
-                    targetCount = BiliAiMusicService.VIDEO_PAGE_SIZE,
+                    allowSecondaryLayer = false,
                 )
+            }
+            if (reqId != requestSeq) return@launch
+            if (reserveMore != null && reserveMore.items.isNotEmpty()) {
+                val fresh = reserveMore.items.filterNot { it.bvid in currentBvids }
+                if (fresh.isNotEmpty()) {
+                    tabPages[tab] = reserveMore.nextPageCursor
+                    videos = videos + fresh
+                    enrichAsync(reqId, fresh)
+                    isLoadingMore = false
+                    if (reserveMore.needsRefill) {
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            reserveManager?.maybeScheduleVideoRefill(tab, priority = PreloadPriority.P2_ACTIVE_PARTITION)
+                        }
+                    }
+                    return@launch
+                }
+            }
+            val res = runCatching {
+                val execBlock: suspend () -> com.bilipure.music.domain.model.VideoCurationResult = {
+                    aiMusicService.curateLittleTvVideos(
+                        tab = tab,
+                        page = nextP,
+                        excludeBvids = emptySet(),
+                        activeBvids = currentBvids,
+                        targetCount = BiliAiMusicService.VIDEO_PAGE_SIZE,
+                    )
+                }
+                if (reserveManager != null) reserveManager.scheduler.runForegroundPriority(execBlock) else execBlock()
             }.getOrNull()
             if (reqId == requestSeq) {
                 val fresh = res?.videos.orEmpty().filterNot { it.bvid in currentBvids }
                 if (fresh.isNotEmpty()) {
                     tabPages[tab] = nextP
                     videos = videos + fresh
-                    fresh.forEach { seenBvids.add(it.bvid) }
                     enrichAsync(reqId, fresh)
-                    aiMusicService.ensureVideoReservoirFilled(
-                        tab = tab,
-                        startPage = if (nextP >= 20) 1 else nextP + 1,
-                        seenBvids = seenBvids.toSet(),
-                        targetPoolSize = BiliAiMusicService.VIDEO_RESERVOIR_TARGET,
-                    )
+                    val upcoming = if (nextP >= RecommendationConfig.MAX_VIDEO_RECALL_PAGE) 1 else nextP + 1
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        reserveManager?.ingestVideos(tab, fresh, source = "online_more", nextPageCursor = upcoming, markConsumed = true)
+                        reserveManager?.maybeScheduleVideoRefill(tab, priority = PreloadPriority.P2_ACTIVE_PARTITION)
+                    }
                 } else {
                     hasMore = false
                 }
@@ -348,10 +543,79 @@ fun LittleTvFeedScreen(
     }
 
     LaunchedEffect(Unit) {
+        val tabIdx = LittleTvTab.entries.indexOf(selectedTab).coerceAtLeast(0)
+        if (tabIdx > 0) {
+            runCatching { tabRowState.scrollToItem((tabIdx - 1).coerceAtLeast(0)) }
+        }
         if (videos.isEmpty()) {
-            loadTab(LittleTvTab.HOME, advancePage = false, clearFirst = false)
+            loadTab(selectedTab, advancePage = false, clearFirst = false)
         }
     }
+
+    // Keep current partition videos & scroll position cached across opening/returning from video player
+    LaunchedEffect(selectedTab, videos, activeSearch) {
+        if (activeSearch.isBlank() && videos.isNotEmpty()) {
+            cachedTabVideos?.set(selectedTab, videos)
+        }
+    }
+    LaunchedEffect(listState, selectedTab, activeSearch) {
+        if (activeSearch.isNotBlank()) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { pos ->
+                cachedTabScrollPos?.set(selectedTab, pos)
+            }
+    }
+
+    // Real viewport exposure tracking (>=50% visible >=1s) — disabled on Following-UP & Search!
+    LazyListExposureTracker(
+        listState = listState,
+        enabled = activeSearch.isBlank() && selectedTab != LittleTvTab.FOLLOWING,
+        items = videos,
+        itemKey = { it.bvid },
+        onGenuineExposure = { v ->
+            aiMusicService.recommendationEngine.recordGenuineExposure(
+                type = RecContentType.VIDEO,
+                contentId = v.bvid,
+                title = v.title,
+                authorMid = v.authorMid,
+                category = v.tname.ifBlank { selectedTab.label },
+                secondaryId = if (v.aid > 0L) "aid:${v.aid}" else "",
+                coverUrl = v.coverUrl,
+                durationSec = v.durationSec,
+            )
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                reserveManager?.onVideoGenuineExposure(v)
+            }
+        },
+        onDwell3s = { v ->
+            aiMusicService.recommendationEngine.recordBehavior(
+                type = RecContentType.VIDEO,
+                contentId = v.bvid,
+                behavior = RecBehaviorType.DWELL_3S,
+                title = v.title,
+                authorMid = v.authorMid,
+                category = v.tname.ifBlank { selectedTab.label },
+                secondaryId = if (v.aid > 0L) "aid:${v.aid}" else "",
+                coverUrl = v.coverUrl,
+                durationSec = v.durationSec,
+                dwellMs = RecommendationConfig.DWELL_POSITIVE_DURATION_MS,
+            )
+        },
+        onFastSwipe = { v ->
+            aiMusicService.recommendationEngine.recordBehavior(
+                type = RecContentType.VIDEO,
+                contentId = v.bvid,
+                behavior = RecBehaviorType.FAST_SWIPE,
+                title = v.title,
+                authorMid = v.authorMid,
+                category = v.tname.ifBlank { selectedTab.label },
+                secondaryId = if (v.aid > 0L) "aid:${v.aid}" else "",
+                coverUrl = v.coverUrl,
+                durationSec = v.durationSec,
+            )
+        },
+    )
 
     // Infinite scroll auto-load near bottom
     val curLoading by rememberUpdatedState(isLoading)
@@ -414,42 +678,124 @@ fun LittleTvFeedScreen(
         label = "littleTvPull",
     )
 
+    // Collapsible top header bar (小电视 + 追番 + 搜索 + 音乐): hides on scroll-down, reappears on scroll-up; category tab bar stays pinned!
+    var isTopHeaderVisible by remember { mutableStateOf(true) }
+    val curShowSearchBar by rememberUpdatedState(showSearchBar)
+    val curIsScrolledDown by rememberUpdatedState(isScrolledDown)
+    LaunchedEffect(isScrolledDown, showSearchBar, selectedTab) {
+        if (!isScrolledDown || showSearchBar) {
+            isTopHeaderVisible = true
+        }
+    }
+    val topHeaderNestedScroll = remember {
+        object : NestedScrollConnection {
+            private var accumulatedDelta = 0f
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                val dy = available.y
+                if (dy < 0f) {
+                    // User scrolling down the feed -> collapse top bar smoothly
+                    accumulatedDelta = if (accumulatedDelta > 0f) dy else accumulatedDelta + dy
+                    if (!curShowSearchBar && accumulatedDelta < -28f) {
+                        isTopHeaderVisible = false
+                        accumulatedDelta = 0f
+                    }
+                } else if (dy > 0f) {
+                    // User scrolling back up -> restore top bar smoothly
+                    accumulatedDelta = if (accumulatedDelta < 0f) dy else accumulatedDelta + dy
+                    if (accumulatedDelta > 18f || !curIsScrolledDown) {
+                        isTopHeaderVisible = true
+                        accumulatedDelta = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(pageBg)
+            .comicPaperBackground(palette)
             .statusBarsPadding()
-            .navigationBarsPadding(),
+            .navigationBarsPadding()
+            .nestedScroll(topHeaderNestedScroll),
     ) {
-        // 1. YouTube-Style Top Bar: Left Pink Bilibili TV + 「小电视」, Right Search + Return (No Bell!)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+        // 1. YouTube-Style Collapsible Top Bar: Left Pink Bilibili TV + 「小电视」 + 「追番」, Right Search + Return
+        AnimatedVisibility(
+            visible = isTopHeaderVisible || showSearchBar,
+            enter = expandVertically(
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+            ) + fadeIn(animationSpec = tween(durationMillis = 160)),
+            exit = shrinkVertically(
+                animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing),
+            ) + fadeOut(animationSpec = tween(durationMillis = 130)),
         ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        scope.launch { listState.animateScrollToItem(0) }
-                    }
-                    .padding(vertical = 2.dp),
             ) {
-                BiliPinkLittleTvIcon(
-                    size = 30.dp,
-                    pinkColor = biliPink,
-                )
-                Text(
-                    text = "小电视",
-                    fontSize = 20.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = palette.textPrimary,
-                    letterSpacing = (-0.3).sp,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .pressableScale(0.96f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenMyProfile()
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                ) {
+                    BiliPinkLittleTvIcon(
+                        size = 30.dp,
+                        pinkColor = biliPink,
+                    )
+                    Text(
+                        text = "小电视",
+                        fontSize = 20.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = palette.textPrimary,
+                        letterSpacing = (-0.3).sp,
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .pressableScale(0.95f)
+                        .clip(RoundedCornerShape(50))
+                        .background(biliPink.copy(alpha = if (palette.isDark) 0.18f else 0.11f))
+                        .border(
+                            width = 0.8.dp,
+                            color = biliPink.copy(alpha = if (palette.isDark) 0.42f else 0.28f),
+                            shape = RoundedCornerShape(50),
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenAnimeHub()
+                        }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "追番",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = biliPink,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
 
             Row(
@@ -511,11 +857,12 @@ fun LittleTvFeedScreen(
                     }
                 }
             }
+            }
         }
 
-        // Inline collapsible video search bar
+        // Collapsible video search bar preview — tap again to enter dedicated VideoSearchScreen
         AnimatedVisibility(
-            visible = showSearchBar || activeSearch.isNotBlank(),
+            visible = showSearchBar,
             enter = expandVertically() + fadeIn(),
             exit = shrinkVertically() + fadeOut(),
         ) {
@@ -524,8 +871,14 @@ fun LittleTvFeedScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 6.dp)
                     .height(40.dp)
+                    .pressableScale(0.985f)
                     .clip(RoundedCornerShape(20.dp))
-                    .background(if (palette.isDark) palette.bgElevated else Color(0xFFF3F4F6))
+                    .background(palette.softPillBg)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showSearchBar = false
+                        onOpenSearch()
+                    }
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -536,68 +889,42 @@ fun LittleTvFeedScreen(
                     tint = palette.textMuted,
                     modifier = Modifier.size(18.dp),
                 )
-                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (searchInput.isEmpty()) {
-                        Text(
-                            text = "搜索 B 站视频 / UP主 / BV号…",
-                            fontSize = 13.5.sp,
-                            color = palette.textMuted,
-                            maxLines = 1,
-                        )
-                    }
-                    BasicTextField(
-                        value = searchInput,
-                        onValueChange = { searchInput = it },
-                        singleLine = true,
-                        textStyle = TextStyle(color = palette.textPrimary, fontSize = 14.sp),
-                        cursorBrush = SolidColor(biliPink),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { executeVideoSearch(searchInput) }),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (searchInput.isNotBlank()) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "清空",
-                        tint = palette.textMuted,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .clickable {
-                                searchInput = ""
-                                if (activeSearch.isNotBlank()) {
-                                    loadTab(selectedTab, advancePage = false, clearFirst = true)
-                                }
-                            },
-                    )
-                }
+                Text(
+                    text = "搜索 B 站视频 / UP主 / BV号…",
+                    fontSize = 13.5.sp,
+                    color = palette.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
                 Text(
                     text = "搜索",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = biliPink,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { executeVideoSearch(searchInput) }
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                 )
             }
         }
 
-        // 2. YouTube-Style Underline Tab Bar: 主页 | 二次元 | 学习 | 初音未来
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp),
+        // 2. YouTube-Style Scrollable Underline Tab Bar: 主页 | 关注UP | 二次元 | 学习 | 初音未来 | 舞蹈 | 鬼畜 | AI内容
+        LazyRow(
+            state = tabRowState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            LittleTvTab.entries.forEach { tab ->
+            itemsIndexed(LittleTvTab.entries, key = { _, tab -> tab.id }) { idx, tab ->
                 val isSelected = activeSearch.isBlank() && tab == selectedTab
                 Column(
                     modifier = Modifier
-                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            scope.launch {
+                                tabRowState.animateScrollToItem((idx - 1).coerceAtLeast(0))
+                            }
                             if (tab == selectedTab && activeSearch.isBlank()) {
                                 scope.launch { listState.animateScrollToItem(0) }
                                 loadTab(tab, advancePage = true, clearFirst = false)
@@ -606,21 +933,22 @@ fun LittleTvFeedScreen(
                                 loadTab(tab, advancePage = false, clearFirst = true)
                             }
                         }
-                        .padding(top = 6.dp, bottom = 2.dp),
+                        .padding(horizontal = 11.dp, vertical = 6.dp)
+                        .padding(bottom = 0.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         text = tab.label,
-                        fontSize = 15.5.sp,
+                        fontSize = 15.sp,
                         fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
                         color = if (isSelected) palette.textPrimary else palette.textSecondary,
                         maxLines = 1,
                         softWrap = false,
                     )
-                    Spacer(Modifier.height(7.dp))
+                    Spacer(Modifier.height(6.dp))
                     Box(
                         modifier = Modifier
-                            .width(if (isSelected) 34.dp else 0.dp)
+                            .width(if (isSelected) 28.dp else 0.dp)
                             .height(2.6.dp)
                             .clip(RoundedCornerShape(2.dp))
                             .background(if (isSelected) biliPink else Color.Transparent),
@@ -630,8 +958,8 @@ fun LittleTvFeedScreen(
         }
 
         HorizontalDivider(
-            color = if (palette.isDark) palette.divider else Color(0xFFF0F1F4),
-            thickness = 0.7.dp,
+            color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark) palette.divider else Color(0xFFF0F1F4),
+            thickness = if (palette.isComicCard) 2.dp else 0.7.dp,
         )
 
         // 3. YouTube-Style Full-Bleed Video Feed
@@ -701,7 +1029,15 @@ fun LittleTvFeedScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
-                                    text = "暂未加载到视频，下拉或点击重试",
+                                    text = when {
+                                        selectedTab == LittleTvTab.FOLLOWING && followingNeedsLogin ->
+                                            "登录 B 站账号后，即可同步查看关注 UP 主的最新投稿"
+                                        selectedTab == LittleTvTab.FOLLOWING && !followingError.isNullOrBlank() ->
+                                            followingError ?: "获取关注 UP 主更新失败"
+                                        selectedTab == LittleTvTab.FOLLOWING ->
+                                            "关注的 UP 主暂时还没有新的视频投稿"
+                                        else -> "暂未加载到视频，下拉或点击重试"
+                                    },
                                     fontSize = 14.sp,
                                     color = palette.textSecondary,
                                 )
@@ -710,12 +1046,22 @@ fun LittleTvFeedScreen(
                                         .clip(RoundedCornerShape(50))
                                         .background(biliPink)
                                         .clickable {
-                                            if (activeSearch.isNotBlank()) executeVideoSearch(activeSearch)
-                                            else loadTab(selectedTab, advancePage = true, clearFirst = true)
+                                            if (selectedTab == LittleTvTab.FOLLOWING && followingNeedsLogin) {
+                                                onOpenQrLogin()
+                                            } else if (activeSearch.isNotBlank()) {
+                                                executeVideoSearch(activeSearch)
+                                            } else {
+                                                loadTab(selectedTab, advancePage = true, clearFirst = true)
+                                            }
                                         }
                                         .padding(horizontal = 20.dp, vertical = 9.dp),
                                 ) {
-                                    Text("重新加载", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                    Text(
+                                        text = if (selectedTab == LittleTvTab.FOLLOWING && followingNeedsLogin) "扫码登录 B 站" else "重新加载",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                    )
                                 }
                             }
                         }
@@ -724,7 +1070,22 @@ fun LittleTvFeedScreen(
                             YouTubeStyleVideoCard(
                                 video = video,
                                 edgeToEdge = true,
-                                onClick = { onOpenVideo(video) },
+                                onClick = {
+                                    if (activeSearch.isBlank() && selectedTab != LittleTvTab.FOLLOWING) {
+                                        aiMusicService.recommendationEngine.recordBehavior(
+                                            type = RecContentType.VIDEO,
+                                            contentId = video.bvid,
+                                            behavior = RecBehaviorType.CLICK,
+                                            title = video.title,
+                                            authorMid = video.authorMid,
+                                            category = video.tname.ifBlank { selectedTab.label },
+                                            secondaryId = if (video.aid > 0L) "aid:${video.aid}" else "",
+                                            coverUrl = video.coverUrl,
+                                            durationSec = video.durationSec,
+                                        )
+                                    }
+                                    onOpenVideo(video)
+                                },
                                 onMoreClick = { moreMenuVideo = video },
                             )
                         }
@@ -785,7 +1146,7 @@ fun LittleTvFeedScreen(
                 )
                 Spacer(Modifier.height(10.dp))
                 HorizontalDivider(color = palette.divider)
-                LittleTvSheetRow(Icons.Rounded.Headphones, "仅听音频（加入 Lite Music 播放）") {
+                LittleTvSheetRow(Icons.Rounded.Headphones, "仅听音频（加入 MikuMiku 播放）") {
                     moreMenuVideo = null
                     onPlayAudioOnly(target.toAudioTrack())
                 }
@@ -1006,68 +1367,65 @@ internal fun YouTubeStyleVideoCard(
 @Composable
 internal fun BiliPinkLittleTvIcon(
     size: Dp = 28.dp,
-    pinkColor: Color = Color(0xFFFB7299),
+    pinkColor: Color = LocalBiliPurePalette.current.brandAccent,
+    fillColor: Color = Color.Transparent,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
-        val strokeW = (w * 0.085f).coerceAtLeast(1.8f)
+        val sw = (w * 0.082f).coerceIn(1.35.dp.toPx(), 2.6.dp.toPx())
+        val stroke = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
 
-        // Twin cute antennas on top
+        // Left & right cute outward-tilted antennas (matches app's signature BilibiliTvIcon)
         drawLine(
             color = pinkColor,
-            start = Offset(w * 0.30f, h * 0.08f),
-            end = Offset(w * 0.43f, h * 0.24f),
-            strokeWidth = strokeW,
+            start = Offset(w * 0.28f, h * 0.12f),
+            end = Offset(w * 0.41f, h * 0.27f),
+            strokeWidth = sw,
             cap = StrokeCap.Round,
         )
         drawLine(
             color = pinkColor,
-            start = Offset(w * 0.70f, h * 0.08f),
-            end = Offset(w * 0.57f, h * 0.24f),
-            strokeWidth = strokeW,
+            start = Offset(w * 0.72f, h * 0.12f),
+            end = Offset(w * 0.59f, h * 0.27f),
+            strokeWidth = sw,
             cap = StrokeCap.Round,
         )
 
-        // Solid pink rounded TV body
-        val bodyTop = h * 0.23f
-        val bodyHeight = h * 0.68f
-        val bodyLeft = w * 0.05f
-        val bodyWidth = w * 0.90f
+        // Optional solid interior fill (used on video scrubber thumb so the TV face is crisp white)
+        if (fillColor != Color.Transparent) {
+            drawRoundRect(
+                color = fillColor,
+                topLeft = Offset(w * 0.10f, h * 0.27f),
+                size = Size(w * 0.80f, h * 0.60f),
+                cornerRadius = CornerRadius(w * 0.18f, w * 0.18f),
+            )
+        }
+
+        // Crisp rounded TV bezel frame
         drawRoundRect(
             color = pinkColor,
-            topLeft = Offset(bodyLeft, bodyTop),
-            size = Size(bodyWidth, bodyHeight),
-            cornerRadius = CornerRadius(w * 0.20f, w * 0.20f),
+            topLeft = Offset(w * 0.10f, h * 0.27f),
+            size = Size(w * 0.80f, h * 0.60f),
+            cornerRadius = CornerRadius(w * 0.18f, w * 0.18f),
+            style = stroke,
         )
 
-        // Cute white slanted eyes (Bilibili signature)
-        val eyeStroke = (w * 0.08f).coerceAtLeast(1.6f)
+        // Symmetrical minimalist vertical Bilibili TV eyes
         drawLine(
-            color = Color.White,
-            start = Offset(w * 0.29f, bodyTop + bodyHeight * 0.42f),
-            end = Offset(w * 0.41f, bodyTop + bodyHeight * 0.52f),
-            strokeWidth = eyeStroke,
+            color = pinkColor,
+            start = Offset(w * 0.34f, h * 0.49f),
+            end = Offset(w * 0.34f, h * 0.63f),
+            strokeWidth = sw * 1.08f,
             cap = StrokeCap.Round,
         )
         drawLine(
-            color = Color.White,
-            start = Offset(w * 0.71f, bodyTop + bodyHeight * 0.42f),
-            end = Offset(w * 0.59f, bodyTop + bodyHeight * 0.52f),
-            strokeWidth = eyeStroke,
+            color = pinkColor,
+            start = Offset(w * 0.66f, h * 0.49f),
+            end = Offset(w * 0.66f, h * 0.63f),
+            strokeWidth = sw * 1.08f,
             cap = StrokeCap.Round,
-        )
-
-        // Subtle cute smile curve
-        val mouth = Path().apply {
-            moveTo(w * 0.42f, bodyTop + bodyHeight * 0.70f)
-            quadraticTo(w * 0.50f, bodyTop + bodyHeight * 0.79f, w * 0.58f, bodyTop + bodyHeight * 0.70f)
-        }
-        drawPath(
-            path = mouth,
-            color = Color.White,
-            style = Stroke(width = eyeStroke * 0.75f, cap = StrokeCap.Round),
         )
     }
 }

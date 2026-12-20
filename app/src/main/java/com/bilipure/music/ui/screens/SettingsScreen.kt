@@ -42,26 +42,36 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LinearScale
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material.icons.rounded.Update
 import androidx.compose.material.icons.rounded.Vibration
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -97,6 +107,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.bilipure.music.R
+import com.bilipure.music.core.update.UpdatePackageVariant
+import com.bilipure.music.core.update.UpdateSourcePreference
 import com.bilipure.music.core.util.Formatters
 import com.bilipure.music.domain.model.AudioQuality
 import com.bilipure.music.domain.model.BiliUser
@@ -111,6 +123,7 @@ import java.io.File
 import com.bilipure.music.ui.theme.AppLanguage
 import com.bilipure.music.ui.theme.AppThemeId
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
+import com.bilipure.music.ui.theme.comicHardShadow
 import com.bilipure.music.ui.theme.localizedDesc
 import com.bilipure.music.ui.theme.localizedLabel
 import com.bilipure.music.ui.theme.localizedName
@@ -193,6 +206,33 @@ fun SettingsScreen(
     onClearLyricsCache: () -> Unit,
     onClearHistory: () -> Unit,
     onClearSearchHistory: () -> Unit,
+    smartPreloadEnabled: Boolean = true,
+    backgroundPreloadEnabled: Boolean = true,
+    preloadWifiOnly: Boolean = true,
+    preloadPauseOnLowBattery: Boolean = true,
+    backgroundPreloadIntervalHours: Int = 2,
+    reserveCacheBytes: Long = 0L,
+    reserveCacheSummary: String = "",
+    onToggleSmartPreload: (Boolean) -> Unit = {},
+    onToggleBackgroundPreload: (Boolean) -> Unit = {},
+    onTogglePreloadWifiOnly: (Boolean) -> Unit = {},
+    onTogglePreloadLowBattery: (Boolean) -> Unit = {},
+    onSelectBackgroundPreloadIntervalHours: (Int) -> Unit = {},
+    onRefreshReserveStats: () -> Unit = {},
+    onClearReserveCache: () -> Unit = {},
+    currentVersionDisplay: String = "v1.2.0",
+    updateAvailableVersion: String? = null,
+    isInAppUpdateEnabled: Boolean = false,
+    autoUpdateCheckEnabled: Boolean = true,
+    updateSourcePreference: UpdateSourcePreference = UpdateSourcePreference.AUTO,
+    updatePackageVariant: UpdatePackageVariant = UpdatePackageVariant.LITE,
+    ignoredUpdateVersionCode: Long = 0L,
+    onToggleAutoUpdateCheck: (Boolean) -> Unit = {},
+    onSelectUpdateSource: (UpdateSourcePreference) -> Unit = {},
+    onSelectUpdateVariant: (UpdatePackageVariant) -> Unit = {},
+    onClearIgnoredUpdateVersion: () -> Unit = {},
+    onOpenGitHubReleasesPage: () -> Unit = {},
+    onCheckForUpdate: () -> Unit = {},
     onBack: (() -> Unit)? = null,
 ) {
     val palette = LocalBiliPurePalette.current
@@ -204,6 +244,10 @@ fun SettingsScreen(
     var showLanguageSheet by remember { mutableStateOf(false) }
     var showSplashSheet by remember { mutableStateOf(false) }
     var showDataSheet by remember { mutableStateOf(false) }
+    var showPreloadIntervalSheet by remember { mutableStateOf(false) }
+    var showReserveCacheDialog by remember { mutableStateOf(false) }
+    var showUpdateSourceSheet by remember { mutableStateOf(false) }
+    var showUpdateVariantSheet by remember { mutableStateOf(false) }
     var showTasteDialog by remember { mutableStateOf(false) }
     var showLogoutConfirm by remember { mutableStateOf(false) }
     var infoDialogType by remember { mutableStateOf<SettingsInfoDialogType?>(null) }
@@ -244,13 +288,23 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    val backShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else CircleShape
                     Box(
                         modifier = Modifier
                             .size(40.dp)
                             .pressableScale()
-                            .shadow(6.dp, CircleShape, ambientColor = Color(0x14111216))
-                            .clip(CircleShape)
+                            .then(
+                                if (palette.isComicCard) {
+                                    Modifier.comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
+                                } else {
+                                    Modifier.shadow(6.dp, backShape, ambientColor = Color(0x14111216))
+                                }
+                            )
+                            .clip(backShape)
                             .background(palette.bgSurface)
+                            .then(
+                                if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, backShape) else Modifier
+                            )
                             .clickable(onClick = onBack),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -289,7 +343,7 @@ fun SettingsScreen(
                     )
                     Spacer(Modifier.height(3.dp))
                     Text(
-                        text = "Lite Music 1.1.0 · Android",
+                        text = "MikuMiku $currentVersionDisplay · Android",
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                         color = palette.textMuted,
                     )
@@ -747,6 +801,82 @@ fun SettingsScreen(
             }
         }
 
+        // Section 4.5: 智能预加载
+        item {
+            SettingsGroupSection(title = tr("智能预加载", "Smart Preload")) {
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Bolt,
+                    title = tr("智能内容储备", "Smart Content Reserve"),
+                    subtitle = tr(
+                        "本地持久化储备帖子、视频与歌单，刷新秒出不白屏",
+                        "Persist posts, videos & music pools locally for instant refresh",
+                    ),
+                    checked = smartPreloadEnabled,
+                    onCheckedChange = onToggleSmartPreload,
+                )
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.CloudSync,
+                    title = tr("允许后台定时补充", "Background Scheduled Refill"),
+                    subtitle = tr(
+                        "退到后台后按系统省电策略低频补充库存（不调用付费 AI）",
+                        "Low-frequency WorkManager refills in background (no paid AI)",
+                    ),
+                    checked = backgroundPreloadEnabled && smartPreloadEnabled,
+                    onCheckedChange = { enabled ->
+                        if (enabled && !smartPreloadEnabled) onToggleSmartPreload(true)
+                        onToggleBackgroundPreload(enabled)
+                    },
+                )
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Wifi,
+                    title = tr("后台仅 Wi-Fi 或非计费网络", "Wi-Fi / Unmetered Only"),
+                    subtitle = tr(
+                        "避免在移动流量下执行后台定时内容补充",
+                        "Skip background scheduled refills on metered mobile data",
+                    ),
+                    checked = preloadWifiOnly,
+                    onCheckedChange = onTogglePreloadWifiOnly,
+                )
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.BatterySaver,
+                    title = tr("低电量暂停预加载", "Pause on Low Battery"),
+                    subtitle = tr(
+                        "电量低或开启省电模式时自动暂停后台预加载",
+                        "Automatically pause background preloading when battery is low",
+                    ),
+                    checked = preloadPauseOnLowBattery,
+                    onCheckedChange = onTogglePreloadLowBattery,
+                )
+                SettingsSelectorRow(
+                    icon = Icons.Rounded.Schedule,
+                    title = tr("后台更新频率", "Background Refill Interval"),
+                    subtitle = tr(
+                        "遵守 Android 15 / HyperOS 省电调度，间隔越长越省电",
+                        "Respects OS power limits; longer intervals save more battery",
+                    ),
+                    valueLabel = tr("每 ${backgroundPreloadIntervalHours} 小时", "Every ${backgroundPreloadIntervalHours}h"),
+                    onClick = { showPreloadIntervalSheet = true },
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.Storage,
+                    title = tr("推荐内容储备缓存", "Recommendation Reserve Cache"),
+                    subtitle = if (reserveCacheSummary.isNotBlank()) {
+                        reserveCacheSummary
+                    } else {
+                        tr(
+                            "已占用 ${Formatters.formatFileSize(reserveCacheBytes)} · 点击查看或清空（不影响收藏与历史）",
+                            "Using ${Formatters.formatFileSize(reserveCacheBytes)} · Tap to inspect or clear safely",
+                        )
+                    },
+                    trailingText = Formatters.formatFileSize(reserveCacheBytes),
+                    onClick = {
+                        onRefreshReserveStats()
+                        showReserveCacheDialog = true
+                    },
+                )
+            }
+        }
+
         // Section 5: 数据
         item {
             SettingsGroupSection(title = tr("数据", "Storage & Data")) {
@@ -805,13 +935,80 @@ fun SettingsScreen(
             }
         }
 
-        // Section 6: 关于
+        // Section 6: 关于与更新
         item {
-            SettingsGroupSection(title = tr("关于", "About")) {
+            SettingsGroupSection(title = tr("关于", "About & Updates")) {
+                SettingsNavRow(
+                    icon = Icons.Rounded.SystemUpdate,
+                    title = tr("检查更新", "Check for Updates"),
+                    subtitle = when {
+                        !updateAvailableVersion.isNullOrBlank() ->
+                            tr(
+                                "发现新版本 v$updateAvailableVersion · 当前 $currentVersionDisplay（手动检查不受 24 小时限制）",
+                                "Update v$updateAvailableVersion available · Current $currentVersionDisplay",
+                            )
+                        isInAppUpdateEnabled ->
+                            tr(
+                                "当前版本 $currentVersionDisplay · 点击立即多线路检查更新",
+                                "Current $currentVersionDisplay · Check multi-route updates now",
+                            )
+                        else ->
+                            tr(
+                                "当前版本 $currentVersionDisplay（测试版 · 仅正式版启用覆盖安装）",
+                                "Current $currentVersionDisplay (Test build · Release only)",
+                            )
+                    },
+                    trailingText = if (!updateAvailableVersion.isNullOrBlank()) "v$updateAvailableVersion" else null,
+                    trailingHighlight = !updateAvailableVersion.isNullOrBlank(),
+                    onClick = onCheckForUpdate,
+                )
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Update,
+                    title = tr("启动时自动检查更新", "Auto-Check on Launch"),
+                    subtitle = tr("每 24 小时最多自动检查一次，静默无打扰", "Checks silently at most once every 24 hours"),
+                    checked = autoUpdateCheckEnabled,
+                    onCheckedChange = onToggleAutoUpdateCheck,
+                )
+                SettingsSelectorRow(
+                    icon = Icons.Rounded.Dns,
+                    title = tr("更新线路", "Update Route"),
+                    subtitle = tr("中国大陆建议保持「自动选择」或「加速镜像源」", "Auto or CDN Mirror recommended in Mainland China"),
+                    valueLabel = tr(updateSourcePreference.labelZh, updateSourcePreference.labelEn),
+                    onClick = { showUpdateSourceSheet = true },
+                )
+                SettingsSelectorRow(
+                    icon = Icons.Rounded.InstallMobile,
+                    title = tr("默认安装包类型", "Default Package Type"),
+                    subtitle = tr(
+                        "轻量版更省流量，不影响已安装的 Kazumi；完整版含离线追番组件",
+                        "Lite saves data (keeps existing Kazumi); Full bundles Kazumi",
+                    ),
+                    valueLabel = tr(updatePackageVariant.labelZh, updatePackageVariant.labelEn),
+                    onClick = { showUpdateVariantSheet = true },
+                )
+                if (ignoredUpdateVersionCode > 0L) {
+                    SettingsNavRow(
+                        icon = Icons.Rounded.NotificationsOff,
+                        title = tr("已忽略构建号 $ignoredUpdateVersionCode", "Ignored Build $ignoredUpdateVersionCode"),
+                        subtitle = tr("点击恢复此版本的自动更新提醒（新版本会自动恢复）", "Tap to restore update prompts for this build"),
+                        trailingText = tr("恢复", "Reset"),
+                        trailingHighlight = true,
+                        onClick = {
+                            onClearIgnoredUpdateVersion()
+                            Toast.makeText(context, "已恢复更新提醒", Toast.LENGTH_SHORT).show()
+                        },
+                    )
+                }
+                SettingsNavRow(
+                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                    title = tr("查看 GitHub 发布页", "View GitHub Releases"),
+                    subtitle = tr("前往 EricBerglin/Lite-Music 手动查看或下载历史版本", "Open official releases page in browser"),
+                    onClick = onOpenGitHubReleasesPage,
+                )
                 SettingsNavRow(
                     icon = Icons.Rounded.Info,
-                    title = tr("关于应用", "About Lite Music"),
-                    subtitle = tr("Lite Music 1.1.0 · 原生 Kotlin + Compose", "Lite Music 1.1.0 · Native Kotlin & Compose"),
+                    title = tr("关于应用", "About MikuMiku"),
+                    subtitle = tr("MikuMiku $currentVersionDisplay · 原生 Kotlin + Compose", "MikuMiku $currentVersionDisplay · Native Kotlin & Compose"),
                     onClick = { infoDialogType = SettingsInfoDialogType.ABOUT },
                 )
                 SettingsNavRow(
@@ -919,17 +1116,27 @@ fun SettingsScreen(
                     }
                     if (customFile == null) {
                         Image(
-                            painter = painterResource(id = R.drawable.ic_major_splash_logo),
-                            colorFilter = if (palette.isDark || palette.isAccentVariant) ColorFilter.tint(palette.accent) else null,
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .align(Alignment.Center)
-                                .padding(bottom = 26.dp)
-                                .size(96.dp),
+                            painter = painterResource(id = R.drawable.miku_splash_poster),
+                            contentDescription = "MikuMiku",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
                         )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(10.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0x880E1216))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = tr("默认开屏 · 2.2 秒", "Default Splash · 2.2s"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                            )
+                        }
                     }
-                    if (splashShowSlogan) {
+                    if (splashShowSlogan && customFile != null) {
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
@@ -937,7 +1144,7 @@ fun SettingsScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(
-                                text = sloganDraft.ifBlank { tr("Lite Music · 发现好音乐", "Lite Music · Pure Sound") },
+                                text = sloganDraft.ifBlank { tr("MikuMiku · 发现好音乐", "MikuMiku · Pure Sound") },
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = if (customFile != null) Color(0xFFF2F4FA) else palette.textPrimary,
                                 maxLines = 1,
@@ -1041,7 +1248,7 @@ fun SettingsScreen(
                         onUpdateSplashSlogan(it)
                     },
                     label = { Text(tr("自定义底部标语（留空使用默认）", "Custom Slogan (optional)")) },
-                    placeholder = { Text(tr("Lite Music · 发现好音乐", "Lite Music · Pure Sound")) },
+                    placeholder = { Text(tr("MikuMiku · 发现好音乐", "MikuMiku · Pure Sound")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1095,6 +1302,251 @@ fun SettingsScreen(
                     Icon(Icons.Rounded.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(tr("立即预览开屏效果", "Preview Splash Now"), fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+
+    // --- Background Preload Interval Sheet ---
+    if (showPreloadIntervalSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showPreloadIntervalSheet = false },
+            containerColor = palette.bgSurface,
+            contentColor = palette.textPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 30.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(tr("后台更新频率", "Background Refill Interval"), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    tr("仅在库存偏低且满足网络与电量条件时才执行轻量化补充", "Runs lightweight refills only when stock is low and constraints pass"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                listOf(
+                    1 to tr("每 1 小时 · 储备最新鲜", "Every 1h · Freshest reserve"),
+                    2 to tr("每 2 小时 · 均衡推荐（默认）", "Every 2h · Balanced (Default)"),
+                    4 to tr("每 4 小时 · 更省电", "Every 4h · Battery friendly"),
+                    8 to tr("每 8 小时 · 极简后台", "Every 8h · Minimal background"),
+                ).forEach { (hours, desc) ->
+                    val selected = hours == backgroundPreloadIntervalHours
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(if (selected) palette.accentSoft else palette.bgElevated)
+                            .border(
+                                if (selected) 1.2.dp else 0.7.dp,
+                                if (selected) palette.accent else palette.divider,
+                                RoundedCornerShape(15.dp),
+                            )
+                            .clickable {
+                                onSelectBackgroundPreloadIntervalHours(hours)
+                                showPreloadIntervalSheet = false
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr("每 $hours 小时", "Every ${hours}h"),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (selected) palette.accent else palette.textPrimary,
+                            )
+                            Text(
+                                text = desc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                            )
+                        }
+                        if (selected) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Reserve Cache Details & Safe Clear Dialog ---
+    if (showReserveCacheDialog) {
+        AlertDialog(
+            onDismissRequest = { showReserveCacheDialog = false },
+            containerColor = palette.bgSurface,
+            title = { Text(tr("推荐内容储备缓存", "Recommendation Reserve Cache"), color = palette.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = tr(
+                            "当前占用：${Formatters.formatFileSize(reserveCacheBytes)}",
+                            "Current size: ${Formatters.formatFileSize(reserveCacheBytes)}",
+                        ),
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.accent,
+                    )
+                    if (reserveCacheSummary.isNotBlank()) {
+                        Text(
+                            text = reserveCacheSummary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                        )
+                    }
+                    Text(
+                        text = tr(
+                            "清空推荐内容缓存只会删除本地预加载的帖子、视频与排行榜储备元数据，不会影响你的红心收藏、自建歌单、播放历史、下载音乐或登录状态。",
+                            "Clearing this cache removes only preloaded recommendation metadata. Favorites, playlists, play history, downloads, and sign-in are completely preserved.",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textMuted,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearReserveCache()
+                        showReserveCacheDialog = false
+                        Toast.makeText(context, "已清空推荐内容储备缓存", Toast.LENGTH_SHORT).show()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.danger, contentColor = palette.onAccent),
+                ) {
+                    Text(tr("清空推荐缓存", "Clear Reserve Cache"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReserveCacheDialog = false }) {
+                    Text(tr("关闭", "Close"), color = palette.textSecondary)
+                }
+            },
+        )
+    }
+
+    // --- Update Route Picker Sheet ---
+    if (showUpdateSourceSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showUpdateSourceSheet = false },
+            containerColor = palette.bgSurface,
+            contentColor = palette.textPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 30.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(tr("更新线路", "Update Route"), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    tr("所有线路下载的 APK 均必须通过 SHA-256 与官方正式签名校验", "All routes require strict SHA-256 & official signing cert verification"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                listOf(
+                    UpdateSourcePreference.AUTO to tr("自动选择最快线路，官方与镜像互为容错兜底（默认）", "Auto-select fastest route with seamless failover (Default)"),
+                    UpdateSourcePreference.OFFICIAL to tr("直连 GitHub 官方源，适合海外或代理网络环境", "Direct GitHub Official servers"),
+                    UpdateSourcePreference.MIRROR to tr("使用经验证的公共加速镜像（cdn.gh-proxy.org / hk.gh-proxy.org）", "Verified HTTPS CDN mirrors for Mainland China"),
+                ).forEach { (option, desc) ->
+                    val selected = option == updateSourcePreference
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(if (selected) palette.accentSoft else palette.bgElevated)
+                            .border(
+                                if (selected) 1.2.dp else 0.7.dp,
+                                if (selected) palette.accent else palette.divider,
+                                RoundedCornerShape(15.dp),
+                            )
+                            .clickable {
+                                onSelectUpdateSource(option)
+                                showUpdateSourceSheet = false
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr(option.labelZh, option.labelEn),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (selected) palette.accent else palette.textPrimary,
+                            )
+                            Text(
+                                text = desc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                            )
+                        }
+                        if (selected) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Default Package Variant Sheet ---
+    if (showUpdateVariantSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showUpdateVariantSheet = false },
+            containerColor = palette.bgSurface,
+            contentColor = palette.textPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 30.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(tr("默认安装包类型", "Default Package Variant"), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    tr("两种版本共用同一包名与正式签名，更新不会影响已独立安装的 Kazumi", "Both share the same official signature & never affect installed Kazumi"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                )
+                Spacer(Modifier.height(6.dp))
+                UpdatePackageVariant.entries.forEach { variant ->
+                    val selected = variant == updatePackageVariant
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(if (selected) palette.accentSoft else palette.bgElevated)
+                            .border(
+                                if (selected) 1.2.dp else 0.7.dp,
+                                if (selected) palette.accent else palette.divider,
+                                RoundedCornerShape(15.dp),
+                            )
+                            .clickable {
+                                onSelectUpdateVariant(variant)
+                                showUpdateVariantSheet = false
+                            }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = tr(variant.labelZh, variant.labelEn),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = if (selected) palette.accent else palette.textPrimary,
+                            )
+                            Text(
+                                text = variant.shortNoteZh,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                            )
+                        }
+                        if (selected) {
+                            Icon(Icons.Rounded.Check, contentDescription = null, tint = palette.accent)
+                        }
+                    }
                 }
             }
         }
@@ -1530,17 +1982,17 @@ fun SettingsScreen(
     // --- About / Changelog / Privacy Info Dialog ---
     infoDialogType?.let { type ->
         val (dialogTitle, dialogBody) = when (type) {
-            SettingsInfoDialogType.ABOUT -> tr("关于 Lite Music", "About Lite Music") to tr(
-                "Lite Music v1.1.0 (Android)\n\n原生 Kotlin + Jetpack Compose + Media3 打造的极简高音质 B 站音乐与轻视听客户端。\n\n支持 WBI 签名与 DASH Hi-Res / 杜比音频流、多源同步双语歌词、三大视觉播放页（纯白卡片 / 经典黑胶 / 纯白黑胶）、首页下拉二楼「小电视」原生视频与实时弹幕、独立图文帖子专栏与搜索，以及 DeepSeek / 多平台 AI 驱动的智能推荐与跨平台歌单匹配。",
-                "Lite Music v1.1.0 (Android)\n\nA native Kotlin + Jetpack Compose + Media3 hi-fi Bilibili music & light media client.\n\nFeatures WBI-signed DASH Hi-Res & Dolby Atmos streaming, synced bilingual lyrics, three player visual styles, pull-down 'Little TV' native video space with live danmaku & aspect ratio control, Bilibili article column with dedicated search, and DeepSeek / multi-provider AI curation and playlist matching.",
+            SettingsInfoDialogType.ABOUT -> tr("关于 MikuMiku", "About MikuMiku") to tr(
+                "MikuMiku $currentVersionDisplay (Android)\n\n原生 Kotlin + Jetpack Compose + Media3 打造的极简高音质 B 站音乐与轻视听客户端。\n\n支持 WBI 签名与 DASH Hi-Res / 杜比音频流、多源逐字与双语歌词、三大视觉播放页、首页纯白/天蓝/薄荷青绿/白红/卡片风五套深浅双模主题、本地智能内容储备与后台预加载、心动纯新歌推荐与 Daily 24 每日精选、小电视原生视频与实时弹幕、独立图文帖子专栏、独立 Kazumi 追番联动，以及多线路高安全应用内自主更新。",
+                "MikuMiku $currentVersionDisplay (Android)\n\nA native Kotlin + Jetpack Compose + Media3 hi-fi Bilibili music & light media client.\n\nFeatures WBI-signed DASH Hi-Res & Dolby streaming, synced bilingual lyrics, 5 dual-mode themes, persistent smart content reserves & WorkManager preloading, Heartbeat pure-discovery & Daily 24 recommendations, Little TV video & danmaku, Bilibili post column, independent Kazumi anime companion, and multi-route verified in-app updates.",
             )
             SettingsInfoDialogType.CHANGELOG -> tr("更新日志", "Changelog") to tr(
-                "• v1.1.0 小电视视频空间与帖子专栏升级\n  - 新增首页纯白卡片下拉二楼「小电视」视频空间（主页 / 二次元 / 学习 / 初音未来四分区）\n  - 新增原生 Media3 DASH 视频播放页，支持 5 档画面比例调节（适应 / 铺满 / 拉伸 / 16:9 / 4:3），彻底修复横屏画面拉扁变形\n  - 新增 B 站实时弹幕渲染、弹幕一键开关及 B 站风弹幕调节面板（显示区域 / 字体大小 / 不透明度 / 滚动速度）\n  - 帖子专栏新增独立「帖子搜索页」（含独立搜索历史与热门帖子直达）\n  - 帖子专栏视觉精简：新增头像框与黄蓝认证闪电角标、长方形 Lv 等级铭牌、极简文字分区栏与精细卡片排版\n\n• v1.0.0 首次开源正式版\n  - 原生 Kotlin + Compose 打造，支持游客听歌、跨平台歌单匹配、双语歌词、自动缓存与独立下载、图文阅读与多平台 AI 配置",
-                "• v1.1.0 Little TV Video Space & Post Column Upgrade\n  - Added pull-down second-floor 'Little TV' video feed (Home / ACG / Study / Hatsune Miku)\n  - Added native Media3 DASH video player with 5 aspect-ratio modes (Fit / Crop / Fill / 16:9 / 4:3), fixing landscape stretching\n  - Added real-time Bilibili danmaku renderer, quick toggle, and Bilibili-style settings panel (area / font size / opacity / speed)\n  - Added dedicated Post Search screen with independent search history & quick topic tags\n  - Refined Post Column UI with avatar frames, verification badges, rectangular Lv badges & compact minimalist tab bar\n\n• v1.0.0 Initial Open-Source Release\n  - Guest-ready Bilibili audio player, cross-platform playlist sync, bilingual lyrics, auto-cache & downloads, article reader, and multi-provider AI setup",
+                "• v1.2.0 品牌升级 MikuMiku、智能储备与多线路自主更新\n  - 全面更名为 MikuMiku，新增天蓝小电视图标、1:1 高清圆角开屏画面与 5 套深浅双模主题（纯白 / 天蓝 / 薄荷青绿 / 白红 / 卡片风）\n  - 新增全应用智能内容储备与 WorkManager 后台低频预加载，帖子/视频/音乐四区榜刷新更快不白屏\n  - 重构心动模式为纯新歌个性化发现（排除已收藏及换 UP 搬运），首页每日推荐升级为 Daily 24\n  - 升级应用内自主更新：支持官方源与经验证加速镜像多线路查询与 HTTP Range 断点续传、轻量/完整双版本切换与 ECDSA 清单数字签名校验\n  - 追番模块升级为与官方原版 Kazumi 独立运行、独立更新架构\n\n• v1.1.0 小电视视频空间与帖子专栏升级\n  - 新增首页下拉二楼「小电视」视频空间、5 档画面比例调节、B 站实时弹幕与独立帖子搜索页\n\n• v1.0.0 首次开源正式版\n  - 原生 Kotlin + Compose 打造，支持游客听歌、跨平台歌单匹配、双语歌词、自动缓存与独立下载",
+                "• v1.2.0 MikuMiku Rebrand, Smart Reserves & Multi-Route Updater\n  - Rebranded to MikuMiku with Sky Blue icon, crisp rounded splash, and 5 dual-mode light/dark themes\n  - Added persistent SQLite content reserves + battery-friendly WorkManager preloading across posts, videos & music\n  - Upgraded Heartbeat mode to pure new-track discovery and Daily 24 recommendations\n  - Upgraded in-app updater with multi-route checking, HTTP Range resumable downloads, Lite/Full edition selector, and ECDSA manifest signature verification\n  - Upgraded Anime Hub to independent companion launch with official Kazumi\n\n• v1.1.0 Little TV Video Space & Post Column Upgrade\n  - Added pull-down Little TV video feed, 5 aspect modes, real-time danmaku & dedicated post search\n\n• v1.0.0 Initial Open-Source Release\n  - Guest-ready Bilibili audio player, cross-platform playlist sync, bilingual lyrics & offline downloads",
             )
             SettingsInfoDialogType.PRIVACY -> tr("隐私政策", "Privacy Policy") to tr(
-                "Lite Music 高度重视你的隐私与数据主权：\n\n• 你的播放历史、本地歌单、离线缓存文件、B 站登录 Cookie 与 DeepSeek API Key 均仅保存在本机应用私有目录，不会上传至任何第三方中转服务器。\n• 仅在你主动使用 AI 推荐、歌单匹配或 AI 识词时，相关歌曲标题与歌单摘要才会直接发送至你所配置的 DeepSeek 官方或自定义接口。\n• 你可以随时在「设置 → 数据管理」或「退出账号」中一键彻底清除本机数据。",
-                "Lite Music respects your privacy and data ownership:\n\n• Your play history, local playlists, offline cache, Bilibili login cookies, and DeepSeek API Key are stored strictly on-device in private app storage.\n• Track metadata is sent directly to your configured DeepSeek endpoint only when you actively use AI curation, matching, or lyric recognition.\n• You can clear all local data or sign out anytime in Settings → Data Management.",
+                "MikuMiku 高度重视你的隐私与数据主权：\n\n• 你的播放历史、本地歌单、离线缓存文件、B 站登录 Cookie 与 DeepSeek API Key 均仅保存在本机应用私有目录，不会上传至任何第三方中转服务器。\n• 仅在你主动使用 AI 推荐、歌单匹配或 AI 识词时，相关歌曲标题与歌单摘要才会直接发送至你所配置的 DeepSeek 官方或自定义接口。\n• 你可以随时在「设置 → 数据管理」或「退出账号」中一键彻底清除本机数据。",
+                "MikuMiku respects your privacy and data ownership:\n\n• Your play history, local playlists, offline cache, Bilibili login cookies, and DeepSeek API Key are stored strictly on-device in private app storage.\n• Track metadata is sent directly to your configured DeepSeek endpoint only when you actively use AI curation, matching, or lyric recognition.\n• You can clear all local data or sign out anytime in Settings → Data Management.",
             )
         }
         AlertDialog(

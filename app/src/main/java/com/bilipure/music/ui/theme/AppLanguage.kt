@@ -40,16 +40,48 @@ fun tr(lang: AppLanguage, zh: String, en: String): String =
 
 @Composable
 fun AppThemeId.localizedName(): String = when (this) {
-    AppThemeId.PURE_WHITE_CARD -> tr(displayName, "Pure White")
-    AppThemeId.DARK -> tr(displayName, "Dark Mode")
-    AppThemeId.WHITE_RED -> tr(displayName, "White & Red")
+    AppThemeId.PURE_WHITE_CARD -> tr("纯白卡片 · 浅色", "Pure White · Light")
+    AppThemeId.PURE_BLACK -> tr("纯白卡片 · 深色", "Pure White · Dark")
+    AppThemeId.MINT_TEAL -> tr("薄荷青绿 · 浅色", "Mint Teal · Light")
+    AppThemeId.MINT_TEAL_DARK -> tr("薄荷青绿 · 深色", "Mint Teal · Dark")
+    AppThemeId.SKY_BLUE -> tr("晴空蓝 · 浅色", "Sky Blue · Light")
+    AppThemeId.SKY_BLUE_DARK -> tr("晴空蓝 · 深色", "Sky Blue · Dark")
+    AppThemeId.WHITE_RED -> tr("白红 · 浅色", "White & Red · Light")
+    AppThemeId.DARK -> tr("白红 · 深色", "White & Red · Dark")
+    AppThemeId.COMIC_CARD -> tr("卡片风 · 浅色", "Comic Card · Light")
+    AppThemeId.COMIC_CARD_DARK -> tr("卡片风 · 深色", "Comic Card · Dark")
 }
 
 @Composable
 fun AppThemeId.localizedSubtitle(): String = when (this) {
-    AppThemeId.PURE_WHITE_CARD -> tr(subtitle, "Mist Canvas · Sakura Cards")
-    AppThemeId.DARK -> tr(subtitle, "Black Canvas · Gray Cards · Violet Accents")
-    AppThemeId.WHITE_RED -> tr(subtitle, "White Canvas · Red Accents")
+    AppThemeId.PURE_WHITE_CARD -> tr(subtitle, "Mist Canvas · Sakura Accents")
+    AppThemeId.PURE_BLACK -> tr(subtitle, "OLED True Black · Pitch-Dark Cards · Sakura Accents")
+    AppThemeId.MINT_TEAL -> tr(subtitle, "Mist Canvas · Icon Mint-Teal Accents")
+    AppThemeId.MINT_TEAL_DARK -> tr(subtitle, "OLED True Black · Pitch-Dark Cards · Glowing Mint")
+    AppThemeId.SKY_BLUE -> tr(subtitle, "Mist Canvas · Icon Sky-Blue Accents")
+    AppThemeId.SKY_BLUE_DARK -> tr(subtitle, "OLED True Black · Pitch-Dark Cards · Ice-Blue Accents")
+    AppThemeId.WHITE_RED -> tr(subtitle, "White Canvas · Crimson Accents")
+    AppThemeId.DARK -> tr(subtitle, "Ink-Black Canvas · Charcoal-Crimson Cards · Red Accents")
+    AppThemeId.COMIC_CARD -> tr(subtitle, "Manga Grid Paper · Bold Ink Borders · Hard Shadows")
+    AppThemeId.COMIC_CARD_DARK -> tr(subtitle, "Dark Ink Grid · Chalk Borders · Crimson Hard Shadows")
+}
+
+@Composable
+fun AppThemeFamily.localizedName(): String = when (this) {
+    AppThemeFamily.PURE_WHITE -> tr("纯白卡片", "Pure White")
+    AppThemeFamily.SKY_BLUE -> tr("晴空蓝", "Sky Blue")
+    AppThemeFamily.MINT_TEAL -> tr("薄荷青绿", "Mint Teal")
+    AppThemeFamily.WHITE_RED -> tr("白红主题", "White & Red")
+    AppThemeFamily.COMIC_CARD -> tr("卡片风", "Comic Card")
+}
+
+@Composable
+fun AppThemeFamily.localizedSubtitle(): String = when (this) {
+    AppThemeFamily.PURE_WHITE -> tr("雾白浅色 / OLED 纯黑 · 樱粉强调", "Mist Light / OLED Black · Sakura")
+    AppThemeFamily.SKY_BLUE -> tr("雾白浅色 / OLED 纯黑 · 图标晴空蓝", "Mist Light / OLED Black · Icon Sky-Blue")
+    AppThemeFamily.MINT_TEAL -> tr("雾白浅色 / OLED 纯黑 · 图标青绿", "Mist Light / OLED Black · Icon Mint-Teal")
+    AppThemeFamily.WHITE_RED -> tr("纯白浅色 / 暗墨红黑 · 绯红强调", "White Light / Ink-Crimson Dark · Red")
+    AppThemeFamily.COMIC_CARD -> tr("暖米方格纸 / 暗墨漫画 · 粗框硬投影", "Manga Grid Light / Dark · Bold Ink & Hard Shadow")
 }
 
 @Composable

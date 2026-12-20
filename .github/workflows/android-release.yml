@@ -29,7 +29,9 @@ jobs:
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
           echo "76805e32c009c0cf0dd5d206bddc9fb22ea42e84db904b764f3047de095493f3  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
-      - name: Build signed APK
+      - name: Run unit tests before building release APKs
+        run: ./gradlew testDebugUnitTest --no-daemon
+      - name: Build signed Full and Lite APKs
         env:
           REQUIRE_RELEASE_SIGNING: 'true'
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -43,24 +45,150 @@ jobs:
           trap 'rm -f "$KEYSTORE_PATH"' EXIT
           printf '%s' "${KEYSTORE_BASE64:?Missing signing key}" | base64 --decode > "$KEYSTORE_PATH"
           unset KEYSTORE_BASE64
-          ./gradlew assembleRelease --no-daemon
-      - name: Check version and release certificate
+          mkdir -p dist
+          # 1. Lite Edition (no embedded Kazumi APK; default lean in-app update target)
+          ./gradlew assembleRelease -PbundleKazumi=false --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk dist/app-release-lite.apk
+          cp app/build/outputs/apk/release/output-metadata.json dist/output-metadata.json
+          # 2. Full Edition (bundles verified official Kazumi APK for one-download setup)
+          ./gradlew assembleRelease -PbundleKazumi=true --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk dist/app-release-full.apk
+      - name: Verify APKs, certificates and generate dual-edition update.json
+        env:
+          UPDATE_MANIFEST_SIGNING_KEY_PEM: ${{ secrets.UPDATE_MANIFEST_SIGNING_KEY_PEM }}
         run: |
           set -euo pipefail
-          dir=app/build/outputs/apk/release
-          version=$(jq -er '.elements[0].versionName' "$dir/output-metadata.json")
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]
+          umask 077
+          version=$(jq -er '.elements[0].versionName' dist/output-metadata.json)
+          version_code=$(jq -er '.elements[0].versionCode' dist/output-metadata.json)
+          package_name=$(jq -er '.applicationId' dist/output-metadata.json)
+          [[ "$package_name" == "com.bilipure.music" ]] || { echo "Unexpected packageName: $package_name"; exit 1; }
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Official release versionName must be stable semver: $version"; exit 1; }
+          [[ "$version_code" =~ ^[0-9]+$ ]]
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             [[ "$GITHUB_REF_NAME" == "v$version" ]] || { echo 'Tag must match versionName'; exit 1; }
           fi
-          apk="Lite-Music-v$version-arm64-v8a.apk"
-          cp "$dir/app-release.apk" "$apk"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > certificate.txt
-          grep -Fix 'Signer #1 certificate SHA-256 digest: 99e398c091510f5afee7b7d74210d27e572fe8a3198afc59c2f904089508eebf' certificate.txt
-          sha256sum "$apk" > "$apk.sha256"
-          echo "APK=$apk" >> "$GITHUB_ENV"
-          echo "TAG=v$version" >> "$GITHUB_ENV"
-      - name: Publish GitHub Release
+          tag="v$version"
+          apk_full="Lite-Music-$tag-arm64-v8a.apk"
+          apk_lite="Lite-Music-$tag-arm64-v8a-lite.apk"
+          cp dist/app-release-full.apk "$apk_full"
+          cp dist/app-release-lite.apk "$apk_lite"
+
+          for target in "$apk_full" "$apk_lite"; do
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$target" > certificate.txt
+            grep -Fix 'Signer #1 certificate SHA-256 digest: 99e398c091510f5afee7b7d74210d27e572fe8a3198afc59c2f904089508eebf' certificate.txt
+            badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$target")
+            echo "$badging" | grep -F "package: name='com.bilipure.music'" > /dev/null
+            echo "$badging" | grep -F "versionCode='$version_code'" > /dev/null
+            sha256sum "$target" > "$target.sha256"
+          done
+
+          lite_sha256=$(cut -d' ' -f1 "$apk_lite.sha256")
+          lite_size=$(stat -c%s "$apk_lite")
+          full_sha256=$(cut -d' ' -f1 "$apk_full.sha256")
+          full_size=$(stat -c%s "$apk_full")
+          [[ "$lite_sha256" != "$full_sha256" ]] || { echo "Lite and Full APKs unexpectedly have identical hashes"; exit 1; }
+
+          lite_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$apk_lite"
+          full_url="https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/$apk_full"
+          release_url="https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag"
+          published_at=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          commit_subject=$(git log -1 --pretty=%s)
+
+          # Optional detached ECDSA P-256 manifest signature (matches UpdateManifestVerifier.canonicalPayload)
+          manifest_sig=""
+          if [[ -n "${UPDATE_MANIFEST_SIGNING_KEY_PEM:-}" ]]; then
+            key_file="$RUNNER_TEMP/manifest-sign.pem"
+            pub_file="$RUNNER_TEMP/manifest-pub.pem"
+            payload_file="$RUNNER_TEMP/manifest-canonical.txt"
+            sig_bin="$RUNNER_TEMP/manifest-sig.der"
+            trap 'rm -f "$key_file" "$pub_file" "$payload_file" "$sig_bin"' EXIT
+            printf '%s\n' "$UPDATE_MANIFEST_SIGNING_KEY_PEM" > "$key_file"
+            unset UPDATE_MANIFEST_SIGNING_KEY_PEM
+            {
+              printf 'v1\n'
+              printf 'packageName=%s\n' "$package_name"
+              printf 'versionCode=%s\n' "$version_code"
+              printf 'versionName=%s\n' "$version"
+              printf 'tagName=%s\n' "$tag"
+              printf 'apkFileName=%s\n' "$apk_lite"
+              printf 'downloadUrl=%s\n' "$lite_url"
+              printf 'sizeBytes=%s\n' "$lite_size"
+              printf 'sha256=%s\n' "$lite_sha256"
+              printf 'asset=full|arm64-v8a|%s|%s|%s|%s\n' "$apk_full" "$full_url" "$full_size" "$full_sha256"
+              printf 'asset=lite|arm64-v8a|%s|%s|%s|%s\n' "$apk_lite" "$lite_url" "$lite_size" "$lite_sha256"
+            } > "$payload_file"
+            openssl dgst -sha256 -sign "$key_file" -out "$sig_bin" "$payload_file"
+            openssl pkey -in "$key_file" -pubout -out "$pub_file"
+            openssl dgst -sha256 -verify "$pub_file" -signature "$sig_bin" "$payload_file"
+            manifest_sig=$(base64 -w 0 "$sig_bin")
+          fi
+
+          jq -n \
+            --argjson versionCode "$version_code" \
+            --arg versionName "$version" \
+            --arg tagName "$tag" \
+            --arg packageName "$package_name" \
+            --arg apkFileName "$apk_lite" \
+            --arg downloadUrl "$lite_url" \
+            --argjson sizeBytes "$lite_size" \
+            --arg sha256 "$lite_sha256" \
+            --arg fullApkFileName "$apk_full" \
+            --arg fullDownloadUrl "$full_url" \
+            --argjson fullSizeBytes "$full_size" \
+            --arg fullSha256 "$full_sha256" \
+            --arg releaseNotes "$commit_subject" \
+            --arg publishedAt "$published_at" \
+            --arg releaseUrl "$release_url" \
+            --arg manifestSignature "$manifest_sig" \
+            '{
+              versionCode: $versionCode,
+              versionName: $versionName,
+              tagName: $tagName,
+              packageName: $packageName,
+              apkFileName: $apkFileName,
+              downloadUrl: $downloadUrl,
+              sizeBytes: $sizeBytes,
+              sha256: $sha256,
+              releaseNotes: $releaseNotes,
+              publishedAt: $publishedAt,
+              releaseUrl: $releaseUrl,
+              assets: [
+                {
+                  variant: "lite",
+                  apkFileName: $apkFileName,
+                  downloadUrl: $downloadUrl,
+                  sizeBytes: $sizeBytes,
+                  sha256: $sha256,
+                  abi: "arm64-v8a"
+                },
+                {
+                  variant: "full",
+                  apkFileName: $fullApkFileName,
+                  downloadUrl: $fullDownloadUrl,
+                  sizeBytes: $fullSizeBytes,
+                  sha256: $fullSha256,
+                  abi: "arm64-v8a"
+                }
+              ],
+              manifestSignature: $manifestSignature
+            }' > update.json
+
+          jq -e '
+            .versionCode > 0 and
+            .packageName == "com.bilipure.music" and
+            (.sha256 | length == 64) and
+            (.sizeBytes > 0) and
+            (.assets | length == 2) and
+            (.assets[0].sha256 | length == 64) and
+            (.assets[1].sha256 | length == 64) and
+            (.assets[0].sha256 != .assets[1].sha256)
+          ' update.json > /dev/null
+
+          echo "APK_FULL=$apk_full" >> "$GITHUB_ENV"
+          echo "APK_LITE=$apk_lite" >> "$GITHUB_ENV"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+      - name: Publish GitHub Release atomically (draft -> verify assets -> publish)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -71,8 +199,26 @@ jobs:
           fi
           {
             echo '适用于 Android 8.0 及以上的 64 位 ARM 设备（arm64-v8a）。'
-            echo '下载下方 APK 安装。正式版和 .debug 测试版独立安装，数据分开保存。'
+            echo '- **轻量版**（`'"$APK_LITE"'`）：不含内置 Kazumi 追番离线包，适合已安装 Kazumi 或仅听歌用户（App 内更新默认优先拉取轻量版，节省流量且不影响已安装的 Kazumi）。'
+            echo '- **完整版**（`'"$APK_FULL"'`）：内置官方原版 Kazumi（GPL-3.0），首次下载即可离线安装追番组件。'
             echo
-            echo "SHA-256: $(cut -d' ' -f1 "$APK.sha256")"
+            echo "轻量版 SHA-256: $(cut -d' ' -f1 "$APK_LITE.sha256")"
+            echo "完整版 SHA-256: $(cut -d' ' -f1 "$APK_FULL.sha256")"
           } > release-notes.md
-          gh release create "$TAG" "$APK" "$APK.sha256" --target "$GITHUB_SHA" --title "Lite Music $TAG" --notes-file release-notes.md
+
+          # Step 1: Create draft release with all assets so incomplete releases are never exposed
+          gh release create "$TAG" \
+            "$APK_FULL" "$APK_FULL.sha256" \
+            "$APK_LITE" "$APK_LITE.sha256" \
+            update.json \
+            --draft \
+            --target "$GITHUB_SHA" \
+            --title "MikuMiku $TAG" \
+            --notes-file release-notes.md
+
+          # Step 2: Verify all 5 required assets are present before making the release public
+          uploaded_count=$(gh release view "$TAG" --json assets --jq '.assets | length')
+          [[ "$uploaded_count" -eq 5 ]] || { echo "Expected 5 uploaded release assets, got $uploaded_count"; exit 1; }
+
+          # Step 3: Publish officially
+          gh release edit "$TAG" --draft=false --latest

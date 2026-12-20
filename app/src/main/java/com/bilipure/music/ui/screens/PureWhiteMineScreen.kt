@@ -85,6 +85,7 @@ import com.bilipure.music.domain.model.Playlist
 import com.bilipure.music.ui.components.CoverArtwork
 import com.bilipure.music.ui.components.DeepSeekAnimeBadge
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
+import com.bilipure.music.ui.theme.comicHardShadow
 import com.bilipure.music.ui.theme.pressableScale
 import com.bilipure.music.ui.theme.tr
 
@@ -218,21 +219,30 @@ fun PureWhiteMineScreen(
             }
         }
 
-        // 2. Profile + DeepSeek AI Summary Pure White Card (with right 「退出 / 登录」 pill!)
+        // 2. Profile + DeepSeek AI Summary Card
         item {
-            val cardShape = RoundedCornerShape(24.dp)
+            val cardShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(24.dp)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
-                    .shadow(
-                        elevation = 10.dp,
-                        shape = cardShape,
-                        ambientColor = Color(0x14111216),
-                        spotColor = Color(0x10111216),
+                    .then(
+                        if (palette.isComicCard) {
+                            Modifier.comicHardShadow(palette, offsetX = 4.dp, offsetY = 4.dp, cornerRadius = 3.dp)
+                        } else {
+                            Modifier.shadow(
+                                elevation = 10.dp,
+                                shape = cardShape,
+                                ambientColor = Color(0x14111216),
+                                spotColor = Color(0x10111216),
+                            )
+                        }
                     )
                     .clip(cardShape)
                     .background(palette.bgSurface)
+                    .then(
+                        if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, cardShape) else Modifier
+                    )
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -311,10 +321,7 @@ fun PureWhiteMineScreen(
                         Spacer(Modifier.height(3.dp))
                         Text(
                             text = if (currentUser != null) {
-                                tr(
-                                    "UID ${currentUser.mid} · 已同步收藏与高品权限",
-                                    "UID ${currentUser.mid} · Cloud synced",
-                                )
+                                "UID ${currentUser.mid}"
                             } else {
                                 tr("登录后解锁 Hi-Res 音质与云端收藏夹", "Unlock Hi-Res audio & cloud folders")
                             },
@@ -412,7 +419,7 @@ fun PureWhiteMineScreen(
                         }
                         Text(
                             text = if (isDeepSeekConfigured) {
-                                tr("$deepSeekModelLabel 已连接 · 私人推荐与 AI 识词", "$deepSeekModelLabel ready · AI curation & lyrics")
+                                tr("$deepSeekModelLabel 已连接", "$deepSeekModelLabel ready")
                             } else {
                                 tr("点击配置 API Key，解锁私人推荐与 AI 识词", "Tap to configure API Key for AI features")
                             },
@@ -1048,18 +1055,27 @@ private fun WhiteQuickSleeveCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBiliPurePalette.current
-    val shape = RoundedCornerShape(20.dp)
+    val shape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(20.dp)
     Column(
         modifier = modifier
             .pressableScale(0.97f)
-            .shadow(
-                elevation = 8.dp,
-                shape = shape,
-                ambientColor = Color(0x14111216),
-                spotColor = Color(0x10111216),
+            .then(
+                if (palette.isComicCard) {
+                    Modifier.comicHardShadow(palette, offsetX = 3.5.dp, offsetY = 3.5.dp, cornerRadius = 3.dp)
+                } else {
+                    Modifier.shadow(
+                        elevation = 8.dp,
+                        shape = shape,
+                        ambientColor = Color(0x14111216),
+                        spotColor = Color(0x10111216),
+                    )
+                }
             )
             .clip(shape)
             .background(palette.bgSurface)
+            .then(
+                if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, shape) else Modifier
+            )
             .clickable(onClick = onClick)
             .padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1228,18 +1244,28 @@ private fun MineHeaderButton(
 ) {
     val palette = LocalBiliPurePalette.current
     val haptic = LocalHapticFeedback.current
+    val btnShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else CircleShape
     Box(
         modifier = Modifier
             .size(42.dp)
             .pressableScale()
-            .shadow(
-                elevation = 6.dp,
-                shape = CircleShape,
-                ambientColor = Color(0x14111216),
-                spotColor = Color(0x10111216),
+            .then(
+                if (palette.isComicCard) {
+                    Modifier.comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
+                } else {
+                    Modifier.shadow(
+                        elevation = 6.dp,
+                        shape = btnShape,
+                        ambientColor = Color(0x14111216),
+                        spotColor = Color(0x10111216),
+                    )
+                }
             )
-            .clip(CircleShape)
+            .clip(btnShape)
             .background(palette.bgSurface)
+            .then(
+                if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, btnShape) else Modifier
+            )
             .clickable(role = Role.Button) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()

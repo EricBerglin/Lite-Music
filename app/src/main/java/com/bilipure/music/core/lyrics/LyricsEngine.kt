@@ -7,7 +7,6 @@ import com.bilipure.music.core.network.asObj
 import com.bilipure.music.core.network.double
 import com.bilipure.music.core.network.long
 import com.bilipure.music.core.network.str
-import com.bilipure.music.core.util.TitleCleaner
 import com.bilipure.music.domain.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -19,7 +18,6 @@ import kotlinx.serialization.json.Json
 import okhttp3.Request
 import java.io.File
 import java.net.URLEncoder
-import kotlin.math.abs
 
 @Serializable
 data class LyricLine(
@@ -38,6 +36,7 @@ data class LyricSourceOption(
     val rawSyncedLrc: String = "",
     val rawPlainLrc: String = "",
     val subtitleUrl: String = "",
+    val confidenceScore: Double = 0.0,
 )
 
 @Serializable
@@ -49,17 +48,28 @@ data class LyricsDocument(
     val isSynced: Boolean,
     val hasTranslation: Boolean,
     val offsetMs: Long = 0L,
-)
+    val algorithmVersion: Int = 1,
+    val confidenceScore: Double = 100.0,
+    val durationSec: Int = 0,
+    val isManualSelection: Boolean = false,
+    val userOffsetMs: Long? = null,
+    val timeScale: Double = 1.0,
+    val autoCalibrated: Boolean = false,
+) {
+    val effectiveOffsetMs: Long get() = userOffsetMs ?: offsetMs
+}
 
 data class LyricsSearchResult(
     val trackKey: String,
     val activeDocument: LyricsDocument?,
     val candidates: List<LyricSourceOption>,
+    val rejectedReason: String? = null,
 )
 
 object LrcParser {
     private val lineTimestampRegex = Regex("""\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?]""")
-    private val metadataTagRegex = Regex("""^\[(ti|ar|al|by|offset|re|ve):.*]$""", RegexOption.IGNORE_CASE)
+    private val offsetTagRegex = Regex("""^\[offset:\s*([+-]?\d+)\s*]$""", RegexOption.IGNORE_CASE)
+    private val metadataTagRegex = Regex("""^\[(ti|ar|al|by|offset|re|ve|length|author):.*]$""", RegexOption.IGNORE_CASE)
 
     fun parse(lrc: String, translationLrc: String? = null): List<LyricLine> {
         if (lrc.isBlank()) return emptyList()
@@ -67,26 +77,34 @@ object LrcParser {
         if (mainLines.isEmpty()) return emptyList()
         val transLines = if (!translationLrc.isNullOrBlank()) parseRaw(translationLrc) else emptyList()
         if (transLines.isEmpty()) return mainLines
-
-        return mainLines.map { line ->
-            val matchedTrans = transLines.minByOrNull { abs(it.timeMs - line.timeMs) }
-                ?.takeIf { abs(it.timeMs - line.timeMs) <= 850L && it.text.isNotBlank() && it.text != line.text }
-            line.copy(translation = matchedTrans?.text)
-        }
+        return LyricsTimeline.alignBilingual(mainLines, transLines)
     }
 
     private fun parseRaw(lrc: String): List<LyricLine> {
-        val result = mutableListOf<LyricLine>()
+        var globalOffsetMs = 0L
+        val rawParsed = mutableListOf<LyricLine>()
+
         lrc.lines().forEach { rawLine ->
             val trimmed = rawLine.trim()
-            if (trimmed.isEmpty() || metadataTagRegex.matches(trimmed)) return@forEach
+            if (trimmed.isEmpty()) return@forEach
+
+            val offsetMatch = offsetTagRegex.matchEntire(trimmed)
+            if (offsetMatch != null) {
+                globalOffsetMs = offsetMatch.groupValues[1].toLongOrNull() ?: 0L
+                return@forEach
+            }
+            if (metadataTagRegex.matches(trimmed)) return@forEach
+
             val matches = lineTimestampRegex.findAll(trimmed).toList()
             if (matches.isEmpty()) return@forEach
+
             val lyricText = lineTimestampRegex.replace(trimmed, "").trim()
             if (lyricText.isEmpty()) return@forEach
+
             for (m in matches) {
-                val min = m.groupValues[1].toLongOrNull() ?: 0L
-                val sec = m.groupValues[2].toLongOrNull() ?: 0L
+                val min = m.groupValues[1].toLongOrNull() ?: continue
+                val sec = m.groupValues[2].toLongOrNull() ?: continue
+                if (min > 180L || sec >= 60L) continue // Filter abnormal timestamps
                 val fracRaw = m.groupValues.getOrNull(3).orEmpty()
                 val ms = when (fracRaw.length) {
                     1 -> (fracRaw.toLongOrNull() ?: 0L) * 100L
@@ -94,122 +112,195 @@ object LrcParser {
                     3 -> fracRaw.toLongOrNull() ?: 0L
                     else -> 0L
                 }
-                result += LyricLine(
-                    timeMs = min * 60_000L + sec * 1_000L + ms,
+                val baseMs = min * 60_000L + sec * 1_000L + ms
+                // Per LRC standard: positive [offset:+N] shifts lyrics earlier by N ms
+                val adjustedMs = (baseMs - globalOffsetMs).coerceAtLeast(0L)
+                rawParsed += LyricLine(
+                    timeMs = adjustedMs,
                     text = lyricText,
                 )
             }
         }
-        return result.sortedBy { it.timeMs }
+
+        if (rawParsed.isEmpty()) return emptyList()
+        val sorted = rawParsed.sortedBy { it.timeMs }
+        // Deduplicate exact identical (timeMs, text) duplicates while keeping distinct lines
+        val deduped = ArrayList<LyricLine>(sorted.size)
+        for (line in sorted) {
+            val prev = deduped.lastOrNull()
+            if (prev != null && prev.timeMs == line.timeMs && prev.text == line.text) continue
+            deduped += line
+        }
+        return deduped
     }
 
+    /**
+     * Plain text lyrics NEVER fabricate fake timestamps (timeMs = -1L) so they will never auto-scroll erroneously.
+     */
     fun parsePlain(text: String): List<LyricLine> =
         text.lines()
             .map { it.trim() }
-            .filter { it.isNotEmpty() }
-            .mapIndexed { idx, line -> LyricLine(timeMs = idx * 3000L, text = line) }
+            .filter { it.isNotEmpty() && !metadataTagRegex.matches(it) }
+            .map { line -> LyricLine(timeMs = -1L, text = line) }
 }
 
 /**
- * Multi-source synced lyrics engine:
- * 1. NetEase Cloud Music (synced LRC + Chinese bilingual translation)
- * 2. LRCLIB (global synced LRC, great for Western / Japanese / ACG tracks)
- * 3. Bilibili CC Subtitles (for Bilibili-original / Vocaloid / cover tracks)
- * Plus disk caching, manual source switching, custom keyword search, and offset tuning.
+ * Multi-source synced lyrics engine v2:
+ * - Dedicated Bilibili title parser & version conflict detector
+ * - Confidence-scored candidate ranking (NetEase + LRCLIB + Bilibili CC) with minimum auto-accept threshold
+ * - Reliable anchor-based auto-calibration (via same-video Bilibili CC) & permanent per-(track, source) ±60s user calibration
+ * - Ordered 1-to-1 bilingual alignment & indexed online translation (zero line-shift misalignment)
+ * - Stable BVID+CID+Page cache keys & automatic v2 re-evaluation of old auto-matched caches.
  */
 class LyricsRepository(
     context: Context,
     private val http: BiliHttpClient,
 ) {
     private val cacheDir = File(context.cacheDir, "lyrics_cache").apply { mkdirs() }
+    private val calibrationFile = File(cacheDir, "lyric_calibrations.json")
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-    private val memCache = LinkedHashMap<String, LyricsSearchResult>(32, 0.75f, true)
+    private val memCache = LinkedHashMap<String, LyricsSearchResult>(36, 0.75f, true)
+    private val calibrationLock = Any()
+    private val userCalibrations: MutableMap<String, Long> = loadCalibrationsFromDisk()
 
-    fun stableKeyFor(track: Track): String =
+    fun stableKeyFor(track: Track): String {
+        val base = track.bvid.ifBlank { "track_${track.title.hashCode()}" }
+        val cidPart = if (track.cid > 0L) "_c${track.cid}" else ""
+        val pagePart = if (track.totalPages > 1) "_p${track.pageIndex}" else ""
+        return "$base$cidPart$pagePart"
+    }
+
+    private fun legacyKeyFor(track: Track): String =
         if (track.totalPages > 1) "${track.bvid}_p${track.pageIndex}" else track.bvid
 
     suspend fun loadLyricsForTrack(track: Track, forceRefresh: Boolean = false): LyricsSearchResult =
         withContext(Dispatchers.IO) {
             val key = stableKeyFor(track)
             if (!forceRefresh) {
-                synchronized(memCache) { memCache[key] }?.let { return@withContext it }
-                readCachedDocument(key)?.let { cachedDoc ->
-                    val res = LyricsSearchResult(key, cachedDoc, emptyList())
+                synchronized(memCache) { memCache[key] }?.let { cached ->
+                    val doc = cached.activeDocument
+                    if (doc != null && (doc.isManualSelection || doc.algorithmVersion >= CURRENT_ALGO_VERSION)) {
+                        return@withContext cached
+                    }
+                }
+                val diskDoc = readCachedDocument(key) ?: readCachedDocument(legacyKeyFor(track))
+                if (diskDoc != null && (diskDoc.isManualSelection || diskDoc.algorithmVersion >= CURRENT_ALGO_VERSION)) {
+                    val calibrated = applySavedCalibration(key, diskDoc.copy(trackKey = key))
+                    val res = LyricsSearchResult(key, calibrated, emptyList())
                     synchronized(memCache) { memCache[key] = res }
                     return@withContext res
                 }
             }
 
-            val cleanedTitle = TitleCleaner.clean(
-                if (track.totalPages > 1 && track.pageTitle.isNotBlank()) track.pageTitle else track.title
-            ).title
-                .replace(Regex("""@\S+"""), "")
-                .replace(Regex("""\[[^\]]*]"""), "")
-                .replace(Regex("""【[^】]*】"""), "")
-                .trim()
-                .ifBlank { track.cleanTitle.ifBlank { track.title } }
-
-            val (primarySong, possibleArtist) = TitleCleaner.lyricQuery(cleanedTitle, "")
-
+            val parsed = BiliMusicTitleParser.parse(track)
             val candidates = coroutineScope {
-                val neJob = async { searchNetEaseSmart(cleanedTitle, primarySong) }
-                val lrcJob = async { searchLrclibSmart(cleanedTitle, primarySong) }
+                val queries = parsed.searchQueries
+                val neJob = async { searchNetEaseMulti(queries) }
+                val lrcJob = async { searchLrclibMulti(queries) }
                 val biliJob = async { fetchBiliCcSubtitles(track) }
-                (neJob.await() + lrcJob.await() + biliJob.await())
+                val rawAll = (neJob.await() + lrcJob.await() + biliJob.await())
                     .distinctBy { "${it.provider}:${it.id}" }
-                    .sortedByDescending { scoreCandidate(it, cleanedTitle, primarySong, possibleArtist, track.durationSec) }
-                    .take(12)
+                rawAll.map { opt ->
+                    opt.copy(confidenceScore = LyricsCandidateScorer.score(opt, parsed, track.durationSec))
+                }
+                    .sortedByDescending { it.confidenceScore }
+                    .take(15)
             }
 
+            // If track is clearly pure instrumental and no Bilibili CC exists, don't force vocal lyrics!
+            val ccOption = candidates.firstOrNull { it.provider == "bili_cc" }
+            val acceptable = candidates.filter { it.confidenceScore >= LyricsCandidateScorer.MIN_AUTO_ACCEPT_SCORE }
+
             var activeDoc: LyricsDocument? = null
-            for (candidate in candidates.take(4)) {
-                val doc = fetchCandidateDocument(key, candidate)
-                if (doc != null && doc.lines.isNotEmpty()) {
-                    activeDoc = doc
+            for (candidate in acceptable.take(4)) {
+                val fetched = fetchCandidateDocument(key, candidate, track.durationSec)
+                if (fetched != null && fetched.lines.isNotEmpty()) {
+                    activeDoc = fetched
                     break
                 }
             }
 
-            activeDoc?.let { writeCachedDocument(it) }
-            val result = LyricsSearchResult(key, activeDoc, candidates)
-            synchronized(memCache) { memCache[key] = result }
+            // Optional reliable anchor-based auto-calibration using same-video Bilibili CC subtitles
+            if (activeDoc != null && activeDoc.isSynced && activeDoc.sourceId.startsWith("bili_cc").not() && ccOption != null) {
+                val ccDoc = runCatching { fetchCandidateDocument(key, ccOption, track.durationSec) }.getOrNull()
+                if (ccDoc != null && ccDoc.lines.size >= 4) {
+                    val anchorOffset = LyricsTimeline.tryCalibrateOffsetFromAnchors(activeDoc.lines, ccDoc.lines)
+                    if (anchorOffset != null && anchorOffset != 0L) {
+                        activeDoc = activeDoc.copy(offsetMs = anchorOffset, autoCalibrated = true)
+                    }
+                }
+            }
+
+            if (activeDoc != null) {
+                activeDoc = applySavedCalibration(key, activeDoc)
+                writeCachedDocument(activeDoc)
+            }
+
+            val rejectedReason = when {
+                activeDoc != null -> null
+                parsed.isLikelyInstrumental -> "检测到纯音乐或伴奏，已跳过人声歌词"
+                candidates.isNotEmpty() -> "暂未匹配到高可信度歌词，可点击下方手动换源"
+                else -> "暂未找到匹配歌词，可尝试 AI 识词或手动搜词"
+            }
+
+            val result = LyricsSearchResult(key, activeDoc, candidates, rejectedReason)
+            synchronized(memCache) {
+                // Never permanently cache match failures in disk; keep in memory only when activeDoc != null
+                if (activeDoc != null) memCache[key] = result else memCache.remove(key)
+            }
             result
         }
 
-    suspend fun searchByManualKeyword(track: Track, keyword: String): LyricsSearchResult =
+    suspend fun searchByManualKeyword(
+        track: Track,
+        keyword: String,
+        isManualUserChoice: Boolean = true,
+    ): LyricsSearchResult =
         withContext(Dispatchers.IO) {
             val key = stableKeyFor(track)
             val clean = keyword.trim()
             if (clean.isBlank()) return@withContext loadLyricsForTrack(track, forceRefresh = true)
+
+            val syntheticTrack = track.copy(title = clean, pageTitle = "")
+            val parsed = BiliMusicTitleParser.parse(syntheticTrack)
 
             val candidates = coroutineScope {
                 val neJob = async { searchNetEaseQuery(clean) }
                 val lrcJob = async { searchLrclibQuery(clean) }
                 (neJob.await() + lrcJob.await())
                     .distinctBy { "${it.provider}:${it.id}" }
-                    .sortedByDescending { scoreCandidate(it, clean, clean, "", track.durationSec) }
-                    .take(12)
+                    .map { opt ->
+                        opt.copy(confidenceScore = LyricsCandidateScorer.score(opt, parsed, track.durationSec))
+                    }
+                    .sortedByDescending { it.confidenceScore }
+                    .take(15)
             }
 
             var activeDoc: LyricsDocument? = null
             for (candidate in candidates.take(3)) {
-                val doc = fetchCandidateDocument(key, candidate)
+                val doc = fetchCandidateDocument(key, candidate, track.durationSec)
                 if (doc != null && doc.lines.isNotEmpty()) {
-                    activeDoc = doc
+                    activeDoc = applySavedCalibration(
+                        key,
+                        doc.copy(isManualSelection = isManualUserChoice),
+                    )
                     break
                 }
             }
 
             activeDoc?.let { writeCachedDocument(it) }
             val result = LyricsSearchResult(key, activeDoc, candidates)
-            synchronized(memCache) { memCache[key] = result }
+            synchronized(memCache) {
+                if (activeDoc != null) memCache[key] = result else memCache.remove(key)
+            }
             result
         }
 
     suspend fun selectCandidate(track: Track, candidate: LyricSourceOption): LyricsDocument? =
         withContext(Dispatchers.IO) {
             val key = stableKeyFor(track)
-            val doc = fetchCandidateDocument(key, candidate) ?: return@withContext null
+            val rawDoc = fetchCandidateDocument(key, candidate, track.durationSec) ?: return@withContext null
+            val doc = applySavedCalibration(key, rawDoc.copy(isManualSelection = true))
             writeCachedDocument(doc)
             synchronized(memCache) {
                 val existing = memCache[key]
@@ -222,13 +313,24 @@ class LyricsRepository(
             doc
         }
 
+    suspend fun resetToAutoMatch(track: Track): LyricsSearchResult =
+        withContext(Dispatchers.IO) {
+            val key = stableKeyFor(track)
+            synchronized(memCache) { memCache.remove(key) }
+            runCatching { cacheFile(key).delete() }
+            runCatching { cacheFile(legacyKeyFor(track)).delete() }
+            loadLyricsForTrack(track, forceRefresh = true)
+        }
+
     suspend fun updateOffset(track: Track, offsetMs: Long): LyricsDocument? =
         withContext(Dispatchers.IO) {
             val key = stableKeyFor(track)
             val current = synchronized(memCache) { memCache[key]?.activeDocument }
                 ?: readCachedDocument(key)
                 ?: return@withContext null
-            val updated = current.copy(offsetMs = offsetMs.coerceIn(-5000L, 5000L))
+            val clamped = offsetMs.coerceIn(LyricsTimeline.MIN_OFFSET_MS, LyricsTimeline.MAX_OFFSET_MS)
+            saveCalibration(key, current.sourceId, clamped)
+            val updated = current.copy(offsetMs = clamped, userOffsetMs = clamped)
             writeCachedDocument(updated)
             synchronized(memCache) {
                 val existing = memCache[key]
@@ -241,20 +343,40 @@ class LyricsRepository(
             updated
         }
 
-    private fun searchNetEaseSmart(cleanedTitle: String, primarySong: String): List<LyricSourceOption> {
-        val first = searchNetEaseQuery(cleanedTitle)
-        if (first.size >= 3 || cleanedTitle.equals(primarySong, ignoreCase = true)) {
-            return first
+    suspend fun resetOffset(track: Track): LyricsDocument? =
+        withContext(Dispatchers.IO) {
+            val key = stableKeyFor(track)
+            val current = synchronized(memCache) { memCache[key]?.activeDocument }
+                ?: readCachedDocument(key)
+                ?: return@withContext null
+            removeCalibration(key, current.sourceId)
+            val updated = current.copy(offsetMs = 0L, userOffsetMs = null, autoCalibrated = false)
+            writeCachedDocument(updated)
+            synchronized(memCache) {
+                val existing = memCache[key]
+                memCache[key] = LyricsSearchResult(
+                    trackKey = key,
+                    activeDocument = updated,
+                    candidates = existing?.candidates.orEmpty(),
+                )
+            }
+            updated
         }
-        val second = searchNetEaseQuery(primarySong)
-        return (first + second).distinctBy { it.id }
+
+    private fun searchNetEaseMulti(queries: List<String>): List<LyricSourceOption> {
+        val acc = mutableListOf<LyricSourceOption>()
+        for (q in queries.take(3)) {
+            acc += searchNetEaseQuery(q)
+            if (acc.distinctBy { it.id }.size >= 6) break
+        }
+        return acc.distinctBy { it.id }
     }
 
     private fun searchNetEaseQuery(q: String): List<LyricSourceOption> {
         if (q.isBlank()) return emptyList()
         val encoded = URLEncoder.encode(q, "UTF-8")
         val req = Request.Builder()
-            .url("https://music.163.com/api/search/get/web?s=$encoded&type=1&limit=6&offset=0")
+            .url("https://music.163.com/api/search/get/web?s=$encoded&type=1&limit=8&offset=0")
             .header("Referer", "https://music.163.com/")
             .header("User-Agent", BiliHttpClient.DESKTOP_UA)
             .get()
@@ -284,10 +406,13 @@ class LyricsRepository(
         }.getOrDefault(emptyList())
     }
 
-    private fun searchLrclibSmart(cleanedTitle: String, primarySong: String): List<LyricSourceOption> {
-        val first = searchLrclibQuery(cleanedTitle)
-        if (first.isNotEmpty() || cleanedTitle.equals(primarySong, ignoreCase = true)) return first
-        return searchLrclibQuery(primarySong)
+    private fun searchLrclibMulti(queries: List<String>): List<LyricSourceOption> {
+        val acc = mutableListOf<LyricSourceOption>()
+        for (q in queries.take(2)) {
+            acc += searchLrclibQuery(q)
+            if (acc.distinctBy { it.id }.size >= 5) break
+        }
+        return acc.distinctBy { it.id }
     }
 
     private fun searchLrclibQuery(q: String): List<LyricSourceOption> {
@@ -295,14 +420,14 @@ class LyricsRepository(
         val encoded = URLEncoder.encode(q, "UTF-8")
         val req = Request.Builder()
             .url("https://lrclib.net/api/search?q=$encoded")
-            .header("User-Agent", "BiliPure/1.0 (Android)")
+            .header("User-Agent", "BiliPure/2.0 (Android)")
             .get()
             .build()
         return runCatching {
             http.externalClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use emptyList()
                 val arr = json.parseToJsonElement(resp.body?.string().orEmpty()).asArr() ?: return@use emptyList()
-                arr.take(5).mapNotNull { el ->
+                arr.take(6).mapNotNull { el ->
                     val obj = el.asObj() ?: return@mapNotNull null
                     val id = obj.long("id").takeIf { it > 0L } ?: return@mapNotNull null
                     val synced = obj.str("syncedLyrics")
@@ -349,7 +474,11 @@ class LyricsRepository(
         }.getOrDefault(emptyList())
     }
 
-    private fun fetchCandidateDocument(trackKey: String, option: LyricSourceOption): LyricsDocument? {
+    private fun fetchCandidateDocument(
+        trackKey: String,
+        option: LyricSourceOption,
+        trackDurationSec: Int,
+    ): LyricsDocument? {
         return when (option.provider) {
             "lrclib" -> {
                 val syncedLines = LrcParser.parse(option.rawSyncedLrc)
@@ -361,6 +490,9 @@ class LyricsRepository(
                         lines = syncedLines,
                         isSynced = true,
                         hasTranslation = false,
+                        algorithmVersion = CURRENT_ALGO_VERSION,
+                        confidenceScore = option.confidenceScore,
+                        durationSec = option.durationSec.takeIf { it > 0 } ?: trackDurationSec,
                     )
                 } else {
                     val plainLines = LrcParser.parsePlain(option.rawPlainLrc)
@@ -371,6 +503,9 @@ class LyricsRepository(
                         lines = plainLines,
                         isSynced = false,
                         hasTranslation = false,
+                        algorithmVersion = CURRENT_ALGO_VERSION,
+                        confidenceScore = option.confidenceScore,
+                        durationSec = option.durationSec.takeIf { it > 0 } ?: trackDurationSec,
                     )
                 }
             }
@@ -398,6 +533,9 @@ class LyricsRepository(
                             lines = parsed,
                             isSynced = true,
                             hasTranslation = parsed.any { !it.translation.isNullOrBlank() },
+                            algorithmVersion = CURRENT_ALGO_VERSION,
+                            confidenceScore = option.confidenceScore,
+                            durationSec = option.durationSec.takeIf { it > 0 } ?: trackDurationSec,
                         )
                     }
                 }.getOrNull()
@@ -419,7 +557,7 @@ class LyricsRepository(
                             val item = el.asObj() ?: return@mapNotNull null
                             val content = item.str("content").trim()
                             if (content.isBlank()) return@mapNotNull null
-                            val fromMs = (item.double("from") * 1000.0).toLong()
+                            val fromMs = (item.double("from") * 1000.0).toLong().coerceAtLeast(0L)
                             LyricLine(timeMs = fromMs, text = content)
                         }.sortedBy { it.timeMs }
                         if (lines.isEmpty()) return@use null
@@ -430,6 +568,9 @@ class LyricsRepository(
                             lines = lines,
                             isSynced = true,
                             hasTranslation = false,
+                            algorithmVersion = CURRENT_ALGO_VERSION,
+                            confidenceScore = option.confidenceScore,
+                            durationSec = trackDurationSec,
                         )
                     }
                 }.getOrNull()
@@ -439,37 +580,38 @@ class LyricsRepository(
         }
     }
 
-    private fun scoreCandidate(
-        c: LyricSourceOption,
-        fullTitle: String,
-        primarySong: String,
-        possibleArtist: String,
-        targetDurationSec: Int,
-    ): Int {
-        var score = 0
-        val ct = c.title.lowercase()
-        val ft = fullTitle.lowercase()
-        val ps = primarySong.lowercase()
-        if (ct == ps || ct == ft) score += 65
-        else if (ct.isNotBlank() && (ft.contains(ct) || ct.contains(ps))) score += 40
+    private fun applySavedCalibration(trackKey: String, doc: LyricsDocument): LyricsDocument {
+        val saved = synchronized(calibrationLock) { userCalibrations["$trackKey|${doc.sourceId}"] }
+        return if (saved != null) {
+            doc.copy(offsetMs = saved, userOffsetMs = saved)
+        } else {
+            doc
+        }
+    }
 
-        if (possibleArtist.isNotBlank()) {
-            val ca = c.artist.lowercase()
-            val pa = possibleArtist.lowercase()
-            if (ca.contains(pa) || pa.contains(ca)) score += 25
+    private fun saveCalibration(trackKey: String, sourceId: String, offsetMs: Long) {
+        synchronized(calibrationLock) {
+            userCalibrations["$trackKey|$sourceId"] = offsetMs
+            persistCalibrationsLocked()
         }
-        if (targetDurationSec > 0 && c.durationSec > 0) {
-            val diff = abs(targetDurationSec - c.durationSec)
-            when {
-                diff <= 5 -> score += 28
-                diff <= 15 -> score += 14
-                diff > 60 -> score -= 18
-            }
+    }
+
+    private fun removeCalibration(trackKey: String, sourceId: String) {
+        synchronized(calibrationLock) {
+            userCalibrations.remove("$trackKey|$sourceId")
+            persistCalibrationsLocked()
         }
-        if (c.provider == "netease") score += 12 // Usually has bilingual Chinese translation
-        if (c.provider == "bili_cc") score += 6
-        if (c.rawSyncedLrc.isNotBlank()) score += 10
-        return score
+    }
+
+    private fun loadCalibrationsFromDisk(): MutableMap<String, Long> {
+        if (!calibrationFile.exists()) return linkedMapOf()
+        return runCatching {
+            json.decodeFromString<Map<String, Long>>(calibrationFile.readText()).toMutableMap()
+        }.getOrDefault(linkedMapOf())
+    }
+
+    private fun persistCalibrationsLocked() {
+        runCatching { calibrationFile.writeText(json.encodeToString<Map<String, Long>>(userCalibrations)) }
     }
 
     private fun cacheFile(trackKey: String): File =
@@ -487,12 +629,16 @@ class LyricsRepository(
 
     fun clearCache() {
         synchronized(memCache) { memCache.clear() }
-        cacheDir.listFiles()?.forEach { it.delete() }
+        cacheDir.listFiles()?.forEach { f ->
+            // Preserve user's manual calibrations file when clearing lyric cache!
+            if (f.name != calibrationFile.name) f.delete()
+        }
     }
 
     /**
      * Translates a LyricsDocument without built-in translations into Simplified Chinese
-     * using Google Translate GTX with automatic MyMemory fallback, and persists it to cache.
+     * using strict indexed line markers (`[[0]] ...`) to prevent batch line-shift misalignment,
+     * and preserves the user's latest calibration offset on write.
      */
     suspend fun translateDocument(track: Track, doc: LyricsDocument): LyricsDocument? =
         withContext(Dispatchers.IO) {
@@ -500,15 +646,15 @@ class LyricsRepository(
             if (doc.hasTranslation) return@withContext doc
 
             val translatedTexts = arrayOfNulls<String>(doc.lines.size)
-            val batchSize = 14
+            val batchSize = 12
             var start = 0
             while (start < doc.lines.size) {
                 val end = (start + batchSize).coerceAtMost(doc.lines.size)
                 val slice = doc.lines.subList(start, end)
-                val batchResults = translateBatchToChinese(slice.map { it.text })
+                val batchMap = translateBatchIndexedToChinese(slice.map { it.text })
                 for (i in slice.indices) {
                     val orig = slice[i].text.trim()
-                    val trans = batchResults.getOrNull(i)?.trim().orEmpty()
+                    val trans = batchMap[i]?.trim().orEmpty()
                     if (trans.isNotBlank() && !trans.equals(orig, ignoreCase = true)) {
                         translatedTexts[start + i] = trans
                     }
@@ -522,13 +668,17 @@ class LyricsRepository(
             val updatedLines = doc.lines.mapIndexed { idx, line ->
                 line.copy(translation = translatedTexts[idx] ?: line.translation)
             }
+            val key = stableKeyFor(track)
+            // Always re-apply the latest saved user calibration so async translation never overwrites it!
+            val latestOffset = synchronized(calibrationLock) { userCalibrations["$key|${doc.sourceId}"] }
             val updated = doc.copy(
                 lines = updatedLines,
                 hasTranslation = true,
+                offsetMs = latestOffset ?: doc.offsetMs,
+                userOffsetMs = latestOffset ?: doc.userOffsetMs,
                 sourceLabel = if (doc.sourceLabel.contains("译")) doc.sourceLabel else "${doc.sourceLabel} · 在线译文",
             )
             writeCachedDocument(updated)
-            val key = stableKeyFor(track)
             synchronized(memCache) {
                 val existing = memCache[key]
                 memCache[key] = LyricsSearchResult(
@@ -540,16 +690,20 @@ class LyricsRepository(
             updated
         }
 
-    private fun translateBatchToChinese(lines: List<String>): List<String> {
-        if (lines.isEmpty()) return emptyList()
-        val google = translateViaGoogleGtx(lines)
-        if (google.size == lines.size && google.any { it.isNotBlank() }) return google
-        return lines.map { line -> translateViaMyMemory(line).orEmpty() }
+    private fun translateBatchIndexedToChinese(lines: List<String>): Map<Int, String> {
+        if (lines.isEmpty()) return emptyMap()
+        val google = translateViaGoogleGtxIndexed(lines)
+        if (google.isNotEmpty()) return google
+        val fallback = mutableMapOf<Int, String>()
+        lines.forEachIndexed { idx, line ->
+            translateViaMyMemory(line)?.let { fallback[idx] = it }
+        }
+        return fallback
     }
 
-    private fun translateViaGoogleGtx(lines: List<String>): List<String> {
-        val joined = lines.joinToString("\n")
-        val encoded = URLEncoder.encode(joined, "UTF-8")
+    private fun translateViaGoogleGtxIndexed(lines: List<String>): Map<Int, String> {
+        val numbered = lines.mapIndexed { idx, text -> "[[$idx]] $text" }.joinToString("\n")
+        val encoded = URLEncoder.encode(numbered, "UTF-8")
         val req = Request.Builder()
             .url("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=$encoded")
             .header("User-Agent", BiliHttpClient.DESKTOP_UA)
@@ -557,9 +711,9 @@ class LyricsRepository(
             .build()
         return runCatching {
             http.externalClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use emptyList()
-                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).asArr() ?: return@use emptyList()
-                val segments = root.firstOrNull().asArr() ?: return@use emptyList()
+                if (!resp.isSuccessful) return@use emptyMap()
+                val root = json.parseToJsonElement(resp.body?.string().orEmpty()).asArr() ?: return@use emptyMap()
+                val segments = root.firstOrNull().asArr() ?: return@use emptyMap()
                 val full = buildString {
                     for (seg in segments) {
                         val segArr = seg.asArr() ?: continue
@@ -569,10 +723,9 @@ class LyricsRepository(
                         if (!part.isNullOrEmpty()) append(part)
                     }
                 }
-                val split = full.split("\n")
-                if (split.size == lines.size) split else emptyList()
+                parseIndexedTranslationPayload(full, lines.size)
             }
-        }.getOrDefault(emptyList())
+        }.getOrDefault(emptyMap())
     }
 
     private fun translateViaMyMemory(line: String): String? {
@@ -582,7 +735,7 @@ class LyricsRepository(
         val encoded = URLEncoder.encode(clean, "UTF-8")
         val req = Request.Builder()
             .url("https://api.mymemory.translated.net/get?q=$encoded&langpair=$srcLang|zh-CN")
-            .header("User-Agent", "BiliPure/1.0 (Android)")
+            .header("User-Agent", "BiliPure/2.0 (Android)")
             .get()
             .build()
         return runCatching {
@@ -595,6 +748,29 @@ class LyricsRepository(
     }
 
     companion object {
+        const val CURRENT_ALGO_VERSION = 2
+
+        private val indexedMarkerRegex = Regex("""\[\[\s*(\d{1,3})\s*]]""")
+
+        /**
+         * Parses indexed translation output (`[[0]] 译文0\n[[1]] 译文1`) back into an exact index map,
+         * preventing line-shift misalignment even if the translator drops or merges newlines.
+         */
+        fun parseIndexedTranslationPayload(payload: String, expectedCount: Int): Map<Int, String> {
+            val matches = indexedMarkerRegex.findAll(payload).toList()
+            if (matches.isEmpty()) return emptyMap()
+            val out = mutableMapOf<Int, String>()
+            for (i in matches.indices) {
+                val idx = matches[i].groupValues[1].toIntOrNull() ?: continue
+                if (idx !in 0 until expectedCount) continue
+                val contentStart = matches[i].range.last + 1
+                val contentEnd = if (i + 1 < matches.size) matches[i + 1].range.first else payload.length
+                val text = payload.substring(contentStart, contentEnd).trim()
+                if (text.isNotBlank()) out[idx] = text
+            }
+            return out
+        }
+
         fun needsChineseTranslation(doc: LyricsDocument): Boolean {
             if (doc.hasTranslation || doc.lines.isEmpty()) return false
             val sample = doc.lines.dropWhile { it.text.contains("作词") || it.text.contains("作曲") || it.text.contains("编曲") }
@@ -614,8 +790,6 @@ class LyricsRepository(
             }
             val total = han + kanaOrHangul + latin
             if (total < 6) return false
-            // Japanese / Korean lyrics always benefit from Chinese translation;
-            // English/Western lyrics benefit when Latin letters dominate over Han chars.
             return kanaOrHangul >= 3 || (latin > han * 2)
         }
 

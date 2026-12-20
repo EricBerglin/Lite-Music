@@ -7,8 +7,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.UiModeManager
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -77,6 +79,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.bilipure.music.core.music.HomeMusicRecommendationEngine
+import com.bilipure.music.core.music.MusicBehaviorType
+import com.bilipure.music.core.music.MusicCandidate
+import com.bilipure.music.core.music.MusicZone
+import com.bilipure.music.core.recommend.RecBehaviorType
+import com.bilipure.music.core.recommend.RecContentType
+import com.bilipure.music.core.recommend.RecommendationConfig
 import com.bilipure.music.domain.model.ArticleTopicTab
 import com.bilipure.music.domain.model.ArtistProfile
 import com.bilipure.music.domain.model.BiliArticleItem
@@ -86,13 +95,16 @@ import com.bilipure.music.domain.model.BiliUser
 import com.bilipure.music.domain.model.BiliVideoItem
 import com.bilipure.music.domain.model.HomeCuratedPlaylist
 import com.bilipure.music.domain.model.HomeMoodTab
+import com.bilipure.music.domain.model.LittleTvTab
 import com.bilipure.music.domain.model.Playlist
 import com.bilipure.music.domain.model.Track
+import com.bilipure.music.ui.components.AppUpdateDialogHost
 import com.bilipure.music.ui.components.DeepSeekConfigDialog
 import com.bilipure.music.ui.components.DownloadToPhoneSheet
 import com.bilipure.music.ui.components.EqualizerSheet
 import com.bilipure.music.ui.components.FloatingBottomNav
 import com.bilipure.music.ui.components.FloatingMiniPlayer
+import com.bilipure.music.ui.components.KazumiCompanionSheet
 import com.bilipure.music.ui.components.MainTab
 import com.bilipure.music.ui.components.MajorSplashOverlay
 import com.bilipure.music.ui.components.MultiPagePickerSheet
@@ -117,15 +129,19 @@ import com.bilipure.music.ui.screens.LibraryScreen
 import com.bilipure.music.ui.screens.LittleTvFeedScreen
 import com.bilipure.music.ui.screens.LittleTvPlayerScreen
 import com.bilipure.music.ui.screens.LocalPlaylistsListScreen
+import com.bilipure.music.ui.screens.MyBiliProfileScreen
+import com.bilipure.music.ui.screens.MyBiliProfileTab
 import com.bilipure.music.ui.screens.NowPlayingScreen
 import com.bilipure.music.ui.screens.PureWhiteHomeScreen
 import com.bilipure.music.ui.screens.PureWhiteMineScreen
 import com.bilipure.music.ui.screens.SearchScreen
 import com.bilipure.music.ui.screens.SettingsScreen
+import com.bilipure.music.ui.screens.VideoSearchScreen
 import com.bilipure.music.ui.theme.AppLanguage
 import com.bilipure.music.ui.theme.BiliPureMotion
 import com.bilipure.music.ui.theme.BiliPureTheme
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
+import com.bilipure.music.ui.theme.comicPaperBackground
 import com.bilipure.music.ui.theme.LocalPlayerHapticConfig
 import com.bilipure.music.ui.theme.PlayerHapticConfig
 import com.bilipure.music.ui.theme.localizedLabel
@@ -172,6 +188,7 @@ private sealed class SubPage {
     data object LocalPlaylistsList : SubPage()
     data object BiliFavList : SubPage()
     data object Followings : SubPage()
+    data object Followers : SubPage()
     data class LocalPlaylist(val playlist: Playlist) : SubPage()
     data class BiliFavoriteFolder(val folder: BiliFavFolder) : SubPage()
     data class CuratedPlaylist(val curated: HomeCuratedPlaylist) : SubPage()
@@ -182,12 +199,26 @@ private sealed class SubPage {
         val scrollToComments: Boolean = false,
     ) : SubPage()
     data object LittleTv : SubPage()
+    data object LittleTvSearch : SubPage()
+    data object MyBiliProfile : SubPage()
     data class LittleTvPlayer(val video: BiliVideoItem) : SubPage()
 }
 
 class MainActivity : ComponentActivity() {
 
     private val incomingSharedText = MutableStateFlow<String?>(null)
+
+    private val kazumiPackageReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_PACKAGE_ADDED) {
+                val pkg = intent.data?.schemeSpecificPart.orEmpty()
+                if (pkg.isNotBlank()) {
+                    (application as? BiliPureApp)?.kazumiCompanionManager?.onPackageAdded(pkg)
+                }
+            }
+        }
+    }
+    private var isKazumiReceiverRegistered = false
 
     private val notificationPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -225,7 +256,7 @@ class MainActivity : ComponentActivity() {
             }
 
             LaunchedEffect(palettePreview.isDark, showSplash, hasCustomSplash) {
-                val useDarkBars = palettePreview.isDark || (showSplash && hasCustomSplash)
+                val useDarkBars = if (showSplash && !hasCustomSplash) false else (palettePreview.isDark || showSplash)
                 val style = if (useDarkBars) {
                     SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                 } else {
@@ -253,9 +284,41 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (!isKazumiReceiverRegistered) {
+            val filter = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply {
+                addDataScheme("package")
+            }
+            ContextCompat.registerReceiver(
+                this,
+                kazumiPackageReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            isKazumiReceiverRegistered = true
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         getSystemService(NotificationManager::class.java)?.cancel(BILI_LOGIN_RETURN_NOTIFICATION_ID)
+        val app = application as? BiliPureApp
+        app?.appUpdateManager?.onHostActivityResumed(this)
+        app?.kazumiCompanionManager?.onHostActivityResumed(this)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (isKazumiReceiverRegistered) {
+            runCatching { unregisterReceiver(kazumiPackageReceiver) }
+            isKazumiReceiverRegistered = false
+        }
+        val app = application as? BiliPureApp ?: return
+        app.onAppMovedToBackground()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            runCatching { app.recommendationEngine.flushNowSync() }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -310,7 +373,7 @@ private fun showBiliLoginReturnNotification(context: Context) {
     val notification = Notification.Builder(context, BILI_LOGIN_RETURN_CHANNEL)
         .setSmallIcon(android.R.drawable.stat_notify_sync)
         .setContentTitle("哔哩哔哩授权成功")
-        .setContentText("点此返回 Lite Music")
+        .setContentText("点此返回 MikuMiku")
         .setContentIntent(returnAction)
         .setAutoCancel(true)
         .setTimeoutAfter(120_000L)
@@ -351,6 +414,7 @@ private fun BiliPureRootShell(
     val autoAiLyrics by app.preferences.autoAiLyrics.collectAsState()
     val searchHistory by app.preferences.searchHistory.collectAsState()
     val articleSearchHistory by app.preferences.articleSearchHistory.collectAsState()
+    val videoSearchHistory by app.preferences.videoSearchHistory.collectAsState()
     val playlistOrder by app.preferences.playlistOrder.collectAsState()
     val articleFeedback by app.preferences.articleFeedback.collectAsState()
     val deepSeekApiKey by app.preferences.deepSeekApiKey.collectAsState()
@@ -377,6 +441,42 @@ private fun BiliPureRootShell(
     val streamCacheStats by app.streamCacheManager.stats.collectAsState()
     val streamCachedEntries by app.streamCacheManager.cachedEntries.collectAsState()
     val streamCacheLimitMb by app.preferences.streamCacheLimitMb.collectAsState()
+    val smartPreloadEnabled by app.preferences.smartPreloadEnabled.collectAsState()
+    val backgroundPreloadEnabled by app.preferences.backgroundPreloadEnabled.collectAsState()
+    val preloadWifiOnly by app.preferences.preloadWifiOnly.collectAsState()
+    val preloadPauseOnLowBattery by app.preferences.preloadPauseOnLowBattery.collectAsState()
+    val backgroundPreloadIntervalHours by app.preferences.backgroundPreloadIntervalHours.collectAsState()
+    var reserveInventory by remember {
+        mutableStateOf(
+            com.bilipure.music.core.preload.ReserveInventorySnapshot(
+                accountId = 0L,
+                countsByPool = emptyMap(),
+                totalAvailableItems = 0,
+                estimatedStorageBytes = 0L,
+            )
+        )
+    }
+    fun refreshReserveInventoryStats() {
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            reserveInventory = app.contentReserveManager.getInventorySnapshot()
+        }
+    }
+    val reserveCacheSummaryText = remember(reserveInventory, language) {
+        tr(
+            language,
+            "储备共 ${reserveInventory.totalAvailableItems} 条 · 帖子 ${reserveInventory.totalArticleCount} · 视频 ${reserveInventory.totalVideoCount} · 榜/日推/心动 ${reserveInventory.totalMusicZoneCount + reserveInventory.daily24Count + reserveInventory.heartbeatCount}",
+            "${reserveInventory.totalAvailableItems} reserved · Posts ${reserveInventory.totalArticleCount} · Videos ${reserveInventory.totalVideoCount} · Music ${reserveInventory.totalMusicZoneCount + reserveInventory.daily24Count + reserveInventory.heartbeatCount}",
+        )
+    }
+    val updateUiState by app.appUpdateManager.uiState.collectAsState()
+    val latestDiscoveredUpdate by app.appUpdateManager.latestDiscoveredUpdate.collectAsState()
+    val autoUpdateCheckEnabled by app.preferences.autoUpdateCheckEnabled.collectAsState()
+    val updateSourcePreference by app.preferences.updateSourcePreference.collectAsState()
+    val updatePackageVariant by app.preferences.updatePackageVariant.collectAsState()
+    val ignoredUpdateVersionCode by app.preferences.ignoredUpdateVersionCode.collectAsState()
+    val currentVersionDisplay = remember(app) {
+        "v${app.appUpdateManager.currentVersionName}"
+    }
 
     // Unified time-sorted Cached Music list (auto-cached played songs + any legacy offline files, newest first)
     val cachedMusicTracks = remember(streamCachedEntries, offlineRecords, history, favorites) {
@@ -409,6 +509,13 @@ private fun BiliPureRootShell(
     var subPage by remember { mutableStateOf<SubPage?>(null) }
     var returnSubPageAfterArtist by remember { mutableStateOf<SubPage?>(null) }
     var returnSubPageAfterArticleReader by remember { mutableStateOf<SubPage?>(null) }
+    var returnSubPageAfterVideoPlayer by remember { mutableStateOf<SubPage?>(null) }
+    var returnSubPageAfterMyProfile by remember { mutableStateOf<SubPage?>(null) }
+    var returnSubPageAfterRelations by remember { mutableStateOf<SubPage?>(null) }
+    var myBiliProfileTab by remember { mutableStateOf(MyBiliProfileTab.HISTORY) }
+    var littleTvSelectedTab by remember { mutableStateOf(LittleTvTab.HOME) }
+    val littleTvTabCache = remember { mutableStateMapOf<LittleTvTab, List<BiliVideoItem>>() }
+    val littleTvTabScrollPos = remember { mutableStateMapOf<LittleTvTab, Pair<Int, Int>>() }
     var showNowPlaying by remember { mutableStateOf(false) }
 
     // 2-page HorizontalPager on Home: Page 0 = Bilibili Graphic Column (left), Page 1 = Music Home (default)
@@ -440,6 +547,16 @@ private fun BiliPureRootShell(
     var dedicatedArticleSearchPage by remember { mutableStateOf(1) }
     var dedicatedArticleSearchError by remember { mutableStateOf<String?>(null) }
     var dedicatedArticleSearchSeq by remember { mutableStateOf(0) }
+    // Dedicated Little TV Video Search screen state (persists cleanly when watching a video and returning)
+    var dedicatedVideoSearchQuery by remember { mutableStateOf("") }
+    var dedicatedVideoActiveQuery by remember { mutableStateOf("") }
+    var dedicatedVideoSearchResults by remember { mutableStateOf<List<BiliVideoItem>>(emptyList()) }
+    var dedicatedVideoSearchLoading by remember { mutableStateOf(false) }
+    var dedicatedVideoSearchLoadingMore by remember { mutableStateOf(false) }
+    var dedicatedVideoSearchHasMore by remember { mutableStateOf(true) }
+    var dedicatedVideoSearchPage by remember { mutableStateOf(1) }
+    var dedicatedVideoSearchError by remember { mutableStateOf<String?>(null) }
+    var dedicatedVideoSearchSeq by remember { mutableStateOf(0) }
     // Remembers advancing page cursor per topic so every pull-to-refresh surfaces brand-new posts
     val articleTopicRefreshCursors = remember { mutableStateMapOf<ArticleTopicTab, Int>() }
 
@@ -454,9 +571,35 @@ private fun BiliPureRootShell(
     var homeLoading by remember { mutableStateOf(true) }
     var homeError by remember { mutableStateOf<String?>(null) }
 
-    // Pure White Card Home dedicated 4x10 single-track streams + independent AI Mix taste engine
+    // Pure White Card Home dedicated 4x10 single-track streams + independent Daily 24 / AI Mix taste engine
     var isPureWhitePullRefreshing by remember { mutableStateOf(false) }
     var aiMixTasteTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var daily24Tracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+    var topFavTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
+
+    fun toggleFavoriteWithLearning(track: Track) {
+        val willAdd = track.uniqueKey !in favoriteKeys
+        app.libraryRepository.toggleFavorite(track)
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                app.musicBehaviorTracker.recordBehavior(
+                    track = track,
+                    behavior = if (willAdd) MusicBehaviorType.ADD_RED_HEART else MusicBehaviorType.REMOVE_RED_HEART,
+                )
+                val updatedFavs = if (willAdd) {
+                    listOf(track) + favorites.filterNot { it.uniqueKey == track.uniqueKey }
+                } else {
+                    favorites.filterNot { it.uniqueKey == track.uniqueKey }
+                }
+                app.musicTasteProfileManager.rebuildFromRedHeartPlaylist(updatedFavs, force = true)
+                if (willAdd) {
+                    app.contentReserveManager.onFavoriteAdded(track)
+                } else {
+                    app.contentReserveManager.onTasteChanged()
+                }
+            }
+        }
+    }
     var jpTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var jpPage by remember { mutableStateOf(1) }
     var isRefreshingJp by remember { mutableStateOf(false) }
@@ -470,6 +613,26 @@ private fun BiliPureRootShell(
     var cnPage by remember { mutableStateOf(1) }
     var isRefreshingCn by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        val (cachedToday, cachedJp, cachedEn, cachedInst, cachedCn) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val d24 = app.dailyRecommendationEngine.loadCachedForToday()
+                ?.takeIf { it.isNotEmpty() }
+                ?: app.dailyRecommendationEngine.loadFallbackCache()
+            listOf(
+                d24,
+                app.musicZonePoolManager.loadCachedDisplayTracks(MusicZone.JAPANESE),
+                app.musicZonePoolManager.loadCachedDisplayTracks(MusicZone.ENGLISH),
+                app.musicZonePoolManager.loadCachedDisplayTracks(MusicZone.INSTRUMENTAL),
+                app.musicZonePoolManager.loadCachedDisplayTracks(MusicZone.CHINESE),
+            )
+        }
+        if (cachedToday.isNotEmpty() && daily24Tracks.isEmpty()) daily24Tracks = cachedToday
+        if (cachedJp.isNotEmpty() && jpTracks.isEmpty()) jpTracks = cachedJp
+        if (cachedEn.isNotEmpty() && englishChartTracks.isEmpty()) englishChartTracks = cachedEn
+        if (cachedInst.isNotEmpty() && instrumentalChartTracks.isEmpty()) instrumentalChartTracks = cachedInst
+        if (cachedCn.isNotEmpty() && chineseChartTracks.isEmpty()) chineseChartTracks = cachedCn
+    }
+
     // Bilibili account & cloud favorites / followings
     var currentUser by remember { mutableStateOf<BiliUser?>(null) }
     var biliFavFolders by remember { mutableStateOf<List<BiliFavFolder>>(emptyList()) }
@@ -478,6 +641,10 @@ private fun BiliPureRootShell(
     var followingsPage by remember { mutableStateOf(1) }
     var followingsHasMore by remember { mutableStateOf(false) }
     var loadingFollowings by remember { mutableStateOf(false) }
+    var followers by remember { mutableStateOf<List<BiliFollowing>>(emptyList()) }
+    var followersPage by remember { mutableStateOf(1) }
+    var followersHasMore by remember { mutableStateOf(false) }
+    var loadingFollowers by remember { mutableStateOf(false) }
 
     // Subpage dynamic content
     var subPageTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
@@ -608,139 +775,268 @@ private fun BiliPureRootShell(
         }
     }
 
-    val compilationFilterRegex = remember {
-        Regex("(盘点|合集|歌单|串烧|精选集|playlist|30分钟|1小时|一小时|杀疯全网|top\\s*\\d+|听前奏|月度歌单)", RegexOption.IGNORE_CASE)
+    fun loadFollowers(reset: Boolean) {
+        val user = currentUser ?: return
+        scope.launch {
+            loadingFollowers = true
+            val nextPage = if (reset) 1 else followersPage + 1
+            runCatching { app.biliApi.getUserFollowers(user.mid, page = nextPage) }
+                .onSuccess { (items, hasMore) ->
+                    followers = if (reset) items else (followers + items).distinctBy { it.mid }
+                    followersPage = nextPage
+                    followersHasMore = hasMore
+                }
+            loadingFollowers = false
+        }
     }
 
     fun filterSingleTracks(raw: List<Track>): List<Track> {
-        val clean = raw
+        return raw
             .distinctBy { it.uniqueKey }
             .filter { t ->
-                val durOk = t.durationSec == 0 || t.durationSec in 65..480
-                val titleOk = !compilationFilterRegex.containsMatchIn(t.title)
-                durOk && titleOk
+                app.homeMusicEngine.classifier.isCleanSingle(MusicCandidate(track = t))
             }
-        return if (clean.size >= 12) clean else raw.distinctBy { it.uniqueKey }
-    }
-
-    suspend fun fetchFortySingles(queries: List<String>, pageBase: Int): List<Track> = coroutineScope {
-        val jobs = queries.mapIndexed { idx, q ->
-            val pg = ((pageBase + idx - 1) % 6) + 1
-            async { runCatching { app.biliApi.searchTracks(q, page = pg) }.getOrDefault(emptyList()) }
-        }
-        val combined = jobs.flatMap { it.await() }
-        filterSingleTracks(combined).shuffled().take(40)
     }
 
     fun loadPureWhiteExtraStreams(forceRefresh: Boolean = false) {
         scope.launch {
-            if (!forceRefresh && jpTracks.size >= 20 && englishChartTracks.size >= 20 && instrumentalChartTracks.size >= 20) {
+            if (!forceRefresh && daily24Tracks.size >= 24 && jpTracks.size >= 20 && englishChartTracks.size >= 20 && instrumentalChartTracks.size >= 15 && chineseChartTracks.size >= 20) {
                 return@launch
             }
             isRefreshingJp = true
             isRefreshingEn = true
             isRefreshingInst = true
             isRefreshingCn = true
-            runCatching {
-                coroutineScope {
-                    val isGuestRandom = !app.cookieJar.isLoggedIn()
-                    val guestRandomSeeds = listOf(
-                        "深夜 独立音乐 单曲", "R&B 宝藏 单曲 现场", "CITY POP 日系 单曲",
-                        "民谣 吉他 治愈 单曲", "华语 宝藏 现场 无损", "电子 氛围 节奏 单曲",
-                        "动漫 神曲 Hi-Res 无损", "爵士 蓝调 放松 单曲", "粤语 经典 现场 单曲",
-                    )
-                    val tasteArtists = (favorites + history)
-                        .map { it.artist.trim() }
-                        .filter { it.length in 2..16 }
-                        .distinct()
-                        .take(3)
-                    val aiSeedQueries = when {
-                        isGuestRandom -> guestRandomSeeds.shuffled().take(3)
-                        tasteArtists.isNotEmpty() -> tasteArtists.map { "$it 歌曲 现场" } + listOf("小众 宝藏 单曲 Hi-Res")
-                        else -> guestRandomSeeds.shuffled().take(3)
-                    }
-                    val aiPageBase = if (isGuestRandom) (1..6).random() else 1
-                    val jpBase = if (isGuestRandom) (1..6).random() else jpPage
-                    val enBase = if (isGuestRandom) (1..6).random() else enPage
-                    val instBase = if (isGuestRandom) (1..6).random() else instPage
-                    val cnBase = if (isGuestRandom) (1..6).random() else cnPage
-
-                    val aiJob = async { fetchFortySingles(aiSeedQueries, pageBase = aiPageBase) }
-                    val jpJob = async { fetchFortySingles(listOf("日语 单曲 完整版", "J-POP 现场 单曲", "日文歌 Hi-Res 无损"), jpBase) }
-                    val enJob = async { fetchFortySingles(listOf("英文歌 单曲 无损", "欧美 流行 单曲 现场", "英文 歌曲 MV 完整版"), enBase) }
-                    val instJob = async { fetchFortySingles(listOf("纯音乐 钢琴 单曲", "吉他 指弹 治愈 单曲", "轻音乐 氛围 纯音"), instBase) }
-                    val cnJob = async { fetchFortySingles(listOf("华语 流行 单曲 现场", "国语 经典 单曲 无损", "华语 R&B 单曲"), cnBase) }
-                    listOf(aiJob.await(), jpJob.await(), enJob.await(), instJob.await(), cnJob.await())
+            try {
+                val tasteSnap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.musicTasteProfileManager.rebuildFromRedHeartPlaylist(favorites)
                 }
-            }.onSuccess { lists ->
-                if (lists[0].isNotEmpty()) aiMixTasteTracks = lists[0]
-                if (lists[1].isNotEmpty()) jpTracks = lists[1]
-                if (lists[2].isNotEmpty()) englishChartTracks = lists[2]
-                if (lists[3].isNotEmpty()) instrumentalChartTracks = lists[3]
-                if (lists[4].isNotEmpty()) chineseChartTracks = lists[4]
+                val behaviorSnap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.musicBehaviorTracker.buildSummary()
+                }
+
+                // 1. Fetch shared official charts & artist pool first (never throws out the whole scope)
+                val (officialToplist, zoneRanking, artistCandidates) = coroutineScope {
+                    val officialToplistJob = async {
+                        runCatching { app.biliApi.getOfficialMusicToplistCandidates() }.getOrDefault(emptyList())
+                    }
+                    val zoneRankingJob = async {
+                        runCatching { app.biliApi.getMusicZoneRankingCandidates() }.getOrDefault(emptyList())
+                    }
+                    val artistPoolJob = async {
+                        val topArtists = tasteSnap.topArtists(2)
+                        topArtists.flatMap { artist ->
+                            runCatching {
+                                app.biliApi.searchMusicCandidates(artist, page = 1)
+                            }.getOrDefault(emptyList())
+                        }
+                    }
+                    Triple(officialToplistJob.await(), zoneRankingJob.await(), artistPoolJob.await())
+                }
+
+                // Seed official toplist & zone ranking into all 4 zone reservoirs (zero extra requests!)
+                app.musicZonePoolManager.ingestSharedCandidates(
+                    officialToplist + zoneRanking + artistCandidates + (ranking + recommendations).map { MusicCandidate(track = it) }
+                )
+
+                // 2. Load each of the 4 zones INDEPENDENTLY (staggered 180ms to avoid Bilibili burst 412)
+                //    and update UI progressively as soon as EACH zone finishes!
+                val collectedZoneCandidates = java.util.Collections.synchronizedList(mutableListOf<MusicCandidate>())
+                coroutineScope {
+                    fun launchZone(zone: MusicZone, staggerMs: Long, onDone: (List<Track>) -> Unit, onFinishFlag: () -> Unit) = launch zoneLoad@{
+                        try {
+                            if (staggerMs > 0L) delay(staggerMs)
+                            val hasCachedPage = when (zone) {
+                                MusicZone.JAPANESE -> jpTracks.isNotEmpty()
+                                MusicZone.ENGLISH -> englishChartTracks.isNotEmpty()
+                                MusicZone.CHINESE -> chineseChartTracks.isNotEmpty()
+                                MusicZone.INSTRUMENTAL -> instrumentalChartTracks.isNotEmpty()
+                            }
+                            if (!forceRefresh && hasCachedPage) {
+                                val saved = app.musicZonePoolManager.getPersistedState(zone)
+                                val age = System.currentTimeMillis() - (saved.history.firstOrNull()?.shownAtMs ?: 0L)
+                                if (saved.lastDisplayedTracks.size >= 10 && age in 0L..3_600_000L) return@zoneLoad
+                            }
+                            val res = runCatching {
+                                app.musicZonePoolManager.loadOrRefreshZone(
+                                    zone = zone,
+                                    isRefresh = forceRefresh,
+                                    tasteSnapshot = tasteSnap,
+                                    behaviorSummary = behaviorSnap,
+                                )
+                            }.getOrNull()
+                            if (res != null) {
+                                collectedZoneCandidates.addAll(res.rawFetchedCandidates)
+                                if (res.tracks.isNotEmpty()) {
+                                    collectedZoneCandidates.addAll(res.tracks.map { MusicCandidate(track = it) })
+                                    onDone(res.tracks)
+                                    launch(kotlinx.coroutines.Dispatchers.IO) {
+                                        val pooled = app.musicZonePoolManager.snapshotQualifiedTracks(
+                                            zone,
+                                            limit = com.bilipure.music.core.preload.ContentReserveConfig.MUSIC_ZONE_TARGET,
+                                        )
+                                        app.contentReserveManager.ingestMusicZoneTracks(
+                                            zone = zone,
+                                            tracks = (pooled + res.tracks).distinctBy { it.bvid },
+                                            source = "home_sync",
+                                        )
+                                    }
+                                }
+                            }
+                        } finally {
+                            onFinishFlag()
+                        }
+                    }
+
+                    launchZone(MusicZone.JAPANESE, 0L, { jpTracks = it }, { isRefreshingJp = false })
+                    launchZone(MusicZone.ENGLISH, 320L, { englishChartTracks = it }, { isRefreshingEn = false })
+                    launchZone(MusicZone.INSTRUMENTAL, 640L, { instrumentalChartTracks = it }, { isRefreshingInst = false })
+                    launchZone(MusicZone.CHINESE, 960L, { chineseChartTracks = it }, { isRefreshingCn = false })
+                }
+
+                // 3. Build Daily 24, Top Fav, AI Mix cleanly with all collected candidates
+                runCatching {
+                    val tasteProfile = app.homeMusicEngine.buildUserTasteProfile(
+                        favorites = favorites,
+                        history = history,
+                    )
+                    val hotSupplemental = zoneRanking + recommendations.map { MusicCandidate(track = it) }
+                    val allZoneCandidates = collectedZoneCandidates.toList()
+                    val reserveDailyPool = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        app.contentReserveManager.loadDaily24ReserveCandidates()
+                    }
+                    val builtDaily24 = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        app.dailyRecommendationEngine.generateDaily24(
+                            redHeartTracks = favorites,
+                            historyTracks = history,
+                            officialToplist = officialToplist,
+                            hotZonePool = hotSupplemental + reserveDailyPool,
+                            tasteDiscoveryPool = allZoneCandidates + reserveDailyPool,
+                            artistPool = artistCandidates,
+                            explorePool = allZoneCandidates,
+                            forceRefresh = forceRefresh,
+                        )
+                    }
+                    if (builtDaily24.isNotEmpty()) daily24Tracks = builtDaily24
+                    launch(kotlinx.coroutines.Dispatchers.IO) {
+                        val candidateTracks = (officialToplist + zoneRanking + artistCandidates + allZoneCandidates)
+                            .map { it.track }
+                            .distinctBy { it.bvid }
+                            .take(com.bilipure.music.core.preload.ContentReserveConfig.DAILY24_TARGET)
+                        if (candidateTracks.isNotEmpty()) {
+                            app.contentReserveManager.ingestDaily24Candidates(candidateTracks, source = "home_sync")
+                        }
+                    }
+                    val dailyBvids = builtDaily24.map { it.bvid }.toSet()
+
+                    val richPool = (zoneRanking + officialToplist + allZoneCandidates)
+                    val builtTopFav = app.homeMusicEngine.buildTopFav(
+                        candidatePool = richPool,
+                        tasteProfile = tasteProfile,
+                        excludeBvids = dailyBvids,
+                        limit = 30,
+                    )
+                    if (builtTopFav.isNotEmpty()) topFavTracks = builtTopFav
+                    val topFavBvids = builtTopFav.map { it.bvid }.toSet()
+
+                    val aiPriority = aiCuratedPlaylists.firstOrNull { it.isAiGenerated }?.tracks.orEmpty()
+                    val builtAiMix = app.homeMusicEngine.buildAiMix(
+                        candidatePool = richPool,
+                        tasteProfile = tasteProfile,
+                        excludeBvids = dailyBvids + topFavBvids,
+                        aiCuratedPriorityTracks = aiPriority,
+                        limit = 24,
+                    )
+                    if (builtAiMix.isNotEmpty()) aiMixTasteTracks = builtAiMix
+                }
+            } finally {
+                isRefreshingJp = false
+                isRefreshingEn = false
+                isRefreshingInst = false
+                isRefreshingCn = false
             }
-            isRefreshingJp = false
-            isRefreshingEn = false
-            isRefreshingInst = false
-            isRefreshingCn = false
         }
     }
 
-    fun refreshJpBatch() {
-        if (isRefreshingJp) return
+    fun refreshSingleZone(zone: MusicZone) {
+        val alreadyBusy = when (zone) {
+            MusicZone.JAPANESE -> isRefreshingJp
+            MusicZone.ENGLISH -> isRefreshingEn
+            MusicZone.INSTRUMENTAL -> isRefreshingInst
+            MusicZone.CHINESE -> isRefreshingCn
+        }
+        if (alreadyBusy) return
         scope.launch {
-            isRefreshingJp = true
-            val nextPage = if (jpPage >= 6) 1 else jpPage + 1
-            val batch = fetchFortySingles(listOf("日语 单曲 完整版", "J-POP 现场 单曲", "动漫 歌曲 单曲 无损"), nextPage)
-            if (batch.isNotEmpty()) {
-                jpPage = nextPage
-                jpTracks = batch
+            when (zone) {
+                MusicZone.JAPANESE -> isRefreshingJp = true
+                MusicZone.ENGLISH -> isRefreshingEn = true
+                MusicZone.INSTRUMENTAL -> isRefreshingInst = true
+                MusicZone.CHINESE -> isRefreshingCn = true
             }
-            isRefreshingJp = false
+            val result = runCatching {
+                val tasteSnap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.musicTasteProfileManager.rebuildFromRedHeartPlaylist(favorites)
+                }
+                val behaviorSnap = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.musicBehaviorTracker.buildSummary()
+                }
+                app.musicZonePoolManager.loadOrRefreshZone(
+                    zone = zone,
+                    isRefresh = true,
+                    tasteSnapshot = tasteSnap,
+                    behaviorSummary = behaviorSnap,
+                )
+            }.getOrNull()
+
+            if (result != null && result.tracks.isNotEmpty()) {
+                when (zone) {
+                    MusicZone.JAPANESE -> jpTracks = result.tracks
+                    MusicZone.ENGLISH -> englishChartTracks = result.tracks
+                    MusicZone.INSTRUMENTAL -> instrumentalChartTracks = result.tracks
+                    MusicZone.CHINESE -> chineseChartTracks = result.tracks
+                }
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    app.contentReserveManager.recordPoolVisit(com.bilipure.music.core.preload.ContentReserveConfig.musicZonePoolKey(zone))
+                    val pooled = app.musicZonePoolManager.snapshotQualifiedTracks(
+                        zone,
+                        limit = com.bilipure.music.core.preload.ContentReserveConfig.MUSIC_ZONE_TARGET,
+                    )
+                    app.contentReserveManager.ingestMusicZoneTracks(
+                        zone = zone,
+                        tracks = (pooled + result.tracks).distinctBy { it.bvid },
+                        source = "zone_refresh",
+                    )
+                }
+            } else if (result?.networkFailed == true) {
+                Toast.makeText(
+                    context,
+                    tr(language, "网络暂时不可用，已保留当前推荐", "Network unavailable · Kept current list"),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } else {
+                Toast.makeText(
+                    context,
+                    tr(language, "暂未获取到更多新歌，请稍后再试", "No more new songs right now · Try again shortly"),
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+
+            when (zone) {
+                MusicZone.JAPANESE -> isRefreshingJp = false
+                MusicZone.ENGLISH -> isRefreshingEn = false
+                MusicZone.INSTRUMENTAL -> isRefreshingInst = false
+                MusicZone.CHINESE -> isRefreshingCn = false
+            }
         }
     }
 
-    fun refreshEnglishBatch() {
-        if (isRefreshingEn) return
-        scope.launch {
-            isRefreshingEn = true
-            val nextPage = if (enPage >= 6) 1 else enPage + 1
-            val batch = fetchFortySingles(listOf("英文歌 单曲 无损", "欧美 流行 单曲 现场", "英文 歌曲 MV 完整版"), nextPage)
-            if (batch.isNotEmpty()) {
-                enPage = nextPage
-                englishChartTracks = batch
-            }
-            isRefreshingEn = false
-        }
-    }
+    fun refreshJpBatch() = refreshSingleZone(MusicZone.JAPANESE)
 
-    fun refreshInstrumentalBatch() {
-        if (isRefreshingInst) return
-        scope.launch {
-            isRefreshingInst = true
-            val nextPage = if (instPage >= 6) 1 else instPage + 1
-            val batch = fetchFortySingles(listOf("纯音乐 钢琴 单曲", "吉他 指弹 治愈 单曲", "轻音乐 氛围 纯音"), nextPage)
-            if (batch.isNotEmpty()) {
-                instPage = nextPage
-                instrumentalChartTracks = batch
-            }
-            isRefreshingInst = false
-        }
-    }
+    fun refreshEnglishBatch() = refreshSingleZone(MusicZone.ENGLISH)
 
-    fun refreshChineseBatch() {
-        if (isRefreshingCn) return
-        scope.launch {
-            isRefreshingCn = true
-            val nextPage = if (cnPage >= 6) 1 else cnPage + 1
-            val batch = fetchFortySingles(listOf("华语 流行 单曲 现场", "国语 经典 单曲 无损", "华语 R&B 单曲"), nextPage)
-            if (batch.isNotEmpty()) {
-                cnPage = nextPage
-                chineseChartTracks = batch
-            }
-            isRefreshingCn = false
-        }
-    }
+    fun refreshInstrumentalBatch() = refreshSingleZone(MusicZone.INSTRUMENTAL)
+
+    fun refreshChineseBatch() = refreshSingleZone(MusicZone.CHINESE)
 
     fun performBiliLogout() {
         scope.launch {
@@ -748,32 +1044,18 @@ private fun BiliPureRootShell(
             currentUser = null
             biliFavFolders = emptyList()
             followings = emptyList()
+            followers = emptyList()
             // Switch column & music recommendations cleanly into guest random mode
             app.aiMusicService.invalidateColumnPrefetch(null)
             app.aiMusicService.invalidateVideoPrefetch(null)
+            app.musicZonePoolManager.clearInMemoryReservoirs()
+            app.preloadScheduler.cancelAllBackground("account_logout")
+            refreshReserveInventoryStats()
             Toast.makeText(context, tr(language, "已退出 B 站账号登录，已切换为游客随机推送模式", "Signed out of Bilibili · Guest random mode enabled"), Toast.LENGTH_SHORT).show()
         }
     }
 
-    fun schedulePrimaryTabsPrewarm() {
-        val tasteHints = (favorites + history)
-            .map { it.artist.trim() }
-            .filter { it.length in 2..16 }
-            .distinct()
-            .take(5)
-        val seedDynamicMids = (
-            followings.map { it.mid } +
-                favorites.map { it.artistMid } +
-                history.map { it.artistMid }
-            ).filter { it > 0L }.distinct().take(12)
-        app.aiMusicService.prewarmSecondaryPrimaryTabs(
-            excludeTopic = articleTopic,
-            tasteHints = tasteHints,
-            feedbackProfile = app.preferences.articleFeedback.value,
-            seedDynamicMids = seedDynamicMids,
-            seenIds = app.preferences.getSeenArticleIds(),
-        )
-    }
+    val articleCache = remember { com.bilipure.music.core.recommend.ArticlePreviewCache(app.cacheDir) }
 
     fun scheduleArticlePrefetch(
         topic: ArticleTopicTab,
@@ -796,9 +1078,9 @@ private fun BiliPureRootShell(
             startPage = nextPage,
             feedbackProfile = app.preferences.articleFeedback.value,
             seedDynamicMids = seedDynamicMids,
-            seenIds = app.preferences.getSeenArticleIds(),
+            seenIds = emptySet(),
             dynamicOffset = nextDynOffset,
-            targetPoolSize = com.bilipure.music.core.ai.BiliAiMusicService.COLUMN_RESERVOIR_TARGET,
+            targetPoolSize = 30,
         )
     }
 
@@ -809,19 +1091,30 @@ private fun BiliPureRootShell(
         advanceCursor: Boolean = false,
     ) {
         val reqId = ++articleRequestSeq
+        val previousHasMore = hasMoreArticles
+        val previousOffset = articleDynamicOffset
         val prevCursor = articleTopicRefreshCursors[topic] ?: 0
         val resolvedPage = when {
             page != null -> page.coerceAtLeast(1)
-            advanceCursor -> if (prevCursor >= 24) 1 else prevCursor + 1
+            advanceCursor -> if (prevCursor >= RecommendationConfig.MAX_COLUMN_RECALL_PAGE) 1 else prevCursor + 1
             else -> prevCursor.coerceAtLeast(1)
         }
-        val activeIdsBeforeRefresh = if (topic == articleTopic) articleItems.map { it.id }.toSet() else emptySet()
+        val sameFeed = topic == articleTopic && activeArticleSearch.isBlank()
+        val account = app.cookieJar.dedeUserId()
+        fun cachePage(items: List<BiliArticleItem>) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) { articleCache.save(topic, account, items) }
+        }
+        val activeIdsBeforeRefresh = if (sameFeed) articleItems.map { it.id }.toSet() else emptySet()
         articleTopic = topic
         activeArticleSearch = ""
         hasMoreArticles = true
         isArticlesLoadingMore = false
 
-        // Instant 0ms pop of 15 curated posts from the 45-post background reservoir!
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            app.contentReserveManager.recordPoolVisit(com.bilipure.music.core.preload.ContentReserveConfig.articlePoolKey(topic))
+        }
+
+        // Layer 1 (RAM fast path): Instant 0ms pop from rolling in-memory reservoir
         val prefetched = app.aiMusicService.popReservoirBatch(
             topic = topic,
             count = com.bilipure.music.core.ai.BiliAiMusicService.COLUMN_PAGE_SIZE,
@@ -833,7 +1126,7 @@ private fun BiliPureRootShell(
             articleTopicRefreshCursors[topic] = prefetchedPage
             articlePage = prefetchedPage
             articleItems = result.articles
-            app.preferences.recordSeenArticleIds(result.articles.map { it.id })
+            cachePage(result.articles)
             if (result.nextDynamicOffset.isNotBlank()) {
                 articleDynamicOffset = result.nextDynamicOffset
             }
@@ -849,9 +1142,21 @@ private fun BiliPureRootShell(
                     articleItems = articleItems.map { byId[it.id] ?: it }
                 }
             }
-            // Silently top the background reservoir right back up to 45 posts!
-            val upcomingPage = if (prefetchedPage >= 24) 1 else prefetchedPage + 1
-            scheduleArticlePrefetch(topic, upcomingPage, articleDynamicOffset)
+            val upcomingPage = if (prefetchedPage >= RecommendationConfig.MAX_COLUMN_RECALL_PAGE) 1 else prefetchedPage + 1
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                app.contentReserveManager.ingestArticles(
+                    topic = topic,
+                    items = result.articles,
+                    source = "ram_hit",
+                    nextPageCursor = upcomingPage,
+                    nextOffsetCursor = articleDynamicOffset,
+                    markConsumed = true,
+                )
+                app.contentReserveManager.maybeScheduleArticleRefill(
+                    topic = topic,
+                    priority = com.bilipure.music.core.preload.PreloadPriority.P2_ACTIVE_PARTITION,
+                )
+            }
             return
         }
 
@@ -860,11 +1165,70 @@ private fun BiliPureRootShell(
         if (!advanceCursor || clearCurrent) {
             articleDynamicOffset = ""
         }
-        if (clearCurrent) {
+        if (!sameFeed) {
             articleItems = emptyList()
         }
         isArticlesLoading = true
         scope.launch {
+            // Layer 1 & 2: Instant persistent SQLite reserve pop (<100ms target, works offline & post-process-death!)
+            val reserveHit = if (topic != ArticleTopicTab.DYNAMICS) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.recommendationEngine.ensureInitialized()
+                    app.contentReserveManager.popArticleBatch(
+                        topic = topic,
+                        count = com.bilipure.music.core.ai.BiliAiMusicService.COLUMN_PAGE_SIZE,
+                        feedbackProfile = app.preferences.articleFeedback.value,
+                        activeFeedIds = activeIdsBeforeRefresh,
+                        allowSecondaryLayer = !advanceCursor,
+                    )
+                }
+            } else null
+            if (reqId != articleRequestSeq) return@launch
+            if (reserveHit != null && reserveHit.items.size >= 6) {
+                articleTopicRefreshCursors[topic] = reserveHit.nextPageCursor
+                articlePage = reserveHit.nextPageCursor
+                articleItems = reserveHit.items
+                cachePage(reserveHit.items)
+                if (reserveHit.nextOffsetCursor.isNotBlank()) {
+                    articleDynamicOffset = reserveHit.nextOffsetCursor
+                }
+                articleSummaryHint = if (reserveHit.layer == 1) {
+                    "已为你秒出 ${reserveHit.items.size} 篇全新储备图文"
+                } else {
+                    "已为你展示 ${reserveHit.items.size} 篇本地储备图文"
+                }
+                articleUsedAi = false
+                hasMoreArticles = true
+                isArticlesLoading = false
+                scope.launch {
+                    val enriched = runCatching { app.biliApi.enrichArticleAuthors(reserveHit.items) }
+                        .getOrDefault(reserveHit.items)
+                    if (reqId == articleRequestSeq) {
+                        val byId = enriched.associateBy { it.id }
+                        articleItems = articleItems.map { byId[it.id] ?: it }
+                    }
+                }
+                if (reserveHit.needsRefill) {
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        app.contentReserveManager.maybeScheduleArticleRefill(
+                            topic = topic,
+                            priority = com.bilipure.music.core.preload.PreloadPriority.P2_ACTIVE_PARTITION,
+                        )
+                    }
+                }
+                return@launch
+            }
+
+            if (articleItems.isEmpty() && topic != ArticleTopicTab.DYNAMICS) {
+                val cached = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.recommendationEngine.ensureInitialized()
+                    articleCache.load(topic, account, app.preferences.articleFeedback.value).filterNot {
+                        app.recommendationEngine.isPermanentlyDisliked(RecContentType.ARTICLE, it.canonicalRecId, it.secondaryRecId)
+                    }
+                }
+                if (reqId != articleRequestSeq) return@launch
+                if (cached.isNotEmpty()) articleItems = cached
+            }
             // If splash/background refiller is mid-flight finishing Batch #1, reuse it instead of duplicating calls!
             val awaited = app.aiMusicService.popOrAwaitReservoirBatch(
                 topic = topic,
@@ -872,12 +1236,13 @@ private fun BiliPureRootShell(
                 feedbackProfile = app.preferences.articleFeedback.value,
                 activeFeedIds = activeIdsBeforeRefresh,
             )
-            if (awaited != null && reqId == articleRequestSeq) {
+            if (reqId != articleRequestSeq) return@launch
+            if (awaited != null) {
                 val (awaitedPage, res) = awaited
                 articleTopicRefreshCursors[topic] = awaitedPage
                 articlePage = awaitedPage
                 articleItems = res.articles
-                app.preferences.recordSeenArticleIds(res.articles.map { it.id })
+                cachePage(res.articles)
                 if (res.nextDynamicOffset.isNotBlank()) {
                     articleDynamicOffset = res.nextDynamicOffset
                 }
@@ -893,8 +1258,11 @@ private fun BiliPureRootShell(
                         articleItems = articleItems.map { byId[it.id] ?: it }
                     }
                 }
-                val upcomingPage = if (awaitedPage >= 24) 1 else awaitedPage + 1
-                scheduleArticlePrefetch(topic, upcomingPage, articleDynamicOffset)
+                val upcomingPage = if (awaitedPage >= RecommendationConfig.MAX_COLUMN_RECALL_PAGE) 1 else awaitedPage + 1
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    app.contentReserveManager.ingestArticles(topic, res.articles, source = "awaited", nextPageCursor = upcomingPage, nextOffsetCursor = articleDynamicOffset, markConsumed = true)
+                    app.contentReserveManager.maybeScheduleArticleRefill(topic, priority = com.bilipure.music.core.preload.PreloadPriority.P2_ACTIVE_PARTITION)
+                }
                 return@launch
             }
 
@@ -908,20 +1276,22 @@ private fun BiliPureRootShell(
                     favorites.map { it.artistMid } +
                     history.map { it.artistMid }
                 ).filter { it > 0L }.distinct().take(12)
-            val seenIds = app.preferences.getSeenArticleIds()
+            val seenIds = emptySet<Long>()
             val result = runCatching {
-                app.aiMusicService.curateBiliArticles(
-                    topic = topic,
-                    tasteHints = tasteHints,
-                    page = resolvedPage,
-                    feedbackProfile = app.preferences.articleFeedback.value,
-                    seedDynamicMids = seedDynamicMids,
-                    excludeIds = seenIds,
-                    activeFeedIds = emptySet(),
-                    dynamicOffset = if (advanceCursor) articleDynamicOffset else "",
-                    targetCount = 15,
-                    isAppend = false,
-                )
+                app.preloadScheduler.runForegroundPriority {
+                    app.aiMusicService.curateBiliArticles(
+                        topic = topic,
+                        tasteHints = tasteHints,
+                        page = resolvedPage,
+                        feedbackProfile = app.preferences.articleFeedback.value,
+                        seedDynamicMids = seedDynamicMids,
+                        excludeIds = seenIds,
+                        activeFeedIds = activeIdsBeforeRefresh,
+                        dynamicOffset = if (advanceCursor) articleDynamicOffset else "",
+                        targetCount = 15,
+                        isAppend = false,
+                    )
+                }
             }.getOrElse { err ->
                 com.bilipure.music.domain.model.ArticleCurationResult(
                     articles = emptyList(),
@@ -931,11 +1301,51 @@ private fun BiliPureRootShell(
                 )
             }
             if (reqId == articleRequestSeq) {
-                if (result.articles.isNotEmpty() || clearCurrent) {
-                    articleItems = result.articles
-                }
                 if (result.articles.isNotEmpty()) {
-                    app.preferences.recordSeenArticleIds(result.articles.map { it.id })
+                    articleItems = result.articles
+                    cachePage(result.articles)
+                    val upcomingPage = if (resolvedPage >= RecommendationConfig.MAX_COLUMN_RECALL_PAGE) 1 else resolvedPage + 1
+                    scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                        app.contentReserveManager.ingestArticles(
+                            topic = topic,
+                            items = result.articles,
+                            source = "online",
+                            nextPageCursor = upcomingPage,
+                            nextOffsetCursor = result.nextDynamicOffset.ifBlank { articleDynamicOffset },
+                            markConsumed = true,
+                        )
+                        app.contentReserveManager.maybeScheduleArticleRefill(
+                            topic = topic,
+                            priority = com.bilipure.music.core.preload.PreloadPriority.P2_ACTIVE_PARTITION,
+                        )
+                    }
+                } else if (articleItems.isNotEmpty()) {
+                    articleTopicRefreshCursors[topic] = prevCursor
+                    articlePage = prevCursor.coerceAtLeast(1)
+                    if (sameFeed) {
+                        articleDynamicOffset = previousOffset
+                        hasMoreArticles = previousHasMore
+                    }
+                    isArticlesLoading = false
+                    articleSummaryHint = "暂未获取到新内容，已保留上次的帖子"
+                    return@launch
+                } else if (topic != ArticleTopicTab.DYNAMICS) {
+                    // Layer 2 secondary reserve safeguard if screen was completely blank during offline/rate-limit
+                    val fallbackReserve = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        app.contentReserveManager.popArticleBatch(
+                            topic = topic,
+                            count = com.bilipure.music.core.ai.BiliAiMusicService.COLUMN_PAGE_SIZE,
+                            feedbackProfile = app.preferences.articleFeedback.value,
+                            activeFeedIds = emptySet(),
+                            allowSecondaryLayer = true,
+                        )?.items.orEmpty()
+                    }
+                    if (fallbackReserve.isNotEmpty()) {
+                        articleItems = fallbackReserve
+                        articleSummaryHint = "网络受限，已为你展示本地储备内容"
+                        isArticlesLoading = false
+                        return@launch
+                    }
                 }
                 if (result.nextDynamicOffset.isNotBlank()) {
                     articleDynamicOffset = result.nextDynamicOffset
@@ -953,9 +1363,6 @@ private fun BiliPureRootShell(
                             articleItems = articleItems.map { byId[it.id] ?: it }
                         }
                     }
-                    // Silently pre-warm the NEXT batch so pull-to-refresh & scroll load-more are instant!
-                    val upcomingPage = if (resolvedPage >= 24) 1 else resolvedPage + 1
-                    scheduleArticlePrefetch(topic, upcomingPage, articleDynamicOffset)
                 }
             }
         }
@@ -1003,9 +1410,9 @@ private fun BiliPureRootShell(
         }
 
         val topic = articleTopic
-        val nextPage = if (articlePage >= 24) 1 else articlePage + 1
+        val nextPage = if (articlePage >= RecommendationConfig.MAX_COLUMN_RECALL_PAGE) 1 else articlePage + 1
 
-        // Instant 0ms pop of next 15 curated posts from the 45-post reservoir (EXACT same algorithm!)
+        // Instant 0ms pop of next 15 curated posts from the 150-post reservoir
         val prefetchedMore = app.aiMusicService.popReservoirBatch(
             topic = topic,
             count = com.bilipure.music.core.ai.BiliAiMusicService.COLUMN_PAGE_SIZE,
@@ -1019,7 +1426,6 @@ private fun BiliPureRootShell(
                 articlePage = prefetchedPage
                 articleTopicRefreshCursors[topic] = prefetchedPage
                 articleItems = articleItems + fresh
-                app.preferences.recordSeenArticleIds(fresh.map { it.id })
                 if (result.nextDynamicOffset.isNotBlank()) {
                     articleDynamicOffset = result.nextDynamicOffset
                 }
@@ -1033,14 +1439,52 @@ private fun BiliPureRootShell(
                         articleItems = articleItems.map { byId[it.id] ?: it }
                     }
                 }
-                // Silently replenish reservoir back to 45 posts in background!
-                val upcomingPage = if (prefetchedPage >= 24) 1 else prefetchedPage + 1
+                val upcomingPage = if (prefetchedPage >= RecommendationConfig.MAX_COLUMN_RECALL_PAGE) 1 else prefetchedPage + 1
                 scheduleArticlePrefetch(topic, upcomingPage, articleDynamicOffset)
                 return
             }
         }
 
         scope.launch {
+            if (topic != ArticleTopicTab.DYNAMICS) {
+                val reserveMore = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.contentReserveManager.popArticleBatch(
+                        topic = topic,
+                        count = com.bilipure.music.core.ai.BiliAiMusicService.COLUMN_PAGE_SIZE,
+                        feedbackProfile = app.preferences.articleFeedback.value,
+                        activeFeedIds = currentIds,
+                        allowSecondaryLayer = false,
+                    )
+                }
+                if (reqId != articleRequestSeq) return@launch
+                if (reserveMore != null) {
+                    val fresh = reserveMore.items.filterNot { it.id in currentIds }
+                    if (fresh.isNotEmpty()) {
+                        articlePage = reserveMore.nextPageCursor
+                        articleTopicRefreshCursors[topic] = reserveMore.nextPageCursor
+                        articleItems = articleItems + fresh
+                        if (reserveMore.nextOffsetCursor.isNotBlank()) articleDynamicOffset = reserveMore.nextOffsetCursor
+                        hasMoreArticles = true
+                        isArticlesLoadingMore = false
+                        scope.launch {
+                            val enriched = runCatching { app.biliApi.enrichArticleAuthors(fresh) }.getOrDefault(fresh)
+                            if (reqId == articleRequestSeq) {
+                                val byId = enriched.associateBy { it.id }
+                                articleItems = articleItems.map { byId[it.id] ?: it }
+                            }
+                        }
+                        if (reserveMore.needsRefill) {
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                app.contentReserveManager.maybeScheduleArticleRefill(
+                                    topic = topic,
+                                    priority = com.bilipure.music.core.preload.PreloadPriority.P2_ACTIVE_PARTITION,
+                                )
+                            }
+                        }
+                        return@launch
+                    }
+                }
+            }
             val tasteHints = (favorites + history)
                 .map { it.artist.trim() }
                 .filter { it.length in 2..16 }
@@ -1051,7 +1495,7 @@ private fun BiliPureRootShell(
                     favorites.map { it.artistMid } +
                     history.map { it.artistMid }
                 ).filter { it > 0L }.distinct().take(12)
-            val seenIds = app.preferences.getSeenArticleIds()
+            val seenIds = emptySet<Long>()
             val result = runCatching {
                 // Use the EXACT same full curation algorithm (`isAppend = false`) as initial load & refresh!
                 app.aiMusicService.curateBiliArticles(
@@ -1073,7 +1517,6 @@ private fun BiliPureRootShell(
                     articlePage = nextPage
                     articleTopicRefreshCursors[topic] = nextPage
                     articleItems = articleItems + fresh
-                    app.preferences.recordSeenArticleIds(fresh.map { it.id })
                     if (result != null && result.nextDynamicOffset.isNotBlank()) {
                         articleDynamicOffset = result.nextDynamicOffset
                     }
@@ -1240,6 +1683,96 @@ private fun BiliPureRootShell(
         }
     }
 
+    fun clearDedicatedVideoSearch() {
+        dedicatedVideoSearchSeq++
+        dedicatedVideoSearchQuery = ""
+        dedicatedVideoActiveQuery = ""
+        dedicatedVideoSearchResults = emptyList()
+        dedicatedVideoSearchLoading = false
+        dedicatedVideoSearchLoadingMore = false
+        dedicatedVideoSearchHasMore = true
+        dedicatedVideoSearchPage = 1
+        dedicatedVideoSearchError = null
+    }
+
+    fun runDedicatedVideoSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isBlank()) {
+            clearDedicatedVideoSearch()
+            return
+        }
+        val reqId = ++dedicatedVideoSearchSeq
+        dedicatedVideoSearchQuery = clean
+        dedicatedVideoActiveQuery = clean
+        dedicatedVideoSearchPage = 1
+        dedicatedVideoSearchHasMore = true
+        dedicatedVideoSearchLoadingMore = false
+        dedicatedVideoSearchResults = emptyList()
+        dedicatedVideoSearchError = null
+        dedicatedVideoSearchLoading = true
+        app.preferences.addVideoSearchQuery(clean)
+        scope.launch {
+            runCatching {
+                app.biliApi.searchVideos(clean, page = 1)
+            }.onSuccess { found ->
+                if (reqId == dedicatedVideoSearchSeq) {
+                    dedicatedVideoSearchResults = found
+                    dedicatedVideoSearchHasMore = found.size >= 8
+                    dedicatedVideoSearchLoading = false
+                    if (found.isNotEmpty()) {
+                        scope.launch {
+                            val enriched = runCatching { app.biliApi.enrichVideoAuthors(found) }
+                                .getOrDefault(found)
+                            if (reqId == dedicatedVideoSearchSeq) {
+                                val byBv = enriched.associateBy { it.bvid }
+                                dedicatedVideoSearchResults = dedicatedVideoSearchResults.map { byBv[it.bvid] ?: it }
+                            }
+                        }
+                    }
+                }
+            }.onFailure { err ->
+                if (reqId == dedicatedVideoSearchSeq) {
+                    dedicatedVideoSearchError = err.message ?: "搜索失败，请稍后重试"
+                    dedicatedVideoSearchHasMore = false
+                    dedicatedVideoSearchLoading = false
+                }
+            }
+        }
+    }
+
+    fun loadMoreDedicatedVideoSearch() {
+        if (dedicatedVideoSearchLoading || dedicatedVideoSearchLoadingMore || !dedicatedVideoSearchHasMore) return
+        val active = dedicatedVideoActiveQuery.trim()
+        if (active.isBlank()) return
+        val reqId = dedicatedVideoSearchSeq
+        val nextPage = dedicatedVideoSearchPage + 1
+        val currentBvids = dedicatedVideoSearchResults.map { it.bvid }.toSet()
+        dedicatedVideoSearchLoadingMore = true
+        scope.launch {
+            val fresh = runCatching { app.biliApi.searchVideos(active, page = nextPage) }
+                .getOrDefault(emptyList())
+                .filterNot { it.bvid in currentBvids }
+            if (reqId == dedicatedVideoSearchSeq) {
+                if (fresh.isNotEmpty()) {
+                    dedicatedVideoSearchPage = nextPage
+                    dedicatedVideoSearchResults = dedicatedVideoSearchResults + fresh
+                    dedicatedVideoSearchHasMore = fresh.size >= 6
+                    scope.launch {
+                        val enriched = runCatching { app.biliApi.enrichVideoAuthors(fresh) }
+                            .getOrDefault(fresh)
+                        if (reqId == dedicatedVideoSearchSeq) {
+                            val byBv = enriched.associateBy { it.bvid }
+                            dedicatedVideoSearchResults = dedicatedVideoSearchResults.map { byBv[it.bvid] ?: it }
+                        }
+                    }
+                } else {
+                    dedicatedVideoSearchHasMore = false
+                }
+                dedicatedVideoSearchLoadingMore = false
+            }
+        }
+    }
+
     fun toggleFeedArticleLike(item: BiliArticleItem) {
         val nextLiked = !item.isLiked
         val nextCount = (item.likeCount + if (nextLiked) 1L else -1L).coerceAtLeast(0L)
@@ -1252,7 +1785,21 @@ private fun BiliPureRootShell(
             } else {
                 app.biliApi.toggleArticleLike(cvId = item.id, like = nextLiked)
             }
-            res.onFailure { err ->
+            res.onSuccess {
+                if (nextLiked) {
+                    app.recommendationEngine.recordBehavior(
+                        type = RecContentType.ARTICLE,
+                        contentId = item.canonicalRecId,
+                        behavior = RecBehaviorType.LIKE,
+                        title = item.title,
+                        authorMid = item.authorMid,
+                        category = item.categoryName,
+                        secondaryId = item.secondaryRecId,
+                        coverUrl = item.coverUrl,
+                        tags = item.tags,
+                    )
+                }
+            }.onFailure { err ->
                 articleItems = articleItems.map { if (it.id == item.id) item else it }
                 dedicatedArticleSearchResults = dedicatedArticleSearchResults.map { if (it.id == item.id) item else it }
                 Toast.makeText(context, err.message ?: "点赞失败", Toast.LENGTH_SHORT).show()
@@ -1270,10 +1817,8 @@ private fun BiliPureRootShell(
     LaunchedEffect(Unit) {
         loadHomeFeed(HomeMoodTab.ALL)
         loadUserAndFavorites()
-        // Immediately start filling the 90-post reservoir for active tab DURING the 2.2s splash screen,
-        // then stagger-warm all other top primary tabs (用户日常/空间动态/游戏专区/二次元/游戏攻略/科技数码)!
-        scheduleArticlePrefetch(topic = articleTopic, nextPage = 1, nextDynOffset = "")
-        schedulePrimaryTabsPrewarm()
+        // Daily silent background update check (strictly official release builds only; max once/24h)
+        app.appUpdateManager.checkForUpdateOnLaunch()
     }
 
     LaunchedEffect(Unit) {
@@ -1281,6 +1826,16 @@ private fun BiliPureRootShell(
             selectedTab = MainTab.HOME
         }
         loadPureWhiteExtraStreams(forceRefresh = false)
+        // Deferred post-splash inventory check: never bursts all partitions on cold start!
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.delay(4_000L)
+            refreshReserveInventoryStats()
+            app.contentReserveManager.scheduleDeferredColdStartCheck(
+                activeArticleTopic = articleTopic,
+                activeVideoTab = littleTvSelectedTab,
+                favoritesProvider = { app.libraryRepository.favorites.value },
+            )
+        }
     }
 
     LaunchedEffect(isDeepSeekConfigured, deepSeekModel, deepSeekCustomModel) {
@@ -1365,6 +1920,19 @@ private fun BiliPureRootShell(
                 } else if (subPage is SubPage.ArticleReader && returnSubPageAfterArticleReader != null) {
                     subPage = returnSubPageAfterArticleReader
                     returnSubPageAfterArticleReader = null
+                } else if (subPage is SubPage.LittleTvPlayer && returnSubPageAfterVideoPlayer != null) {
+                    subPage = returnSubPageAfterVideoPlayer
+                    returnSubPageAfterVideoPlayer = null
+                } else if (subPage == SubPage.LittleTvSearch) {
+                    clearDedicatedVideoSearch()
+                    returnSubPageAfterVideoPlayer = null
+                    subPage = SubPage.LittleTv
+                } else if (subPage == SubPage.MyBiliProfile) {
+                    subPage = returnSubPageAfterMyProfile
+                    returnSubPageAfterMyProfile = null
+                } else if ((subPage == SubPage.Followings || subPage == SubPage.Followers) && returnSubPageAfterRelations != null) {
+                    subPage = returnSubPageAfterRelations
+                    returnSubPageAfterRelations = null
                 } else {
                     if (subPage is SubPage.ArticleSearch) {
                         clearDedicatedArticleSearch()
@@ -1387,7 +1955,7 @@ private fun BiliPureRootShell(
     val hasMiniPlayer = playbackState.currentTrack != null
     val bottomBarClearance = PaddingValues(
         bottom = when {
-            palette.isPureWhiteCard && (subPage == SubPage.Settings || subPage == SubPage.Search || subPage is SubPage.ArticleSearch) -> 24.dp
+            palette.isPureWhiteCard && (subPage == SubPage.Settings || subPage == SubPage.Search || subPage is SubPage.ArticleSearch || subPage == SubPage.LittleTvSearch || subPage == SubPage.MyBiliProfile) -> 24.dp
             palette.isPureWhiteCard -> 88.dp
             hasMiniPlayer -> 168.dp
             else -> 104.dp
@@ -1481,7 +2049,7 @@ private fun BiliPureRootShell(
                 }
                 .clip(RoundedCornerShape(bgCorner))
                 .background(
-                    if (ambientBgEnabled) {
+                    if (ambientBgEnabled && !palette.isComicCard) {
                         Brush.verticalGradient(
                             0.0f to palette.ambientTop.copy(alpha = if (palette.isDark) 0.72f else 0.72f),
                             0.36f to palette.bgCanvas,
@@ -1490,7 +2058,8 @@ private fun BiliPureRootShell(
                     } else {
                         Brush.verticalGradient(listOf(palette.bgCanvas, palette.bgCanvas))
                     }
-                ),
+                )
+                .comicPaperBackground(palette),
         ) {
             // Smooth GPU-composited transitions between Tabs and SubPages
             val navTarget: Any = subPage ?: selectedTab
@@ -1517,11 +2086,16 @@ private fun BiliPureRootShell(
                             onSaveHistory = { app.preferences.addSearchQuery(it) },
                             onRemoveHistory = { app.preferences.removeSearchQuery(it) },
                             onClearHistory = { app.preferences.clearSearchHistory() },
-                            onPlayTrack = { t, q -> app.playerController.playTrack(t, q) },
+                            onPlayTrack = { t, q ->
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching { app.musicBehaviorTracker.recordBehavior(t, MusicBehaviorType.SEARCH_AND_PLAY) }
+                                }
+                                app.playerController.playTrack(t, q)
+                            },
                             onTrackMore = { actionSheetTrack = it },
                             onBack = { subPage = null },
                             favoriteKeys = favoriteKeys,
-                            onToggleFavorite = { t -> app.libraryRepository.toggleFavorite(t) },
+                            onToggleFavorite = { t -> toggleFavoriteWithLearning(t) },
                         )
 
                         SubPage.AiMatch -> AiMatchScreen(
@@ -1535,7 +2109,7 @@ private fun BiliPureRootShell(
                             bottomContentPadding = bottomBarClearance,
                             onOpenDeepSeekConfig = { showDeepSeekConfig = true },
                             onPlayTrack = { t, q -> app.playerController.playTrack(t, q) },
-                            onToggleFavorite = { t -> app.libraryRepository.toggleFavorite(t) },
+                            onToggleFavorite = { t -> toggleFavoriteWithLearning(t) },
                             onAddToPlaylist = { t -> playlistPickerTrack = t },
                             onSaveTracksAsPlaylist = { name, desc, tracks ->
                                 scope.launch {
@@ -1557,7 +2131,26 @@ private fun BiliPureRootShell(
                         SubPage.LittleTv -> LittleTvFeedScreen(
                             biliApi = app.biliApi,
                             aiMusicService = app.aiMusicService,
+                            reserveManager = app.contentReserveManager,
+                            initialSelectedTab = littleTvSelectedTab,
+                            onSelectTab = { littleTvSelectedTab = it },
+                            cachedTabVideos = littleTvTabCache,
+                            cachedTabScrollPos = littleTvTabScrollPos,
+                            onOpenSearch = {
+                                clearDedicatedVideoSearch()
+                                returnSubPageAfterVideoPlayer = null
+                                subPage = SubPage.LittleTvSearch
+                            },
+                            onOpenMyProfile = {
+                                returnSubPageAfterMyProfile = SubPage.LittleTv
+                                subPage = SubPage.MyBiliProfile
+                            },
+                            onOpenAnimeHub = {
+                                app.kazumiCompanionManager.onAnimeEntryClicked(context)
+                            },
+                            onOpenQrLogin = { showQrLogin = true },
                             onOpenVideo = { video ->
+                                returnSubPageAfterVideoPlayer = null
                                 subPage = SubPage.LittleTvPlayer(video)
                             },
                             onPlayAudioOnly = { track ->
@@ -1568,11 +2161,87 @@ private fun BiliPureRootShell(
                             onExitToMusic = { subPage = null },
                         )
 
+                        SubPage.MyBiliProfile -> MyBiliProfileScreen(
+                            currentUser = currentUser,
+                            initialFavFolders = biliFavFolders,
+                            selectedTab = myBiliProfileTab,
+                            onSelectTab = { myBiliProfileTab = it },
+                            biliApi = app.biliApi,
+                            bottomContentPadding = bottomBarClearance,
+                            onOpenQrLogin = { showQrLogin = true },
+                            onOpenFollowings = {
+                                returnSubPageAfterRelations = SubPage.MyBiliProfile
+                                if (followings.isEmpty() && !loadingFollowings) {
+                                    loadFollowings(reset = true)
+                                }
+                                subPage = SubPage.Followings
+                            },
+                            onOpenFollowers = {
+                                returnSubPageAfterRelations = SubPage.MyBiliProfile
+                                loadFollowers(reset = true)
+                                subPage = SubPage.Followers
+                            },
+                            onOpenVideo = { video ->
+                                returnSubPageAfterVideoPlayer = SubPage.MyBiliProfile
+                                subPage = SubPage.LittleTvPlayer(video)
+                            },
+                            onPlayAudioOnly = { track ->
+                                app.playerController.playTrack(track, listOf(track))
+                                subPage = null
+                                showNowPlaying = true
+                            },
+                            onOpenArticle = { article ->
+                                returnSubPageAfterArticleReader = SubPage.MyBiliProfile
+                                subPage = SubPage.ArticleReader(article, scrollToComments = false)
+                            },
+                            onBack = {
+                                subPage = returnSubPageAfterMyProfile
+                                returnSubPageAfterMyProfile = null
+                            },
+                        )
+
+                        SubPage.LittleTvSearch -> VideoSearchScreen(
+                            api = app.biliApi,
+                            query = dedicatedVideoSearchQuery,
+                            activeQuery = dedicatedVideoActiveQuery,
+                            results = dedicatedVideoSearchResults,
+                            isLoading = dedicatedVideoSearchLoading,
+                            isLoadingMore = dedicatedVideoSearchLoadingMore,
+                            hasMore = dedicatedVideoSearchHasMore,
+                            errorMsg = dedicatedVideoSearchError,
+                            searchHistory = videoSearchHistory,
+                            bottomContentPadding = bottomBarClearance,
+                            onQueryChange = { dedicatedVideoSearchQuery = it },
+                            onExecuteSearch = { q -> runDedicatedVideoSearch(q) },
+                            onClearSearch = { clearDedicatedVideoSearch() },
+                            onLoadMore = { loadMoreDedicatedVideoSearch() },
+                            onRemoveHistory = { app.preferences.removeVideoSearchQuery(it) },
+                            onClearHistory = { app.preferences.clearVideoSearchHistory() },
+                            onOpenVideo = { video ->
+                                returnSubPageAfterVideoPlayer = SubPage.LittleTvSearch
+                                subPage = SubPage.LittleTvPlayer(video)
+                            },
+                            onPlayAudioOnly = { track ->
+                                app.playerController.playTrack(track, listOf(track))
+                                subPage = null
+                                showNowPlaying = true
+                            },
+                            onBack = {
+                                clearDedicatedVideoSearch()
+                                returnSubPageAfterVideoPlayer = null
+                                subPage = SubPage.LittleTv
+                            },
+                        )
+
                         is SubPage.LittleTvPlayer -> LittleTvPlayerScreen(
                             initialVideo = target.video,
                             biliHttp = app.httpClient,
                             biliApi = app.biliApi,
+                            aiMusicService = app.aiMusicService,
                             preferences = app.preferences,
+                            reserveManager = app.contentReserveManager,
+                            isDeepSeekConfigured = isDeepSeekConfigured,
+                            onOpenDeepSeekConfig = { showDeepSeekConfig = true },
                             onPauseBackgroundMusic = { app.playerController.pause() },
                             onPlayAudioOnly = { track ->
                                 app.playerController.playTrack(track, listOf(track))
@@ -1583,7 +2252,14 @@ private fun BiliPureRootShell(
                                 returnSubPageAfterArtist = target
                                 subPage = SubPage.Artist(mid)
                             },
-                            onBack = { subPage = SubPage.LittleTv },
+                            onBack = {
+                                if (returnSubPageAfterVideoPlayer != null) {
+                                    subPage = returnSubPageAfterVideoPlayer
+                                    returnSubPageAfterVideoPlayer = null
+                                } else {
+                                    subPage = SubPage.LittleTv
+                                }
+                            },
                         )
 
                         SubPage.Settings -> SettingsScreen(
@@ -1657,7 +2333,55 @@ private fun BiliPureRootShell(
                             onClearSearchHistory = {
                             app.preferences.clearSearchHistory()
                             app.preferences.clearArticleSearchHistory()
+                            app.preferences.clearVideoSearchHistory()
                         },
+                            smartPreloadEnabled = smartPreloadEnabled,
+                            backgroundPreloadEnabled = backgroundPreloadEnabled,
+                            preloadWifiOnly = preloadWifiOnly,
+                            preloadPauseOnLowBattery = preloadPauseOnLowBattery,
+                            backgroundPreloadIntervalHours = backgroundPreloadIntervalHours,
+                            reserveCacheBytes = reserveInventory.estimatedStorageBytes,
+                            reserveCacheSummary = reserveCacheSummaryText,
+                            onToggleSmartPreload = { enabled ->
+                                app.preferences.setSmartPreloadEnabled(enabled)
+                                app.syncBackgroundPreloadWork()
+                            },
+                            onToggleBackgroundPreload = { enabled ->
+                                app.preferences.setBackgroundPreloadEnabled(enabled)
+                                app.syncBackgroundPreloadWork()
+                            },
+                            onTogglePreloadWifiOnly = { enabled ->
+                                app.preferences.setPreloadWifiOnly(enabled)
+                                app.syncBackgroundPreloadWork()
+                            },
+                            onTogglePreloadLowBattery = { enabled ->
+                                app.preferences.setPreloadPauseOnLowBattery(enabled)
+                                app.syncBackgroundPreloadWork()
+                            },
+                            onSelectBackgroundPreloadIntervalHours = { hours ->
+                                app.preferences.setBackgroundPreloadIntervalHours(hours)
+                                app.syncBackgroundPreloadWork()
+                            },
+                            onRefreshReserveStats = { refreshReserveInventoryStats() },
+                            onClearReserveCache = {
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    app.contentReserveManager.clearRecommendationReserveCache()
+                                    refreshReserveInventoryStats()
+                                }
+                            },
+                            currentVersionDisplay = currentVersionDisplay,
+                            updateAvailableVersion = latestDiscoveredUpdate?.versionName,
+                            isInAppUpdateEnabled = app.appUpdateManager.isInAppUpdateEnabled,
+                            autoUpdateCheckEnabled = autoUpdateCheckEnabled,
+                            updateSourcePreference = updateSourcePreference,
+                            updatePackageVariant = updatePackageVariant,
+                            ignoredUpdateVersionCode = ignoredUpdateVersionCode,
+                            onToggleAutoUpdateCheck = { app.preferences.setAutoUpdateCheckEnabled(it) },
+                            onSelectUpdateSource = { app.preferences.setUpdateSourcePreference(it) },
+                            onSelectUpdateVariant = { app.preferences.setUpdatePackageVariant(it) },
+                            onClearIgnoredUpdateVersion = { app.appUpdateManager.clearIgnoredVersion() },
+                            onOpenGitHubReleasesPage = { app.appUpdateManager.openReleasesPage(context) },
+                            onCheckForUpdate = { app.appUpdateManager.checkForUpdateManually() },
                             onBack = { subPage = null },
                         )
 
@@ -1744,9 +2468,39 @@ private fun BiliPureRootShell(
                             isLoading = loadingFollowings,
                             hasMore = followingsHasMore,
                             bottomContentPadding = bottomBarClearance,
-                            onBack = { subPage = null },
+                            title = tr("我的关注", "Following"),
+                            subtitle = tr("点击 UP 主浏览其主页投稿", "Tap any creator to browse uploads"),
+                            emptyText = tr("暂无关注的 UP 主或需要重新登录 B 站", "No followed creators yet, or sign in again."),
+                            loadMoreLabel = tr("加载更多关注", "Load More"),
+                            onBack = {
+                                subPage = returnSubPageAfterRelations
+                                returnSubPageAfterRelations = null
+                            },
                             onLoadMore = { loadFollowings(reset = false) },
-                            onOpenArtist = { mid -> subPage = SubPage.Artist(mid) },
+                            onOpenArtist = { mid ->
+                                returnSubPageAfterArtist = SubPage.Followings
+                                subPage = SubPage.Artist(mid)
+                            },
+                        )
+
+                        SubPage.Followers -> FollowingsScreen(
+                            followings = followers,
+                            isLoading = loadingFollowers,
+                            hasMore = followersHasMore,
+                            bottomContentPadding = bottomBarClearance,
+                            title = tr("我的粉丝", "Followers"),
+                            subtitle = tr("点击用户浏览其主页投稿", "Tap any user to browse uploads"),
+                            emptyText = tr("暂无粉丝或需要重新登录 B 站", "No followers yet, or sign in again."),
+                            loadMoreLabel = tr("加载更多粉丝", "Load More"),
+                            onBack = {
+                                subPage = returnSubPageAfterRelations
+                                returnSubPageAfterRelations = null
+                            },
+                            onLoadMore = { loadFollowers(reset = false) },
+                            onOpenArtist = { mid ->
+                                returnSubPageAfterArtist = SubPage.Followers
+                                subPage = SubPage.Artist(mid)
+                            },
                         )
 
                         SubPage.Liked -> CollectionDetailScreen(
@@ -1893,6 +2647,7 @@ private fun BiliPureRootShell(
 
                         is SubPage.Artist -> ArtistDetailScreen(
                             artist = artistProfile,
+                            targetMid = target.mid,
                             isLoading = subPageLoading,
                             playbackState = playbackState,
                             cleanTitleEnabled = cleanTitleEnabled,
@@ -1907,6 +2662,23 @@ private fun BiliPureRootShell(
                                 }
                             },
                             onPlayTrack = { t, q -> app.playerController.playTrack(t, q) },
+                            onOpenVideo = { track ->
+                                val artist = artistProfile
+                                val videoItem = BiliVideoItem(
+                                    bvid = track.bvid,
+                                    aid = track.aid,
+                                    cid = track.cid,
+                                    title = track.title,
+                                    coverUrl = track.coverUrl,
+                                    authorName = track.artist.ifBlank { artist?.name.orEmpty() },
+                                    authorMid = track.artistMid.takeIf { it > 0L } ?: (artist?.mid ?: target.mid),
+                                    authorAvatar = artist?.avatarUrl.orEmpty(),
+                                    durationSec = track.durationSec,
+                                    viewCount = track.playCount,
+                                )
+                                returnSubPageAfterVideoPlayer = SubPage.Artist(target.mid)
+                                subPage = SubPage.LittleTvPlayer(videoItem)
+                            },
                             onTrackMore = { actionSheetTrack = it },
                         )
 
@@ -2100,6 +2872,10 @@ private fun BiliPureRootShell(
                                             returnSubPageAfterArticleReader = null
                                             subPage = SubPage.ArticleSearch()
                                         },
+                                        onOpenMyProfile = {
+                                            returnSubPageAfterMyProfile = null
+                                            subPage = SubPage.MyBiliProfile
+                                        },
                                         onSelectTopic = { tab ->
                                             articleSearchInput = ""
                                             loadArticleColumn(topic = tab, clearCurrent = true)
@@ -2116,11 +2892,97 @@ private fun BiliPureRootShell(
                                             }
                                         },
                                         onLoadMore = { loadMoreArticleColumn() },
-                                        onOpenArticle = { item -> subPage = SubPage.ArticleReader(item, scrollToComments = false) },
-                                        onOpenArticleComments = { item -> subPage = SubPage.ArticleReader(item, scrollToComments = true) },
+                                        onOpenArticle = { item ->
+                                            app.recommendationEngine.recordBehavior(
+                                                type = RecContentType.ARTICLE,
+                                                contentId = item.canonicalRecId,
+                                                behavior = RecBehaviorType.CLICK,
+                                                title = item.title,
+                                                authorMid = item.authorMid,
+                                                category = item.categoryName.ifBlank { articleTopic.label },
+                                                secondaryId = item.secondaryRecId,
+                                                coverUrl = item.coverUrl,
+                                                tags = item.tags,
+                                            )
+                                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                app.contentReserveManager.onArticleOpened(articleTopic, item)
+                                            }
+                                            subPage = SubPage.ArticleReader(item, scrollToComments = false)
+                                        },
+                                        onOpenArticleComments = { item ->
+                                            app.recommendationEngine.recordBehavior(
+                                                type = RecContentType.ARTICLE,
+                                                contentId = item.canonicalRecId,
+                                                behavior = RecBehaviorType.OPEN_COMMENTS,
+                                                title = item.title,
+                                                authorMid = item.authorMid,
+                                                category = item.categoryName.ifBlank { articleTopic.label },
+                                                secondaryId = item.secondaryRecId,
+                                                coverUrl = item.coverUrl,
+                                                tags = item.tags,
+                                            )
+                                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                app.contentReserveManager.onArticleOpened(articleTopic, item)
+                                            }
+                                            subPage = SubPage.ArticleReader(item, scrollToComments = true)
+                                        },
                                         onToggleArticleLike = { item -> toggleFeedArticleLike(item) },
+                                        onArticleGenuineExposure = { item ->
+                                            app.recommendationEngine.recordGenuineExposure(
+                                                type = RecContentType.ARTICLE,
+                                                contentId = item.canonicalRecId,
+                                                title = item.title,
+                                                authorMid = item.authorMid,
+                                                category = item.categoryName.ifBlank { articleTopic.label },
+                                                secondaryId = item.secondaryRecId,
+                                                coverUrl = item.coverUrl,
+                                            )
+                                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                app.contentReserveManager.onArticleGenuineExposure(articleTopic, item)
+                                            }
+                                        },
+                                        onArticleDwell3s = { item ->
+                                            app.recommendationEngine.recordBehavior(
+                                                type = RecContentType.ARTICLE,
+                                                contentId = item.canonicalRecId,
+                                                behavior = RecBehaviorType.DWELL_3S,
+                                                title = item.title,
+                                                authorMid = item.authorMid,
+                                                category = item.categoryName.ifBlank { articleTopic.label },
+                                                secondaryId = item.secondaryRecId,
+                                                coverUrl = item.coverUrl,
+                                                dwellMs = RecommendationConfig.DWELL_POSITIVE_DURATION_MS,
+                                                tags = item.tags,
+                                            )
+                                        },
+                                        onArticleFastSwipe = { item ->
+                                            app.recommendationEngine.recordBehavior(
+                                                type = RecContentType.ARTICLE,
+                                                contentId = item.canonicalRecId,
+                                                behavior = RecBehaviorType.FAST_SWIPE,
+                                                title = item.title,
+                                                authorMid = item.authorMid,
+                                                category = item.categoryName.ifBlank { articleTopic.label },
+                                                secondaryId = item.secondaryRecId,
+                                                coverUrl = item.coverUrl,
+                                                tags = item.tags,
+                                            )
+                                        },
                                         onSubmitArticleFeedback = { item, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw ->
                                             app.aiMusicService.invalidateColumnPrefetch()
+                                            if (hideCard) {
+                                                app.recommendationEngine.recordBehavior(
+                                                    type = RecContentType.ARTICLE,
+                                                    contentId = item.canonicalRecId,
+                                                    behavior = RecBehaviorType.DISLIKE,
+                                                    title = item.title,
+                                                    authorMid = item.authorMid,
+                                                    category = item.categoryName.ifBlank { articleTopic.label },
+                                                    secondaryId = item.secondaryRecId,
+                                                    coverUrl = item.coverUrl,
+                                                    tags = item.tags,
+                                                )
+                                            }
                                             app.preferences.applyArticleFeedback(
                                                 hideArticleId = if (hideCard) item.id else null,
                                                 addLikedTags = likedTags,
@@ -2159,8 +3021,9 @@ private fun BiliPureRootShell(
                                     )
                                 } else {
                                     PureWhiteHomeScreen(
-                                        dailyTracks = filterSingleTracks(ranking + recommendations),
+                                        dailyTracks = daily24Tracks.ifEmpty { filterSingleTracks(ranking + recommendations).take(24) },
                                         aiMixTracks = aiMixTasteTracks,
+                                        topFavTracks = topFavTracks,
                                         curatedPlaylists = displayCurated,
                                         favorites = favorites,
                                         favoriteKeys = favoriteKeys,
@@ -2220,7 +3083,7 @@ private fun BiliPureRootShell(
                                             }
                                         },
                                         onPlayTrack = { t, q -> app.playerController.playTrack(t, q) },
-                                        onToggleFavorite = { t -> app.libraryRepository.toggleFavorite(t) },
+                                        onToggleFavorite = { t -> toggleFavoriteWithLearning(t) },
                                     )
                                 }
                             }
@@ -2237,7 +3100,7 @@ private fun BiliPureRootShell(
                             bottomContentPadding = bottomBarClearance,
                             onOpenDeepSeekConfig = { showDeepSeekConfig = true },
                             onPlayTrack = { t, q -> app.playerController.playTrack(t, q) },
-                            onToggleFavorite = { t -> app.libraryRepository.toggleFavorite(t) },
+                            onToggleFavorite = { t -> toggleFavoriteWithLearning(t) },
                             onAddToPlaylist = { t -> playlistPickerTrack = t },
                             onSaveTracksAsPlaylist = { name, desc, tracks ->
                                 scope.launch {
@@ -2305,7 +3168,10 @@ private fun BiliPureRootShell(
                                 app.playerController.startRoamRadio()
                                 showNowPlaying = true
                             },
-                            onOpenFollowings = { subPage = SubPage.Followings },
+                            onOpenFollowings = {
+                                returnSubPageAfterRelations = null
+                                subPage = SubPage.Followings
+                            },
                             onSyncPlaylistToBili = { plId, folderTitle, isPrivate ->
                                 biliFolderSyncJob?.cancel()
                                 biliFolderSyncUi = BiliFolderSyncUiState(
@@ -2428,6 +3294,7 @@ private fun BiliPureRootShell(
                                     currentUser = null
                                     biliFavFolders = emptyList()
                                     followings = emptyList()
+            followers = emptyList()
                                     Toast.makeText(context, "已退出 B 站账号登录", Toast.LENGTH_SHORT).show()
                                 }
                             },
@@ -2439,7 +3306,55 @@ private fun BiliPureRootShell(
                             onClearSearchHistory = {
                             app.preferences.clearSearchHistory()
                             app.preferences.clearArticleSearchHistory()
+                            app.preferences.clearVideoSearchHistory()
                         },
+                            smartPreloadEnabled = smartPreloadEnabled,
+                            backgroundPreloadEnabled = backgroundPreloadEnabled,
+                            preloadWifiOnly = preloadWifiOnly,
+                            preloadPauseOnLowBattery = preloadPauseOnLowBattery,
+                            backgroundPreloadIntervalHours = backgroundPreloadIntervalHours,
+                            reserveCacheBytes = reserveInventory.estimatedStorageBytes,
+                            reserveCacheSummary = reserveCacheSummaryText,
+                            onToggleSmartPreload = { enabled ->
+                                app.preferences.setSmartPreloadEnabled(enabled)
+                                app.syncBackgroundPreloadWork()
+                            },
+                            onToggleBackgroundPreload = { enabled ->
+                                app.preferences.setBackgroundPreloadEnabled(enabled)
+                                app.syncBackgroundPreloadWork()
+                            },
+                            onTogglePreloadWifiOnly = { enabled ->
+                                app.preferences.setPreloadWifiOnly(enabled)
+                                app.syncBackgroundPreloadWork()
+                            },
+                            onTogglePreloadLowBattery = { enabled ->
+                                app.preferences.setPreloadPauseOnLowBattery(enabled)
+                                app.syncBackgroundPreloadWork()
+                            },
+                            onSelectBackgroundPreloadIntervalHours = { hours ->
+                                app.preferences.setBackgroundPreloadIntervalHours(hours)
+                                app.syncBackgroundPreloadWork()
+                            },
+                            onRefreshReserveStats = { refreshReserveInventoryStats() },
+                            onClearReserveCache = {
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    app.contentReserveManager.clearRecommendationReserveCache()
+                                    refreshReserveInventoryStats()
+                                }
+                            },
+                            currentVersionDisplay = currentVersionDisplay,
+                            updateAvailableVersion = latestDiscoveredUpdate?.versionName,
+                            isInAppUpdateEnabled = app.appUpdateManager.isInAppUpdateEnabled,
+                            autoUpdateCheckEnabled = autoUpdateCheckEnabled,
+                            updateSourcePreference = updateSourcePreference,
+                            updatePackageVariant = updatePackageVariant,
+                            ignoredUpdateVersionCode = ignoredUpdateVersionCode,
+                            onToggleAutoUpdateCheck = { app.preferences.setAutoUpdateCheckEnabled(it) },
+                            onSelectUpdateSource = { app.preferences.setUpdateSourcePreference(it) },
+                            onSelectUpdateVariant = { app.preferences.setUpdatePackageVariant(it) },
+                            onClearIgnoredUpdateVersion = { app.appUpdateManager.clearIgnoredVersion() },
+                            onOpenGitHubReleasesPage = { app.appUpdateManager.openReleasesPage(context) },
+                            onCheckForUpdate = { app.appUpdateManager.checkForUpdateManually() },
                         )
                     }
                 }
@@ -2499,7 +3414,7 @@ private fun BiliPureRootShell(
                     )
                 }
             }
-            if (subPage != null && subPage != SubPage.Settings && subPage != SubPage.Search && subPage !is SubPage.ArticleSearch && subPage !is SubPage.ArticleReader && subPage != SubPage.LittleTv && subPage !is SubPage.LittleTvPlayer && playbackState.currentTrack != null) {
+            if (subPage != null && subPage != SubPage.Settings && subPage != SubPage.Search && subPage !is SubPage.ArticleSearch && subPage !is SubPage.ArticleReader && subPage != SubPage.LittleTv && subPage != SubPage.LittleTvSearch && subPage != SubPage.MyBiliProfile && subPage !is SubPage.LittleTvPlayer && playbackState.currentTrack != null) {
                 // Subpages (AI Match, Collections): centered compact pure-white Mini Player pill only (hidden on Search & Settings!)
                 Box(
                     modifier = Modifier
@@ -2555,7 +3470,7 @@ private fun BiliPureRootShell(
                     onSkipNext = { app.playerController.skipNext() },
                     onSeekTo = { app.playerController.seekTo(it) },
                     onCyclePlayMode = { app.playerController.cyclePlayMode() },
-                    onToggleFavorite = { app.libraryRepository.toggleFavorite(curTrack) },
+                    onToggleFavorite = { toggleFavoriteWithLearning(curTrack) },
                     onOpenMore = { actionSheetTrack = it },
                     onOpenArtist = { mid ->
                         if (mid > 0L) {
@@ -2593,6 +3508,12 @@ private fun BiliPureRootShell(
                     onSearchManualLyrics = { kw -> app.playerController.searchManualLyrics(kw) },
                     onSelectLyricSource = { app.playerController.selectLyricCandidate(it) },
                     onAdjustLyricOffset = { app.playerController.adjustLyricOffset(it) },
+                    onResetLyricOffset = { app.playerController.resetLyricOffset() },
+                    onCalibrateLyricToLine = { idx ->
+                        app.playerController.calibrateLyricToLine(idx)
+                        Toast.makeText(context, tr(language, "已校准至当前演唱句", "Calibrated to current line"), Toast.LENGTH_SHORT).show()
+                    },
+                    onResetLyricsToAutoMatch = { app.playerController.resetLyricsToAutoMatch() },
                     onToggleLyricTranslation = { app.playerController.toggleLyricTranslation() },
                     onAiRecognizeLyrics = {
                         app.playerController.aiRecognizeLyrics {
@@ -2633,7 +3554,7 @@ private fun BiliPureRootShell(
                 app.playerController.addToPlayNext(track)
                 Toast.makeText(context, "已加入下一首播放", Toast.LENGTH_SHORT).show()
             },
-            onToggleFavorite = { app.libraryRepository.toggleFavorite(track) },
+            onToggleFavorite = { toggleFavoriteWithLearning(track) },
             onAddToPlaylist = { playlistPickerTrack = track },
             onInspectPages = { inspectTrackPages(track) },
             onOpenComments = { commentsTrack = track },
@@ -2682,11 +3603,17 @@ private fun BiliPureRootShell(
             onDismiss = { playlistPickerTrack = null },
             onSelectPlaylist = { pl ->
                 app.libraryRepository.addTrackToPlaylist(pl.id, track)
+                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { app.musicBehaviorTracker.recordBehavior(track, MusicBehaviorType.ADD_TO_PLAYLIST) }
+                }
                 Toast.makeText(context, "已添加到「${pl.name}」", Toast.LENGTH_SHORT).show()
             },
             onCreatePlaylist = { name ->
                 scope.launch {
                     app.libraryRepository.createPlaylist(name, initialTracks = listOf(track))
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { app.musicBehaviorTracker.recordBehavior(track, MusicBehaviorType.ADD_TO_PLAYLIST) }
+                    }
                     Toast.makeText(context, "已新建歌单「$name」并添加歌曲", Toast.LENGTH_SHORT).show()
                 }
             },
@@ -2718,14 +3645,20 @@ private fun BiliPureRootShell(
     }
 
     if (showEqualizer) {
+        val loudnessNormEnabled by app.preferences.loudnessNormalizationEnabled.collectAsState()
+        val crossfadeSeconds by app.preferences.crossfadeSeconds.collectAsState()
         EqualizerSheet(
             enabled = playbackState.eqEnabled,
             activePreset = playbackState.eqPreset,
             bands = playbackState.eqBands,
+            loudnessNormEnabled = loudnessNormEnabled,
+            crossfadeSeconds = crossfadeSeconds,
             onDismiss = { showEqualizer = false },
             onToggleEnabled = { app.playerController.setEqEnabled(it) },
             onSelectPreset = { app.playerController.selectEqPreset(it) },
             onBandChange = { idx, mb -> app.playerController.setEqBandLevel(idx, mb) },
+            onToggleLoudnessNorm = { app.playerController.setLoudnessNormalizationEnabled(it) },
+            onSelectCrossfadeSeconds = { app.playerController.setCrossfadeSeconds(it) },
         )
     }
 
@@ -2766,6 +3699,7 @@ private fun BiliPureRootShell(
             initialBaseUrl = deepSeekBaseUrl,
             initialModel = deepSeekModel,
             initialCustomModelId = deepSeekCustomModel,
+            loadProviderApiKey = { slot -> app.preferences.getAiProviderApiKey(slot) },
             deepSeekClient = app.deepSeekClient,
             onDismiss = { showDeepSeekConfig = false },
             onSave = { key, url, model, customId ->
@@ -2829,6 +3763,9 @@ private fun BiliPureRootShell(
                         },
                     )
                     res.onSuccess { done ->
+                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { app.musicBehaviorTracker.recordBehavior(targetTrack, MusicBehaviorType.MANUAL_DOWNLOAD) }
+                        }
                         localDownloadUi = LocalDownloadUiState(
                             trackTitle = titleStr,
                             formatLabel = done.format.label,
@@ -3058,4 +3995,26 @@ private fun BiliPureRootShell(
             },
         )
     }
+
+    AppUpdateDialogHost(
+        state = updateUiState,
+        onSelectVariant = { variant -> app.appUpdateManager.selectDialogVariant(variant) },
+        onSelectSource = { source -> app.appUpdateManager.selectDialogSource(source) },
+        onIgnoreVersion = { code -> app.appUpdateManager.ignoreVersion(code) },
+        onStartDownload = { info, variant, source ->
+            app.appUpdateManager.startDownloadAndInstall(info, variant, source)
+        },
+        onCancelDownload = { app.appUpdateManager.cancelDownload() },
+        onRetryManualCheck = { app.appUpdateManager.checkForUpdateManually() },
+        onOpenPermissionSettings = { app.appUpdateManager.openInstallPermissionSettings(context) },
+        onLaunchInstall = { apkFile, info, variant ->
+            app.appUpdateManager.launchSystemInstaller(context, apkFile, info, variant)
+        },
+        onOpenReleasesPage = { url -> app.appUpdateManager.openReleasesPage(context, url) },
+        onDismiss = { app.appUpdateManager.dismissDialog() },
+    )
+
+    KazumiCompanionSheet(
+        manager = app.kazumiCompanionManager,
+    )
 }

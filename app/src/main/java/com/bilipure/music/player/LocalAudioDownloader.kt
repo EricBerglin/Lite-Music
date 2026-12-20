@@ -169,7 +169,7 @@ class LocalAudioDownloader(
             }
 
             // 3. Export cleanly to phone's public Music/LiteMusic/ directory
-            onProgress("正在保存到手机 Music/LiteMusic…", 0.95f)
+            onProgress("正在保存到手机 Music/MikuMiku…", 0.95f)
             val safeTitle = effectiveTrack.effectiveTitle(cleanTitle)
                 .replace(Regex("""[\\/:*?"<>|]"""), " ")
                 .replace(Regex("\\s+"), " ")
@@ -196,7 +196,7 @@ class LocalAudioDownloader(
             Result.success(
                 LocalDownloadResult(
                     displayName = displayName,
-                    relativeFolder = "Music/LiteMusic",
+                    relativeFolder = "Music/MikuMiku",
                     actualQualityLabel = stream.qualityLabel,
                     format = format,
                     sizeBytes = savedSize,
@@ -224,9 +224,9 @@ class LocalAudioDownloader(
                 put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
                 put(MediaStore.Audio.Media.TITLE, title)
                 if (artist.isNotBlank()) put(MediaStore.Audio.Media.ARTIST, artist)
-                put(MediaStore.Audio.Media.ALBUM, "Lite Music")
+                put(MediaStore.Audio.Media.ALBUM, "MikuMiku")
                 put(MediaStore.Audio.Media.IS_MUSIC, 1)
-                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/LiteMusic")
+                put(MediaStore.Audio.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MUSIC}/MikuMiku")
                 put(MediaStore.Audio.Media.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values)
@@ -243,7 +243,7 @@ class LocalAudioDownloader(
             }
         } else {
             @Suppress("DEPRECATION")
-            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "LiteMusic")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC), "MikuMiku")
             dir.mkdirs()
             val outFile = File(dir, displayName)
             FileInputStream(sourceFile).use { input ->

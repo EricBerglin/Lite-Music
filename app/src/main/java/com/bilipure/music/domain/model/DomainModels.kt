@@ -246,26 +246,26 @@ enum class DeepSeekModel(
     V4_FLASH(
         id = "deepseek-flash",
         displayName = "DeepSeek-V4 Flash",
-        shortLabel = "V4 Flash",
-        subtitle = "V4.1-Flash · 极速 1M 上下文，适合批量匹配与识词",
+        shortLabel = "V4-flash",
+        subtitle = "V4.1-Flash · 极速 1M 上下文，适合高效分析与总结",
     ),
     V4_PRO(
         id = "deepseek-v4-pro",
         displayName = "DeepSeek-V4 Pro",
-        shortLabel = "V4 Pro",
-        subtitle = "V4-Pro 旗舰 · 深度推理与高阶品味，适合拓展与推荐",
-    ),
-    CHAT_V3(
-        id = "deepseek-chat",
-        displayName = "DeepSeek-V3 (Chat)",
-        shortLabel = "V3 Chat",
-        subtitle = "经典对话模型，轻量稳定",
+        shortLabel = "V4-pro",
+        subtitle = "V4-Pro 旗舰 · 深度推理与高阶理解，适合复杂剖析",
     ),
     REASONER_R1(
         id = "deepseek-reasoner",
         displayName = "DeepSeek-R1 (Reasoner)",
         shortLabel = "R1",
-        subtitle = "经典深度推理模型",
+        subtitle = "经典深度推理模型，擅长多步逻辑推演",
+    ),
+    CHAT_V3(
+        id = "deepseek-chat",
+        displayName = "DeepSeek-V3 (Chat)",
+        shortLabel = "V3",
+        subtitle = "经典对话模型，轻量稳定直答",
     );
 
     companion object {
@@ -543,6 +543,7 @@ enum class ArticleTopicTab(
     }
 }
 
+@Serializable
 data class BiliArticleItem(
     val id: Long,
     val title: String,
@@ -572,6 +573,8 @@ data class BiliArticleItem(
     val aiTag: String = "",
     // Non-blank when this item comes from Bilibili Space Dynamics (空间动态) instead of cv column
     val dynamicId: String = "",
+    // Non-blank when a forwarded dynamic references an original dynamic/article/video ID
+    val origContentId: String = "",
     val commentOid: Long = 0L,
     val commentType: Int = 12,
     val fullBodyText: String = "",
@@ -579,6 +582,8 @@ data class BiliArticleItem(
     val isDynamic: Boolean get() = dynamicId.isNotBlank()
     val effectiveCommentOid: Long get() = if (commentOid > 0L) commentOid else id
     val effectiveCommentType: Int get() = if (isDynamic && commentType > 0) commentType else 12
+    val canonicalRecId: String get() = dynamicId.ifBlank { id.toString() }
+    val secondaryRecId: String get() = origContentId.ifBlank { if (dynamicId.isNotBlank() && id > 0L) id.toString() else "" }
 }
 
 sealed class BiliArticleBlock {
@@ -644,6 +649,12 @@ enum class LittleTvTab(
             "宝藏 UP主 精选 视频",
         ),
     ),
+    FOLLOWING(
+        id = "following",
+        label = "关注UP",
+        regionRid = 0,
+        seedQueries = emptyList(),
+    ),
     ACG(
         id = "acg",
         label = "二次元",
@@ -663,7 +674,7 @@ enum class LittleTvTab(
         seedQueries = listOf(
             "知识 科普 深度讲解",
             "英语 学习 方法 干货",
-            "AI 工具 实战 效率 教程",
+            "效率 学习 方法 干货",
             "历史 人文 纪录片 解读",
             "硬核 科学 思维 公开课",
         ),
@@ -680,8 +691,45 @@ enum class LittleTvTab(
             "初音未来 翻调 精选 MV",
         ),
     ),
+    DANCE(
+        id = "dance",
+        label = "舞蹈",
+        regionRid = 129,
+        seedQueries = listOf(
+            "宅舞 翻跳 4K 纯享",
+            "中国舞 古典舞 惊艳 舞台",
+            "街舞 编舞 齐舞 现场",
+            "韩舞 KPOP 翻跳 精选",
+            "二次元 舞蹈 漫展 宅舞",
+        ),
+    ),
+    KICHIKU(
+        id = "kichiku",
+        label = "鬼畜",
+        regionRid = 119,
+        seedQueries = listOf(
+            "鬼畜调教 全明星 精选",
+            "人力VOCALOID 鬼畜 翻唱",
+            "鬼畜剧场 爆笑 名场面",
+            "鬼畜 音MAD 高能 混剪",
+            "经典 鬼畜 洗脑 整活",
+        ),
+    ),
+    AI_CONTENT(
+        id = "ai_content",
+        label = "AI内容",
+        regionRid = 188,
+        seedQueries = listOf(
+            "AI 大模型 最新前沿 实测",
+            "DeepSeek Claude GPT AI 教程",
+            "AI 绘画 视频生成 工作流",
+            "AI Agent 编程 实战 应用",
+            "人工智能 开源 模型 深度解析",
+        ),
+    ),
 }
 
+@Serializable
 data class BiliVideoItem(
     val bvid: String,
     val aid: Long = 0L,
@@ -698,12 +746,14 @@ data class BiliVideoItem(
     val durationSec: Int = 0,
     val viewCount: Long = 0L,
     val likeCount: Long = 0L,
+    val coinCount: Long = 0L,
     val replyCount: Long = 0L,
     val favoriteCount: Long = 0L,
     val publishTimeSec: Long = 0L,
     val tname: String = "",
     val aiTag: String = "",
     val isLiked: Boolean = false,
+    val isCoined: Boolean = false,
     val isFavorited: Boolean = false,
     val isAuthorFollowed: Boolean = false,
 ) {
@@ -784,6 +834,212 @@ data class DanmakuConfig(
     val opacity: Float = 0.85f,
     // 0.5f .. 2.0f (default 1.0f = 适中)
     val speedMultiplier: Float = 1.0f,
+)
+
+data class BiliVideoSubtitleLine(
+    val fromSec: Double,
+    val toSec: Double,
+    val content: String,
+)
+
+data class BiliVideoChapter(
+    val title: String,
+    val timestampSec: Int,
+)
+
+data class BiliVideoAiContext(
+    val bvid: String,
+    val title: String,
+    val authorName: String,
+    val durationSec: Int,
+    val desc: String = "",
+    val tname: String = "",
+    val tags: List<String> = emptyList(),
+    val officialSummary: String = "",
+    val chapters: List<BiliVideoChapter> = emptyList(),
+    val subtitles: List<BiliVideoSubtitleLine> = emptyList(),
+    val topComments: List<String> = emptyList(),
+    val sampledDanmakus: List<Pair<Int, String>> = emptyList(),
+) {
+    val sourceSummaryBadge: String
+        get() = when {
+            subtitles.isNotEmpty() && chapters.isNotEmpty() -> "已读取完整字幕与章节"
+            subtitles.isNotEmpty() -> "已读取视频字幕（${subtitles.size}句）"
+            officialSummary.isNotBlank() || chapters.isNotEmpty() -> "已读取视频大纲与分段"
+            sampledDanmakus.isNotEmpty() || topComments.isNotEmpty() -> "已读取简介、弹幕与热评"
+            else -> "基于视频基础信息"
+        }
+
+    fun formatTimestamp(sec: Int): String {
+        val safe = sec.coerceAtLeast(0)
+        val h = safe / 3600
+        val m = (safe % 3600) / 60
+        val s = safe % 60
+        return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%02d:%02d".format(m, s)
+    }
+
+    fun buildPromptContext(): String = buildString {
+        appendLine("【视频信息】")
+        appendLine("标题：$title")
+        if (authorName.isNotBlank()) appendLine("UP主：$authorName")
+        if (tname.isNotBlank()) appendLine("分区：$tname")
+        if (durationSec > 0) appendLine("总时长：${formatTimestamp(durationSec)}（共 ${durationSec} 秒）")
+        if (tags.isNotEmpty()) appendLine("标签：${tags.take(10).joinToString("、")}")
+        if (desc.isNotBlank()) appendLine("简介：${desc.replace("\n", " ").take(420)}")
+
+        if (officialSummary.isNotBlank()) {
+            appendLine("\n【官方内容概要】")
+            appendLine(officialSummary.take(650))
+        }
+
+        if (chapters.isNotEmpty()) {
+            appendLine("\n【视频章节与时间轴】")
+            chapters.take(24).forEach { ch ->
+                appendLine("[${formatTimestamp(ch.timestampSec)}] ${ch.title}")
+            }
+        }
+
+        if (subtitles.isNotEmpty()) {
+            appendLine("\n【视频真实字幕逐字稿（带时间轴）】")
+            // Sample evenly if transcript is very long so the entire video timeline is covered inside ~5200 chars
+            val maxChars = 5200
+            val sb = StringBuilder()
+            val step = if (subtitles.size > 160) (subtitles.size / 140).coerceAtLeast(1) else 1
+            var lastStampSec = -999
+            var idx = 0
+            while (idx < subtitles.size && sb.length < maxChars) {
+                val line = subtitles[idx]
+                val sec = line.fromSec.toInt().coerceAtLeast(0)
+                if (sec - lastStampSec >= 18 || idx == 0) {
+                    sb.append('[').append(formatTimestamp(sec)).append("] ")
+                    lastStampSec = sec
+                }
+                sb.append(line.content).append(' ')
+                idx += step
+            }
+            appendLine(sb.toString().trim())
+        }
+
+        if (sampledDanmakus.isNotEmpty()) {
+            appendLine("\n【高能弹幕时间点参考】")
+            sampledDanmakus.take(36).forEach { (sec, text) ->
+                appendLine("[${formatTimestamp(sec)}] $text")
+            }
+        }
+
+        if (topComments.isNotEmpty()) {
+            appendLine("\n【评论区高赞讨论】")
+            topComments.take(8).forEachIndexed { i, c ->
+                appendLine("${i + 1}. ${c.replace("\n", " ").take(140)}")
+            }
+        }
+    }
+}
+
+data class VideoAiChatMessage(
+    val id: Long,
+    val isUser: Boolean,
+    val text: String,
+    val modelLabel: String = "",
+    val relatedVideos: List<BiliVideoItem> = emptyList(),
+    val isError: Boolean = false,
+)
+
+enum class VideoAiThinkingDepth(
+    val id: String,
+    val shortLabel: String,
+    val label: String,
+    val badge: String,
+    val description: String,
+    val deepSeekEffort: String,
+    val standardEffort: String,
+    val maxTokens: Int,
+) {
+    LOW(
+        id = "low",
+        shortLabel = "低",
+        label = "低深度",
+        badge = "低 · 快速",
+        description = "低思考预算，优先响应速度，精炼提炼核心结论",
+        deepSeekEffort = "low",
+        standardEffort = "low",
+        maxTokens = 1600,
+    ),
+    MEDIUM(
+        id = "medium",
+        shortLabel = "中",
+        label = "中深度",
+        badge = "中 · 均衡",
+        description = "中等思考预算，兼顾分析深度与速度，适合日常总结与追问",
+        deepSeekEffort = "medium",
+        standardEffort = "medium",
+        maxTokens = 2800,
+    ),
+    HIGH(
+        id = "high",
+        shortLabel = "高",
+        label = "高深度",
+        badge = "高 · 深度",
+        description = "最高思考预算，结合字幕、弹幕与热评系统拆解深层逻辑与细节",
+        deepSeekEffort = "max",
+        standardEffort = "high",
+        maxTokens = 4800,
+    );
+
+    companion object {
+        fun fromId(id: String?): VideoAiThinkingDepth = when (id?.trim()?.lowercase()) {
+            "low", "fast" -> LOW
+            "medium", "balanced" -> MEDIUM
+            "high", "deep" -> HIGH
+            else -> MEDIUM
+        }
+    }
+}
+
+data class BiliVideoFavFolderOption(
+    val mediaId: Long,
+    val title: String,
+    val mediaCount: Int = 0,
+    val isPrivate: Boolean = false,
+    val containsVideo: Boolean = false,
+)
+
+data class BiliUserProfileMeta(
+    val mid: Long,
+    val name: String = "",
+    val avatarUrl: String = "",
+    val pendantUrl: String = "",
+    val level: Int = 0,
+    val officialType: Int = -1,
+    val sign: String = "",
+    val followerCount: Long = 0L,
+    val followingCount: Long = 0L,
+)
+
+data class BiliWatchHistoryItem(
+    val video: BiliVideoItem,
+    val progressSec: Int = 0,
+    val viewAtSec: Long = 0L,
+    val business: String = "archive",
+)
+
+data class BiliWatchHistoryPage(
+    val items: List<BiliWatchHistoryItem>,
+    val nextMax: Long = 0L,
+    val nextViewAt: Long = 0L,
+    val nextBusiness: String = "",
+    val hasMore: Boolean = false,
+)
+
+data class BiliFavArticlePage(
+    val items: List<BiliArticleItem>,
+    val hasMore: Boolean = false,
+)
+
+data class BiliFollowingVideoPage(
+    val videos: List<BiliVideoItem>,
+    val nextOffset: String = "",
+    val hasMore: Boolean = false,
 )
 
 

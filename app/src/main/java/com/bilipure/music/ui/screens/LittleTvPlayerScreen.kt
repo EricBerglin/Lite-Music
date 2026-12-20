@@ -22,11 +22,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,15 +47,22 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AspectRatio
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
@@ -68,6 +79,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -81,9 +93,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,12 +106,15 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -115,24 +132,39 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import coil.compose.AsyncImage
+import com.bilipure.music.core.ai.BiliAiMusicService
 import com.bilipure.music.core.network.BiliApiService
 import com.bilipure.music.core.network.BiliHttpClient
+import com.bilipure.music.core.preload.ContentReserveManager
+import com.bilipure.music.core.preload.PreloadPriority
+import com.bilipure.music.core.recommend.RecBehaviorType
+import com.bilipure.music.core.recommend.RecContentType
 import com.bilipure.music.core.storage.AppPreferences
 import com.bilipure.music.core.util.Formatters
 import com.bilipure.music.domain.model.BiliComment
+import com.bilipure.music.core.video.VideoPlaybackPositionStore
 import com.bilipure.music.domain.model.BiliDanmakuItem
+import com.bilipure.music.domain.model.BiliVideoAiContext
+import com.bilipure.music.domain.model.BiliVideoFavFolderOption
 import com.bilipure.music.domain.model.BiliVideoItem
 import com.bilipure.music.domain.model.BiliVideoQualityOption
 import com.bilipure.music.domain.model.CommentSortMode
 import com.bilipure.music.domain.model.Track
+import com.bilipure.music.domain.model.VideoAiChatMessage
 import com.bilipure.music.domain.model.VideoAspectMode
+import com.bilipure.music.player.LocalVideoDownloader
+import com.bilipure.music.player.LocalVideoKind
+import com.bilipure.music.ui.components.BiliCoinBurstIcon
 import com.bilipure.music.ui.components.BiliDanmakuOverlay
 import com.bilipure.music.ui.components.BiliLikeBurstIcon
 import com.bilipure.music.ui.components.DanmakuSettingsContent
+import com.bilipure.music.ui.components.DeepSeekVideoAiSheet
 import com.bilipure.music.ui.components.VideoAspectRatioContent
 import com.bilipure.music.ui.components.VideoCommentsSheet
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
@@ -151,13 +183,17 @@ import kotlinx.coroutines.launch
  *   -> Related Bilibili Videos feed underneath (tap any video to switch seamlessly).
  */
 @OptIn(UnstableApi::class)
-@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LittleTvPlayerScreen(
     initialVideo: BiliVideoItem,
     biliHttp: BiliHttpClient,
     biliApi: BiliApiService,
+    aiMusicService: BiliAiMusicService,
     preferences: AppPreferences,
+    reserveManager: ContentReserveManager? = null,
+    isDeepSeekConfigured: Boolean,
+    onOpenDeepSeekConfig: () -> Unit,
     onPauseBackgroundMusic: () -> Unit,
     onPlayAudioOnly: (Track) -> Unit,
     onOpenAuthorProfile: (Long) -> Unit,
@@ -174,10 +210,29 @@ fun LittleTvPlayerScreen(
     val aspectMode by preferences.videoAspectMode.collectAsState()
     val danmakuConfig by preferences.danmakuConfig.collectAsState()
 
-    val pageBg = if (palette.isDark) palette.bgCanvas else Color.White
-    val biliPink = Color(0xFFFB7299)
+    val pageBg = palette.feedPageBg
+    val biliPink = palette.brandAccent
 
     var video by remember(initialVideo.bvid) { mutableStateOf(initialVideo) }
+    val videoBackStack = remember(initialVideo.bvid) { mutableStateListOf<BiliVideoItem>() }
+    val portraitListState = rememberLazyListState()
+
+    fun navigateToRelatedVideo(nextVideo: BiliVideoItem) {
+        if (nextVideo.bvid == video.bvid) return
+        videoBackStack.add(video)
+        video = nextVideo
+        scope.launch { runCatching { portraitListState.scrollToItem(0) } }
+    }
+
+    fun handleNavigateBack() {
+        if (videoBackStack.isNotEmpty()) {
+            val prevVideo = videoBackStack.removeAt(videoBackStack.lastIndex)
+            video = prevVideo
+            scope.launch { runCatching { portraitListState.scrollToItem(0) } }
+        } else {
+            onBack()
+        }
+    }
     var qualityOptions by remember { mutableStateOf<List<BiliVideoQualityOption>>(emptyList()) }
     var activeQualityIdx by remember { mutableIntStateOf(0) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
@@ -199,20 +254,82 @@ fun LittleTvPlayerScreen(
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragFraction by remember { mutableFloatStateOf(0f) }
 
+    // P0 Video Playback Priority: pause background preloads during resolve/buffer/seek, allow idle refills once stably playing!
+    LaunchedEffect(isResolving, isBuffering, isDraggingSlider, isPlaying) {
+        val busy = isResolving || isBuffering || isDraggingSlider
+        reserveManager?.scheduler?.setVideoPlaybackBusy(busy)
+        if (!busy && isPlaying) {
+            delay(3_500L)
+            if (!isResolving && !isBuffering && !isDraggingSlider && isPlaying) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    reserveManager?.maybeScheduleVideoRefill(
+                        com.bilipure.music.domain.model.LittleTvTab.HOME,
+                        priority = PreloadPriority.P4_SECONDARY_FEEDS,
+                    )
+                }
+            }
+        }
+    }
+    DisposableEffect(reserveManager) {
+        onDispose {
+            reserveManager?.scheduler?.setVideoPlaybackBusy(false)
+        }
+    }
+
     var showControls by remember { mutableStateOf(true) }
+    var isLongPressBoosting by remember { mutableStateOf(false) }
+    var doubleTapFlashIsPlay by remember { mutableStateOf<Boolean?>(null) }
+    var doubleTapFlashSeq by remember { mutableIntStateOf(0) }
     var expandDesc by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showAspectSheet by remember { mutableStateOf(false) }
     var showDanmakuSheet by remember { mutableStateOf(false) }
+    var showCoinSheet by remember { mutableStateOf(false) }
+    var showFavFolderSheet by remember { mutableStateOf(false) }
+    var coinBurstSignal by remember { mutableIntStateOf(0) }
+    var showAiSheet by remember { mutableStateOf(false) }
+    val aiModel by preferences.videoAiModel.collectAsState()
+    val aiThinkingDepth by preferences.videoAiThinkingDepth.collectAsState()
+    var showDownloadSheet by remember { mutableStateOf(false) }
+    var showReportSheet by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
     var showCommentsSheet by remember { mutableStateOf(false) }
+
+    // Local Video Downloader state (MP4 full / video-only / audio M4A / cover JPG)
+    val videoDownloader = remember(context, biliHttp) { LocalVideoDownloader(context.applicationContext, biliHttp) }
+    var isVideoDownloading by remember { mutableStateOf(false) }
+    var videoDownloadStage by remember { mutableStateOf("") }
+    var videoDownloadProgress by remember { mutableFloatStateOf(0f) }
+    var videoDownloadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     var previewComment by remember { mutableStateOf<BiliComment?>(null) }
     var totalComments by remember { mutableLongStateOf(initialVideo.replyCount) }
     var relatedVideos by remember { mutableStateOf<List<BiliVideoItem>>(emptyList()) }
     var isLiking by remember { mutableStateOf(false) }
+    var isCoining by remember { mutableStateOf(false) }
     var isSavingFav by remember { mutableStateOf(false) }
     var isFollowing by remember { mutableStateOf(false) }
+
+    // DeepSeek Video Intelligence state (per-video grounded transcript/chapter context + multi-turn chat)
+    var videoAiContext by remember { mutableStateOf<BiliVideoAiContext?>(null) }
+    var isPreparingAiContext by remember { mutableStateOf(false) }
+    var aiStarterQuestions by remember {
+        mutableStateOf(
+            listOf(
+                "这个视频的核心观点和结论是什么？",
+                "视频里提到了哪些关键细节或案例？",
+                "这个视频最值得关注的核心看点是什么？",
+            )
+        )
+    }
+    var aiMessages by remember { mutableStateOf<List<VideoAiChatMessage>>(emptyList()) }
+    var isAiThinking by remember { mutableStateOf(false) }
+    var aiMsgIdSeq by remember { mutableLongStateOf(1L) }
+    var aiRequestJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var activeOption by remember { mutableStateOf<BiliVideoQualityOption?>(null) }
+    var mirrorAttemptIdx by remember { mutableIntStateOf(0) }
+    var html5FallbackTried by remember { mutableStateOf(false) }
+    var errorRecoveryJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
 
     // Pause Lite Music background player as soon as Little TV video player opens
     LaunchedEffect(Unit) {
@@ -228,10 +345,63 @@ fun LittleTvPlayerScreen(
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
-        ExoPlayer.Builder(context)
+        // Low-latency first-frame LoadControl + 5s back-buffer for instant short rewind
+        val videoLoadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                /* minBufferMs = */ 15_000,
+                /* maxBufferMs = */ 60_000,
+                /* bufferForPlaybackMs = */ 800,
+                /* bufferForPlaybackAfterRebufferMs = */ 1_800,
+            )
+            .setBackBuffer(5_000, true)
+            .build()
+        // Hardware decoder priority with automatic software fallback if a device codec fails
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+        ExoPlayer.Builder(context, renderersFactory)
+            .setLoadControl(videoLoadControl)
             .setAudioAttributes(attrs, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
+    }
+
+    fun prepareOption(
+        opt: BiliVideoQualityOption,
+        seekPositionMs: Long = 0L,
+        mirrorIndex: Int = 0,
+    ) {
+        activeOption = opt
+        mirrorAttemptIdx = mirrorIndex
+        streamError = null
+        isBuffering = true
+        val videoCandidates = (listOf(opt.videoUrl) + opt.videoBackups).filter { it.isNotBlank() }.distinct()
+        val audioCandidates = (listOf(opt.audioUrl) + opt.audioBackups).filter { it.isNotBlank() }.distinct()
+        val chosenVideoUrl = videoCandidates.getOrElse(mirrorIndex.coerceAtMost(videoCandidates.lastIndex.coerceAtLeast(0))) { opt.videoUrl }
+        val chosenAudioUrl = if (audioCandidates.isEmpty()) "" else {
+            audioCandidates.getOrElse(mirrorIndex.coerceAtMost(audioCandidates.lastIndex)) { opt.audioUrl }
+        }
+        val mediaSource = if (opt.isMuxedDurl || chosenAudioUrl.isBlank()) {
+            ProgressiveMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(MediaItem.fromUri(chosenVideoUrl))
+        } else {
+            val vSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(MediaItem.fromUri(chosenVideoUrl))
+            val aSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+                .createMediaSource(MediaItem.fromUri(chosenAudioUrl))
+            MergingMediaSource(true, vSource, aSource)
+        }
+        exoPlayer.setMediaSource(mediaSource)
+        exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
+        exoPlayer.prepare()
+        val effectiveSeekMs = if (seekPositionMs > 0L) {
+            seekPositionMs
+        } else {
+            VideoPlaybackPositionStore.get(video.bvid, video.cid)
+        }
+        if (effectiveSeekMs > 0L) {
+            exoPlayer.seekTo(effectiveSeekMs)
+        }
+        exoPlayer.playWhenReady = true
     }
 
     // Keep screen awake while watching video & clean up orientation/player on exit
@@ -256,12 +426,55 @@ fun LittleTvPlayerScreen(
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
+                val resumePos = exoPlayer.currentPosition.coerceAtLeast(positionMs).coerceAtLeast(0L)
+                val curOpt = activeOption ?: qualityOptions.getOrNull(activeQualityIdx)
+                if (curOpt != null) {
+                    val maxMirrors = maxOf(
+                        (listOf(curOpt.videoUrl) + curOpt.videoBackups).filter { it.isNotBlank() }.distinct().size,
+                        (listOf(curOpt.audioUrl) + curOpt.audioBackups).filter { it.isNotBlank() }.distinct().size,
+                    )
+                    // Tier 1: Auto-rotate to next CDN mirror (e.g. switch from mainland UPOS -> Akamai overseas CDN!)
+                    if (mirrorAttemptIdx + 1 < maxMirrors) {
+                        prepareOption(curOpt, seekPositionMs = resumePos, mirrorIndex = mirrorAttemptIdx + 1)
+                        return
+                    }
+                    // Tier 2: Step down to next available lower quality stream
+                    val nextQIdx = activeQualityIdx + 1
+                    if (nextQIdx in qualityOptions.indices) {
+                        activeQualityIdx = nextQIdx
+                        prepareOption(qualityOptions[nextQIdx], seekPositionMs = resumePos, mirrorIndex = 0)
+                        return
+                    }
+                }
+                // Tier 3: Overseas-safe single-stream HTML5 MP4 (`durl`) fallback
+                if (!html5FallbackTried) {
+                    html5FallbackTried = true
+                    isBuffering = true
+                    errorRecoveryJob?.cancel()
+                    errorRecoveryJob = scope.launch {
+                        val fallbackOpt = biliApi.resolveVideoHtml5Fallback(video.bvid, video.cid)
+                        if (fallbackOpt != null) {
+                            prepareOption(fallbackOpt, seekPositionMs = resumePos, mirrorIndex = 0)
+                        } else {
+                            isBuffering = false
+                            streamError = "视频流播放失败（${error.errorCodeName}），可切换清晰度重试"
+                        }
+                    }
+                    return
+                }
                 isBuffering = false
                 streamError = "视频流播放失败（${error.errorCodeName}），可切换清晰度重试"
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
+            VideoPlaybackPositionStore.save(
+                bvid = video.bvid,
+                cid = video.cid,
+                positionMs = exoPlayer.currentPosition.coerceAtLeast(positionMs),
+                durationMs = exoPlayer.duration.coerceAtLeast(durationMs),
+            )
+            errorRecoveryJob?.cancel()
             exoPlayer.removeListener(listener)
             exoPlayer.release()
             hostActivity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -286,34 +499,26 @@ fun LittleTvPlayerScreen(
         }
     }
 
-    fun prepareOption(opt: BiliVideoQualityOption, seekPositionMs: Long = 0L) {
-        streamError = null
-        isBuffering = true
-        val mediaSource = if (opt.isMuxedDurl || opt.audioUrl.isBlank()) {
-            ProgressiveMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri(opt.videoUrl))
-        } else {
-            val vSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri(opt.videoUrl))
-            val aSource = ProgressiveMediaSource.Factory(dataSourceFactory)
-                .createMediaSource(MediaItem.fromUri(opt.audioUrl))
-            MergingMediaSource(true, vSource, aSource)
-        }
-        exoPlayer.setMediaSource(mediaSource)
-        exoPlayer.playbackParameters = PlaybackParameters(playbackSpeed)
-        exoPlayer.prepare()
-        if (seekPositionMs > 0L) {
-            exoPlayer.seekTo(seekPositionMs)
-        }
-        exoPlayer.playWhenReady = true
-    }
-
     // Load video detail, DASH streams, preview comment & related videos whenever bvid changes
     LaunchedEffect(video.bvid) {
         isResolving = true
         streamError = null
         qualityOptions = emptyList()
+        activeOption = null
+        mirrorAttemptIdx = 0
+        html5FallbackTried = false
+        errorRecoveryJob?.cancel()
+        aiRequestJob?.cancel()
         danmakuList = emptyList()
+        videoAiContext = null
+        isPreparingAiContext = false
+        aiMessages = emptyList()
+        isAiThinking = false
+        aiStarterQuestions = listOf(
+            "这个视频的核心观点和结论是什么？",
+            "视频里提到了哪些关键细节或案例？",
+            "这个视频最值得关注的核心看点是什么？",
+        )
         videoWidthPx = 0
         videoHeightPx = 0
         videoNaturalRatio = 16f / 9f
@@ -375,6 +580,161 @@ fun LittleTvPlayerScreen(
         }
     }
 
+    // Lazily gather full video transcript, official chapters, tags, danmaku & hot comments when AI sheet opens
+    LaunchedEffect(showAiSheet, video.bvid, video.cid) {
+        if (!showAiSheet) return@LaunchedEffect
+        val targetBvid = video.bvid
+        if (videoAiContext?.bvid == targetBvid) return@LaunchedEffect
+        isPreparingAiContext = true
+        val ctx = runCatching {
+            biliApi.getVideoAiContext(video = video, danmakus = danmakuList)
+        }.getOrElse {
+            BiliVideoAiContext(
+                bvid = video.bvid,
+                title = video.title,
+                authorName = video.authorName,
+                durationSec = video.durationSec,
+                desc = video.desc,
+                tname = video.tname,
+            )
+        }
+        if (video.bvid == targetBvid) {
+            videoAiContext = ctx
+            isPreparingAiContext = false
+            val generated = runCatching { aiMusicService.generateVideoStarterQuestions(ctx) }.getOrNull()
+            if (video.bvid == targetBvid && !generated.isNullOrEmpty()) {
+                aiStarterQuestions = generated
+            }
+        }
+    }
+
+    fun submitVideoAiQuestion(question: String, isSummary: Boolean) {
+        val clean = question.trim()
+        if (clean.isBlank() || isAiThinking) return
+        val targetBvid = video.bvid
+        val userMsg = VideoAiChatMessage(id = aiMsgIdSeq++, isUser = true, text = clean)
+        val historySnapshot = aiMessages
+        aiMessages = aiMessages + userMsg
+        isAiThinking = true
+        aiRequestJob?.cancel()
+        aiRequestJob = scope.launch {
+            val ctx = videoAiContext?.takeIf { it.bvid == targetBvid } ?: run {
+                isPreparingAiContext = true
+                val loaded = runCatching {
+                    biliApi.getVideoAiContext(video = video, danmakus = danmakuList)
+                }.getOrElse {
+                    BiliVideoAiContext(
+                        bvid = video.bvid,
+                        title = video.title,
+                        authorName = video.authorName,
+                        durationSec = video.durationSec,
+                        desc = video.desc,
+                        tname = video.tname,
+                    )
+                }
+                if (video.bvid == targetBvid) {
+                    videoAiContext = loaded
+                    isPreparingAiContext = false
+                }
+                loaded
+            }
+            val activeModelSnapshot = aiModel
+            val activeDepthSnapshot = aiThinkingDepth
+            val result = runCatching {
+                aiMusicService.askAboutVideo(
+                    ctx = ctx,
+                    history = historySnapshot,
+                    question = clean,
+                    isSummaryRequest = isSummary,
+                    model = activeModelSnapshot,
+                    thinkingDepth = activeDepthSnapshot,
+                )
+            }
+            if (video.bvid == targetBvid) {
+                result.onSuccess { answer ->
+                    aiMessages = aiMessages + VideoAiChatMessage(
+                        id = aiMsgIdSeq++,
+                        isUser = false,
+                        text = answer,
+                        modelLabel = "${activeModelSnapshot.shortLabel} · 深度${activeDepthSnapshot.shortLabel}",
+                    )
+                }.onFailure { err ->
+                    aiMessages = aiMessages + VideoAiChatMessage(
+                        id = aiMsgIdSeq++,
+                        isUser = false,
+                        text = err.message ?: "DeepSeek 分析失败，请检查网络或 API Key 后重试",
+                        modelLabel = "${activeModelSnapshot.shortLabel} · 深度${activeDepthSnapshot.shortLabel}",
+                        isError = true,
+                    )
+                }
+                isAiThinking = false
+            }
+        }
+    }
+
+    fun recommendRelatedViaAi() {
+        if (isAiThinking) return
+        val targetBvid = video.bvid
+        aiMessages = aiMessages + VideoAiChatMessage(
+            id = aiMsgIdSeq++,
+            isUser = true,
+            text = "推荐相关内容",
+        )
+        isAiThinking = true
+        aiRequestJob?.cancel()
+        aiRequestJob = scope.launch {
+            val rels = relatedVideos.ifEmpty {
+                runCatching { biliApi.getRelatedVideos(targetBvid).filterNot { it.bvid == targetBvid }.take(6) }
+                    .getOrDefault(emptyList())
+            }.take(4)
+            val ctx = videoAiContext?.takeIf { it.bvid == targetBvid }
+                ?: BiliVideoAiContext(
+                    bvid = video.bvid,
+                    title = video.title,
+                    authorName = video.authorName,
+                    durationSec = video.durationSec,
+                    desc = video.desc,
+                    tname = video.tname,
+                )
+            val activeModelSnapshot = aiModel
+            val activeDepthSnapshot = aiThinkingDepth
+            val replyText = if (isDeepSeekConfigured) {
+                val relBrief = rels.mapIndexed { idx, r ->
+                    "${idx + 1}. 《${r.title}》（UP主：${r.authorName}）"
+                }.joinToString("\n")
+                val prompt = if (relBrief.isNotBlank()) {
+                    "基于当前视频主题，用 2~3 句简短推荐语介绍下面这些相关延伸内容，并给出 2 个值得继续探索的关键词：\n$relBrief"
+                } else {
+                    "基于当前视频主题，推荐 3 个观众可能会喜欢的延伸方向或搜索关键词，并简述理由。"
+                }
+                runCatching {
+                    aiMusicService.askAboutVideo(
+                        ctx = ctx,
+                        history = emptyList(),
+                        question = prompt,
+                        isSummaryRequest = false,
+                        model = activeModelSnapshot,
+                        thinkingDepth = activeDepthSnapshot,
+                    )
+                }.getOrElse {
+                    "为你精选了与《${video.title}》主题相关的延伸视频，点击下方卡片即可直接切换观看："
+                }
+            } else {
+                "为你整理了与当前视频主题相近的 B 站相关推荐，点击下方视频卡片可直接切换播放："
+            }
+            if (video.bvid == targetBvid) {
+                aiMessages = aiMessages + VideoAiChatMessage(
+                    id = aiMsgIdSeq++,
+                    isUser = false,
+                    text = replyText,
+                    modelLabel = if (isDeepSeekConfigured) "${activeModelSnapshot.shortLabel} · 深度${activeDepthSnapshot.shortLabel}" else "",
+                    relatedVideos = rels,
+                )
+                isAiThinking = false
+            }
+        }
+    }
+
     // Progress ticker + auto-hide overlay controls after 3.5s while playing
     LaunchedEffect(exoPlayer) {
         while (isActive) {
@@ -386,12 +746,84 @@ fun LittleTvPlayerScreen(
             delay(350L)
         }
     }
+
+    // Sync video watch history & exact progress back to Bilibili cloud (/x/v2/history/report)
+    LaunchedEffect(video.bvid, video.aid, video.cid) {
+        val aid = video.aid
+        val cid = video.cid
+        if (aid <= 0L || cid <= 0L) return@LaunchedEffect
+        // Report initial entry immediately so even brief watches appear in Bilibili watch history
+        val initSec = (exoPlayer.currentPosition / 1000L).toInt().coerceAtLeast(1)
+        biliApi.reportVideoWatchProgress(aid = aid, cid = cid, progressSec = initSec)
+        while (isActive) {
+            delay(15_000L)
+            if (exoPlayer.isPlaying) {
+                val curMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                val durMs = exoPlayer.duration.takeIf { it > 0L } ?: (video.durationSec * 1000L)
+                val reportSec = if (durMs > 5_000L && curMs >= durMs - 2_000L) {
+                    -1
+                } else {
+                    (curMs / 1000L).toInt().coerceAtLeast(1)
+                }
+                biliApi.reportVideoWatchProgress(aid = aid, cid = cid, progressSec = reportSec)
+            }
+        }
+    }
+    DisposableEffect(video.bvid, video.aid, video.cid) {
+        val bvidSnap = video.bvid
+        val titleSnap = video.title
+        val authorMidSnap = video.authorMid
+        val catSnap = video.tname
+        val coverSnap = video.coverUrl
+        val durSecSnap = video.durationSec
+        val aid = video.aid
+        val cid = video.cid
+        val fallbackDurMs = (video.durationSec * 1000L).coerceAtLeast(0L)
+        onDispose {
+            val curMs = runCatching { exoPlayer.currentPosition }.getOrDefault(positionMs).coerceAtLeast(0L)
+            aiMusicService.recommendationEngine.recordVideoWatchProgress(
+                bvid = bvidSnap,
+                title = titleSnap,
+                authorMid = authorMidSnap,
+                category = catSnap,
+                coverUrl = coverSnap,
+                durationSec = durSecSnap,
+                watchedMs = curMs,
+            )
+            if (aid > 0L && cid > 0L) {
+                val durMs = runCatching { exoPlayer.duration }.getOrDefault(durationMs).takeIf { it > 0L } ?: fallbackDurMs
+                val finalSec = if (durMs > 5_000L && curMs >= durMs - 2_000L) {
+                    -1
+                } else {
+                    (curMs / 1000L).toInt().coerceAtLeast(1)
+                }
+                kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+                    biliApi.reportVideoWatchProgress(aid = aid, cid = cid, progressSec = finalSec)
+                }
+            }
+        }
+    }
     LaunchedEffect(showControls, isPlaying, isDraggingSlider, showDanmakuSheet, showAspectSheet, showQualitySheet) {
         if (showControls && isPlaying && !isDraggingSlider && !showDanmakuSheet && !showAspectSheet && !showQualitySheet) {
             delay(3600L)
             showControls = false
         }
     }
+    LaunchedEffect(doubleTapFlashSeq) {
+        if (doubleTapFlashSeq > 0) {
+            delay(560L)
+            doubleTapFlashIsPlay = null
+        }
+    }
+
+    val latestPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+    val latestIsLandscape by rememberUpdatedState(isLandscape)
+    val latestHasLandscapeDrawer by rememberUpdatedState(showDanmakuSheet || showAspectSheet || showQualitySheet)
+    val latestDurationMs by rememberUpdatedState(durationMs)
+    var isGestureSeeking by remember { mutableStateOf(false) }
+    var gestureSeekStartMs by remember { mutableLongStateOf(0L) }
+    var gestureSeekTargetMs by remember { mutableLongStateOf(0L) }
+    var gestureSeekAccumPx by remember { mutableFloatStateOf(0f) }
 
     BackHandler {
         when {
@@ -399,7 +831,7 @@ fun LittleTvPlayerScreen(
             showAspectSheet -> showAspectSheet = false
             showQualitySheet -> showQualitySheet = false
             isLandscape -> hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-            else -> onBack()
+            else -> handleNavigateBack()
         }
     }
 
@@ -425,17 +857,90 @@ fun LittleTvPlayerScreen(
                 )
                 .background(Color.Black)
                 .clipToBounds()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) {
-                    if (isLandscape && (showDanmakuSheet || showAspectSheet || showQualitySheet)) {
-                        showDanmakuSheet = false
-                        showAspectSheet = false
-                        showQualitySheet = false
-                    } else {
-                        showControls = !showControls
-                    }
+                .pointerInput(exoPlayer) {
+                    detectTapGestures(
+                        onPress = {
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                if (isLongPressBoosting) {
+                                    isLongPressBoosting = false
+                                    exoPlayer.playbackParameters = PlaybackParameters(latestPlaybackSpeed)
+                                }
+                            }
+                        },
+                        onTap = {
+                            if (latestIsLandscape && latestHasLandscapeDrawer) {
+                                showDanmakuSheet = false
+                                showAspectSheet = false
+                                showQualitySheet = false
+                            } else {
+                                showControls = !showControls
+                            }
+                        },
+                        onDoubleTap = {
+                            if (latestIsLandscape && latestHasLandscapeDrawer) {
+                                showDanmakuSheet = false
+                                showAspectSheet = false
+                                showQualitySheet = false
+                            } else {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                if (exoPlayer.isPlaying) {
+                                    exoPlayer.pause()
+                                    doubleTapFlashIsPlay = false
+                                } else {
+                                    exoPlayer.play()
+                                    doubleTapFlashIsPlay = true
+                                }
+                                doubleTapFlashSeq++
+                            }
+                        },
+                        onLongPress = {
+                            if (!(latestIsLandscape && latestHasLandscapeDrawer)) {
+                                if (!exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
+                                    exoPlayer.play()
+                                }
+                                isLongPressBoosting = true
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                exoPlayer.playbackParameters = PlaybackParameters(1.5f)
+                            }
+                        },
+                    )
+                }
+                .pointerInput(exoPlayer) {
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            val totalDur = exoPlayer.duration.takeIf { it > 0L } ?: latestDurationMs
+                            if (!isLongPressBoosting && !(latestIsLandscape && latestHasLandscapeDrawer) && totalDur > 0L) {
+                                isGestureSeeking = true
+                                val start = exoPlayer.currentPosition.coerceIn(0L, totalDur)
+                                gestureSeekStartMs = start
+                                gestureSeekTargetMs = start
+                                gestureSeekAccumPx = 0f
+                            }
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            if (!isGestureSeeking) return@detectHorizontalDragGestures
+                            val totalDur = exoPlayer.duration.takeIf { it > 0L } ?: latestDurationMs
+                            if (totalDur <= 0L) return@detectHorizontalDragGestures
+                            change.consume()
+                            gestureSeekAccumPx += dragAmount
+                            val widthPx = size.width.toFloat().coerceAtLeast(300f)
+                            val fullSwipeMs = totalDur.coerceAtMost(120_000L).coerceAtLeast(30_000L)
+                            val deltaMs = ((gestureSeekAccumPx / widthPx) * fullSwipeMs).toLong()
+                            gestureSeekTargetMs = (gestureSeekStartMs + deltaMs).coerceIn(0L, totalDur)
+                        },
+                        onDragEnd = {
+                            if (isGestureSeeking) {
+                                exoPlayer.seekTo(gestureSeekTargetMs)
+                                positionMs = gestureSeekTargetMs
+                                isGestureSeeking = false
+                            }
+                        },
+                        onDragCancel = {
+                            isGestureSeeking = false
+                        },
+                    )
                 },
             contentAlignment = Alignment.Center,
         ) {
@@ -504,6 +1009,121 @@ fun LittleTvPlayerScreen(
                 isLandscape = isLandscape,
                 modifier = Modifier.fillMaxSize(),
             )
+
+            // Long-Press 3.0x Speed Indicator Pill (top center, Bilibili style!)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isLongPressBoosting,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = if (isLandscape) 18.dp else 10.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xBA111318))
+                        .border(0.8.dp, biliPink.copy(alpha = 0.65f), RoundedCornerShape(50))
+                        .padding(horizontal = 12.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FastForward,
+                        contentDescription = null,
+                        tint = biliPink,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "1.5x 倍速播放中",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
+
+            // Horizontal Swipe Seek Preview HUD (center floating pill while dragging left/right)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isGestureSeeking && durationMs > 0L,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                val deltaSec = ((gestureSeekTargetMs - gestureSeekStartMs) / 1000L).toInt()
+                val deltaLabel = when {
+                    deltaSec > 0 -> "+${deltaSec}s"
+                    deltaSec < 0 -> "${deltaSec}s"
+                    else -> "0s"
+                }
+                val seekFraction = if (durationMs > 0L) {
+                    (gestureSeekTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                } else 0f
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color(0xC4111318))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "${formatVideoDuration((gestureSeekTargetMs / 1000L).toInt())} / ${formatVideoDuration((durationMs / 1000L).toInt())}",
+                            color = Color.White,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = deltaLabel,
+                            color = biliPink,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(126.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.28f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(seekFraction)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(50))
+                                .background(biliPink),
+                        )
+                    }
+                }
+            }
+
+            // Double-Tap Play / Pause Center Flash Feedback
+            androidx.compose.animation.AnimatedVisibility(
+                visible = doubleTapFlashIsPlay != null && !showControls,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.Center),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(56.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x88000000)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (doubleTapFlashIsPlay == true) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+            }
 
             // Loading / Error states
             if ((isResolving || isBuffering) && streamError == null) {
@@ -587,7 +1207,7 @@ fun LittleTvPlayerScreen(
                                         if (isLandscape) {
                                             hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                                         } else {
-                                            onBack()
+                                            handleNavigateBack()
                                         }
                                     },
                                 contentAlignment = Alignment.Center,
@@ -773,71 +1393,48 @@ fun LittleTvPlayerScreen(
                         }
                     }
 
-                    // Center controls: -10s | Play/Pause | +10s
-                    Row(
-                        modifier = Modifier.align(Alignment.Center),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(30.dp),
+                    // Center control: clean Play/Pause button (horizontal swipe adjusts progress)
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x66000000))
+                            .clickable {
+                                if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                            },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x40000000))
-                                .clickable {
-                                    exoPlayer.seekTo((exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Replay10, contentDescription = "后退10秒", tint = Color.White, modifier = Modifier.size(24.dp))
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x66000000))
-                                .clickable {
-                                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isPlaying) "暂停" else "播放",
-                                tint = Color.White,
-                                modifier = Modifier.size(32.dp),
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(Color(0x40000000))
-                                .clickable {
-                                    val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: durationMs
-                                    exoPlayer.seekTo((exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur))
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(Icons.Rounded.Forward10, contentDescription = "前进10秒", tint = Color.White, modifier = Modifier.size(24.dp))
-                        }
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "暂停" else "播放",
+                            tint = Color.White,
+                            modifier = Modifier.size(32.dp),
+                        )
                     }
 
-                    // Bottom scrubber bar: Time + Red/Pink YouTube Slider + Fullscreen Toggle
+                    // Bottom scrubber bar: Time + Little TV Custom Thumb Slider + Fullscreen Toggle (raised in landscape!)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                            .padding(
+                                start = if (isLandscape) 20.dp else 12.dp,
+                                end = if (isLandscape) 20.dp else 12.dp,
+                                top = 4.dp,
+                                bottom = if (isLandscape) 24.dp else 6.dp,
+                            ),
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            val displayPos = if (isDraggingSlider) (sliderDragFraction * durationMs).toLong() else positionMs
+                            val displayPos = when {
+                                isDraggingSlider -> (sliderDragFraction * durationMs).toLong()
+                                isGestureSeeking -> gestureSeekTargetMs
+                                else -> positionMs
+                            }
                             Text(
                                 text = "${formatVideoDuration((displayPos / 1000L).toInt())} / ${formatVideoDuration((durationMs / 1000L).toInt())}",
                                 color = Color.White,
@@ -869,8 +1466,13 @@ fun LittleTvPlayerScreen(
                         val progress = if (durationMs > 0L) {
                             (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                         } else 0f
+                        val activeFraction = when {
+                            isDraggingSlider -> sliderDragFraction
+                            isGestureSeeking && durationMs > 0L -> (gestureSeekTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                            else -> progress
+                        }
                         Slider(
-                            value = if (isDraggingSlider) sliderDragFraction else progress,
+                            value = activeFraction,
                             onValueChange = { frac ->
                                 isDraggingSlider = true
                                 sliderDragFraction = frac
@@ -881,14 +1483,39 @@ fun LittleTvPlayerScreen(
                                 positionMs = target
                                 isDraggingSlider = false
                             },
-                            colors = SliderDefaults.colors(
-                                thumbColor = biliPink,
-                                activeTrackColor = biliPink,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.35f),
-                            ),
+                            thumb = {
+                                Box(
+                                    modifier = Modifier.size(if (isDraggingSlider) 24.dp else 20.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    BiliPinkLittleTvIcon(
+                                        size = if (isDraggingSlider) 24.dp else 20.dp,
+                                        pinkColor = biliPink,
+                                        fillColor = Color.White,
+                                    )
+                                }
+                            },
+                            track = { sliderState ->
+                                val fraction = sliderState.value.coerceIn(0f, 1f)
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(3.5.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.32f)),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth(fraction)
+                                            .fillMaxHeight()
+                                            .clip(RoundedCornerShape(50))
+                                            .background(biliPink),
+                                    )
+                                }
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(26.dp),
+                                .height(28.dp),
                         )
                     }
                 }
@@ -1016,6 +1643,7 @@ fun LittleTvPlayerScreen(
         // 2. Portrait Watch Body (Exact YouTube Watch Sheet Layout!)
         if (!isLandscape) {
             LazyColumn(
+                state = portraitListState,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -1043,7 +1671,7 @@ fun LittleTvPlayerScreen(
                             modifier = Modifier.clickable { expandDesc = !expandDesc },
                         )
 
-                        // `@author · 5.7万 人赞过 · 391万次观看 · 4天前 · 更多`
+                        // `@author · 391万次观看 · 4天前 · 更多`
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1051,7 +1679,6 @@ fun LittleTvPlayerScreen(
                         ) {
                             val statsLine = buildList {
                                 if (video.authorName.isNotBlank()) add("@${video.authorName}")
-                                if (video.likeCount > 0L) add("${Formatters.formatPlayCount(video.likeCount)}人赞过")
                                 if (video.viewCount > 0L) add("${Formatters.formatPlayCount(video.viewCount)}次观看")
                                 val rt = formatVideoPublishTime(video.publishTimeSec)
                                 if (rt.isNotBlank()) add(rt)
@@ -1081,7 +1708,7 @@ fun LittleTvPlayerScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (palette.isDark) palette.bgElevated else Color(0xFFF4F5F7))
+                                    .background(palette.softPillBg)
                                     .padding(12.dp),
                             ) {
                                 Text(
@@ -1127,7 +1754,7 @@ fun LittleTvPlayerScreen(
                                         .clip(RoundedCornerShape(50))
                                         .background(
                                             if (video.isAuthorFollowed) {
-                                                if (palette.isDark) palette.bgElevated else Color(0xFFF0F1F4)
+                                                palette.softPillBg
                                             } else {
                                                 if (palette.isDark) Color.White else Color(0xFF111216)
                                             }
@@ -1170,12 +1797,12 @@ fun LittleTvPlayerScreen(
                                 }
                             }
 
-                            // Action Icons Row: Like | Audio-Only | Share | Favorite | More
+                            // Action Icons Row: Like | Coin | DeepSeek AI | Favorite | More
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                             ) {
-                                // Like with BiliLikeBurstIcon
+                                // 1. Like with BiliLikeBurstIcon
                                 Box(
                                     modifier = Modifier
                                         .size(34.dp)
@@ -1191,6 +1818,20 @@ fun LittleTvPlayerScreen(
                                             isLiking = true
                                             scope.launch {
                                                 biliApi.toggleVideoLike(prev.bvid, nextLiked)
+                                                    .onSuccess {
+                                                        if (nextLiked) {
+                                                            aiMusicService.recommendationEngine.recordBehavior(
+                                                                type = RecContentType.VIDEO,
+                                                                contentId = prev.bvid,
+                                                                behavior = RecBehaviorType.LIKE,
+                                                                title = prev.title,
+                                                                authorMid = prev.authorMid,
+                                                                category = prev.tname,
+                                                                coverUrl = prev.coverUrl,
+                                                                durationSec = prev.durationSec,
+                                                            )
+                                                        }
+                                                    }
                                                     .onFailure { err ->
                                                         video = prev
                                                         Toast.makeText(context, err.message ?: "点赞失败", Toast.LENGTH_SHORT).show()
@@ -1213,83 +1854,85 @@ fun LittleTvPlayerScreen(
                                     )
                                 }
 
-                                // Listen Audio Only in Lite Music
+                                // 2. Bilibili Coin (投币)
                                 Box(
                                     modifier = Modifier
                                         .size(34.dp)
+                                        .pressableScale()
                                         .clip(CircleShape)
                                         .clickable {
+                                            if (isCoining) return@clickable
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            exoPlayer.pause()
-                                            onPlayAudioOnly(video.toAudioTrack())
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Headphones,
-                                        contentDescription = "仅听音频",
-                                        tint = palette.textPrimary,
-                                        modifier = Modifier.size(21.dp),
-                                    )
-                                }
-
-                                // Share
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            val send = Intent(Intent.ACTION_SEND).apply {
-                                                type = "text/plain"
-                                                putExtra(Intent.EXTRA_TEXT, "${video.title}\nhttps://www.bilibili.com/video/${video.bvid}")
-                                            }
-                                            context.startActivity(Intent.createChooser(send, "分享视频"))
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Share,
-                                        contentDescription = "分享",
-                                        tint = palette.textPrimary,
-                                        modifier = Modifier.size(21.dp),
-                                    )
-                                }
-
-                                // Favorite (Bookmark icon matching YouTube screenshot!)
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            if (isSavingFav || video.aid <= 0L) return@clickable
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            val prev = video
-                                            val nextFav = !prev.isFavorited
-                                            video = prev.copy(isFavorited = nextFav)
-                                            isSavingFav = true
-                                            scope.launch {
-                                                biliApi.toggleVideoFavorite(prev.aid, nextFav)
-                                                    .onSuccess {
-                                                        Toast.makeText(
-                                                            context,
-                                                            if (nextFav) "已收藏至 B 站默认收藏夹" else "已取消 B 站收藏",
-                                                            Toast.LENGTH_SHORT,
-                                                        ).show()
-                                                    }
-                                                    .onFailure { err ->
-                                                        video = prev
-                                                        Toast.makeText(context, err.message ?: "收藏失败", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                isSavingFav = false
+                                            if (video.aid <= 0L) {
+                                                Toast.makeText(context, "视频信息加载中，请稍候", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                showCoinSheet = true
                                             }
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
+                                    BiliCoinBurstIcon(
+                                        coined = video.isCoined,
+                                        burstSignal = coinBurstSignal,
+                                        itemKey = video.bvid,
+                                        iconSize = 22.dp,
+                                    ) {
+                                        BiliCoinGlyph(
+                                            coined = video.isCoined,
+                                            activeColor = biliPink,
+                                            inactiveColor = palette.textPrimary,
+                                        )
+                                    }
+                                }
+
+                                // 3. DeepSeek AI Video Analysis (智能分析视频内容与多轮提问)
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .pressableScale()
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showAiSheet = true
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     Icon(
-                                        imageVector = if (video.isFavorited) Icons.Rounded.Bookmark else Icons.Outlined.BookmarkBorder,
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = "DeepSeek AI 分析视频",
+                                        tint = if (aiMessages.isNotEmpty()) biliPink else palette.textPrimary,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+
+                                // 4. Favorite (Bookmark with starburst animation + Multi-Folder Picker Sheet!)
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                        ) {
+                                            if (isSavingFav) return@clickable
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (video.aid <= 0L) {
+                                                Toast.makeText(context, "视频信息加载中，请稍候", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                showFavFolderSheet = true
+                                            }
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    BiliLikeBurstIcon(
+                                        liked = video.isFavorited,
+                                        activeIcon = Icons.Rounded.Bookmark,
+                                        inactiveIcon = Icons.Outlined.BookmarkBorder,
+                                        activeTint = biliPink,
+                                        inactiveTint = palette.textPrimary,
                                         contentDescription = "收藏",
-                                        tint = if (video.isFavorited) biliPink else palette.textPrimary,
-                                        modifier = Modifier.size(22.dp),
+                                        iconSize = 22.dp,
+                                        itemKey = video.bvid,
+                                        tiltDegrees = 14f,
                                     )
                                 }
 
@@ -1317,9 +1960,19 @@ fun LittleTvPlayerScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(if (palette.isDark) palette.bgElevated else Color(0xFFF3F4F6))
+                                .background(palette.softPillBg)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    aiMusicService.recommendationEngine.recordBehavior(
+                                        type = RecContentType.VIDEO,
+                                        contentId = video.bvid,
+                                        behavior = RecBehaviorType.OPEN_COMMENTS,
+                                        title = video.title,
+                                        authorMid = video.authorMid,
+                                        category = video.tname,
+                                        coverUrl = video.coverUrl,
+                                        durationSec = video.durationSec,
+                                    )
                                     showCommentsSheet = true
                                 }
                                 .padding(horizontal = 13.dp, vertical = 11.dp),
@@ -1403,7 +2056,7 @@ fun LittleTvPlayerScreen(
                     YouTubeStyleVideoCard(
                         video = rel,
                         edgeToEdge = false,
-                        onClick = { video = rel },
+                        onClick = { navigateToRelatedVideo(rel) },
                         onMoreClick = null,
                     )
                 }
@@ -1538,6 +2191,17 @@ fun LittleTvPlayerScreen(
                 Text(video.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, maxLines = 2)
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider(color = palette.divider)
+                LittleTvSheetRow(
+                    icon = Icons.Rounded.Download,
+                    label = if (isVideoDownloading) {
+                        "下载中 (${(videoDownloadProgress * 100).toInt()}%) · 查看进度"
+                    } else {
+                        "下载视频到手机本地"
+                    },
+                ) {
+                    showMoreSheet = false
+                    showDownloadSheet = true
+                }
                 LittleTvSheetRow(Icons.Rounded.AspectRatio, "画面比例（当前：${aspectMode.label}）") {
                     showMoreSheet = false
                     showAspectSheet = true
@@ -1546,10 +2210,18 @@ fun LittleTvPlayerScreen(
                     showMoreSheet = false
                     showDanmakuSheet = true
                 }
-                LittleTvSheetRow(Icons.Rounded.Headphones, "仅听音频（转入 Lite Music 后台播放）") {
+                LittleTvSheetRow(Icons.Rounded.Headphones, "仅听音频（转入 MikuMiku 后台播放）") {
                     showMoreSheet = false
                     exoPlayer.pause()
                     onPlayAudioOnly(video.toAudioTrack())
+                }
+                LittleTvSheetRow(Icons.Rounded.Share, "分享视频链接") {
+                    showMoreSheet = false
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, "${video.title}\nhttps://www.bilibili.com/video/${video.bvid}")
+                    }
+                    context.startActivity(Intent.createChooser(send, "分享视频"))
                 }
                 LittleTvSheetRow(Icons.AutoMirrored.Rounded.OpenInNew, "在 B 站中打开此视频") {
                     showMoreSheet = false
@@ -1562,8 +2234,896 @@ fun LittleTvPlayerScreen(
                     Toast.makeText(context, "已复制 ${video.bvid}", Toast.LENGTH_SHORT).show()
                     showMoreSheet = false
                 }
+                HorizontalDivider(color = palette.divider)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showMoreSheet = false
+                            showReportSheet = true
+                        }
+                        .padding(horizontal = 4.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Flag,
+                        contentDescription = null,
+                        tint = Color(0xFFE53935),
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        text = "举报该视频",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color(0xFFE53935),
+                    )
+                }
             }
         }
+    }
+
+    // Local Video Download Sheet (choose Kind + Video Quality + live progress!)
+    if (showDownloadSheet) {
+        var pickedKind by remember { mutableStateOf(LocalVideoKind.FULL_MP4) }
+        var pickedQualityIdx by remember(qualityOptions, activeQualityIdx) {
+            mutableIntStateOf(activeQualityIdx.coerceIn(0, (qualityOptions.size - 1).coerceAtLeast(0)))
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showDownloadSheet = false },
+            containerColor = palette.bgSurface,
+            contentColor = palette.textPrimary,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    text = "下载视频到手机本地",
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                )
+
+                // 1. Download Kind Selector
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "下载种类",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textSecondary,
+                    )
+                    LocalVideoKind.entries.forEach { kind ->
+                        val selected = kind == pickedKind
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (selected) palette.accentSoft else palette.bgElevated)
+                                .border(
+                                    width = if (selected) 1.dp else 0.dp,
+                                    color = if (selected) biliPink else Color.Transparent,
+                                    shape = RoundedCornerShape(12.dp),
+                                )
+                                .clickable(enabled = !isVideoDownloading) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    pickedKind = kind
+                                }
+                                .padding(horizontal = 13.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = kind.label,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = if (selected) biliPink else palette.textPrimary,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = kind.desc,
+                                    fontSize = 11.sp,
+                                    color = palette.textSecondary,
+                                )
+                            }
+                            if (selected) {
+                                Text("已选", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = biliPink)
+                            }
+                        }
+                    }
+                }
+
+                // 2. Video Quality Selector (shown for full video & video-only MP4)
+                if (pickedKind.usesVideoQuality && qualityOptions.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "视频清晰度",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textSecondary,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            qualityOptions.forEachIndexed { idx, opt ->
+                                val selected = idx == pickedQualityIdx
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) palette.accentSoft else palette.bgElevated)
+                                        .border(
+                                            width = if (selected) 1.dp else 0.dp,
+                                            color = if (selected) biliPink else Color.Transparent,
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        .clickable(enabled = !isVideoDownloading) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            pickedQualityIdx = idx
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                                ) {
+                                    Text(
+                                        text = opt.label,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) biliPink else palette.textPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 3. Progress bar or Start Download button
+                if (isVideoDownloading) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = videoDownloadStage.ifBlank { "准备下载…" },
+                                fontSize = 12.5.sp,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "${(videoDownloadProgress * 100).toInt()}%",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = biliPink,
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { videoDownloadProgress.coerceIn(0f, 1f) },
+                            color = biliPink,
+                            trackColor = palette.bgElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(42.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(palette.bgElevated)
+                                .clickable {
+                                    videoDownloadJob?.cancel()
+                                    isVideoDownloading = false
+                                    videoDownloadStage = ""
+                                    videoDownloadProgress = 0f
+                                    Toast.makeText(context, "已取消下载", Toast.LENGTH_SHORT).show()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("取消下载", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = palette.textSecondary)
+                        }
+                    }
+                } else {
+                    val chosenOption = qualityOptions.getOrNull(pickedQualityIdx) ?: qualityOptions.firstOrNull()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .pressableScale()
+                            .clip(RoundedCornerShape(50))
+                            .background(if (chosenOption != null || pickedKind == LocalVideoKind.COVER_JPG) biliPink else palette.bgElevated)
+                            .clickable(enabled = chosenOption != null || pickedKind == LocalVideoKind.COVER_JPG) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val targetOpt = chosenOption ?: BiliVideoQualityOption(qn = 0, label = "原图", videoUrl = "")
+                                val targetVideo = video
+                                val targetKind = pickedKind
+                                isVideoDownloading = true
+                                videoDownloadProgress = 0.02f
+                                videoDownloadStage = "正在准备下载…"
+                                videoDownloadJob?.cancel()
+                                videoDownloadJob = scope.launch {
+                                    val res = videoDownloader.downloadVideo(
+                                        video = targetVideo,
+                                        option = targetOpt,
+                                        kind = targetKind,
+                                        onProgress = { stage, prog ->
+                                            videoDownloadStage = stage
+                                            videoDownloadProgress = prog
+                                        },
+                                    )
+                                    isVideoDownloading = false
+                                    res.onSuccess { done ->
+                                        val sizeMb = "%.1f MB".format(done.sizeBytes / (1024.0 * 1024.0))
+                                        Toast.makeText(
+                                            context,
+                                            "已保存到 ${done.relativeFolder}/${done.displayName}（$sizeMb）",
+                                            Toast.LENGTH_LONG,
+                                        ).show()
+                                        showDownloadSheet = false
+                                    }.onFailure { err ->
+                                        if (err !is kotlinx.coroutines.CancellationException) {
+                                            Toast.makeText(context, err.message ?: "下载失败，请稍后重试", Toast.LENGTH_LONG).show()
+                                        }
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        val btnText = if (pickedKind.usesVideoQuality && chosenOption != null) {
+                            "下载 ${pickedKind.shortLabel} · ${chosenOption.label}"
+                        } else {
+                            "开始下载 ${pickedKind.shortLabel}"
+                        }
+                        Text(
+                            text = btnText,
+                            fontSize = 14.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // Video Report Sheet (Bilibili standard report categories + optional detail)
+    if (showReportSheet) {
+        val reportReasons = remember {
+            listOf(
+                9 to "违法违禁",
+                2 to "色情低俗",
+                3 to "赌博诈骗",
+                7 to "人身攻击 / 引战",
+                6 to "虚假信息 / 标题党",
+                4 to "内容侵权 / 搬运",
+                1 to "垃圾广告 / 刷屏",
+                8 to "其他问题",
+            )
+        }
+        var selectedReason by remember { mutableStateOf(reportReasons.first()) }
+        var reportDetail by remember { mutableStateOf("") }
+        var isSubmittingReport by remember { mutableStateOf(false) }
+
+        ModalBottomSheet(
+            onDismissRequest = { if (!isSubmittingReport) showReportSheet = false },
+            containerColor = palette.bgSurface,
+            contentColor = palette.textPrimary,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "举报该视频",
+                    fontSize = 16.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                )
+                Text(
+                    text = "请选择举报原因，登录 B 站账号时将同步提交至官方审核",
+                    fontSize = 12.sp,
+                    color = palette.textSecondary,
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    reportReasons.forEach { item ->
+                        val picked = item.first == selectedReason.first
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (picked) Color(0x1FE53935) else palette.bgElevated)
+                                .border(
+                                    width = if (picked) 1.dp else 0.dp,
+                                    color = if (picked) Color(0xFFE53935) else Color.Transparent,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedReason = item
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(
+                                text = item.second,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (picked) FontWeight.Bold else FontWeight.Medium,
+                                color = if (picked) Color(0xFFE53935) else palette.textPrimary,
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.bgElevated)
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                ) {
+                    if (reportDetail.isEmpty()) {
+                        Text(
+                            text = "补充举报说明（选填）…",
+                            fontSize = 13.sp,
+                            color = palette.textMuted,
+                        )
+                    }
+                    BasicTextField(
+                        value = reportDetail,
+                        onValueChange = { if (it.length <= 200) reportDetail = it },
+                        textStyle = TextStyle(
+                            color = palette.textPrimary,
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                        ),
+                        cursorBrush = SolidColor(biliPink),
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(44.dp)
+                        .pressableScale()
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFFE53935))
+                        .clickable(enabled = !isSubmittingReport) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            isSubmittingReport = true
+                            val targetAid = video.aid
+                            scope.launch {
+                                biliApi.reportVideo(
+                                    aid = targetAid,
+                                    reasonTid = selectedReason.first,
+                                    reasonLabel = selectedReason.second,
+                                    detail = reportDetail,
+                                ).onSuccess { msg ->
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    showReportSheet = false
+                                }.onFailure { err ->
+                                    Toast.makeText(context, err.message ?: "举报提交失败", Toast.LENGTH_SHORT).show()
+                                }
+                                isSubmittingReport = false
+                            }
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = if (isSubmittingReport) "正在提交…" else "提交举报",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                }
+            }
+        }
+    }
+
+    // Bilibili Coin Picker Sheet (1枚 / 2枚硬币)
+    if (showCoinSheet) {
+        var alsoLike by remember { mutableStateOf(!video.isLiked) }
+        ModalBottomSheet(
+            onDismissRequest = { showCoinSheet = false },
+            containerColor = palette.bgSurface,
+            contentColor = palette.textPrimary,
+            scrimColor = Color(0x28000000),
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Text(
+                    text = "给 UP 主投上硬币",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    listOf(1 to "投 1 枚硬币", 2 to "投 2 枚硬币").forEach { (num, label) ->
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressableScale()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(palette.accentSoft)
+                                .border(1.dp, biliPink.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                .clickable(enabled = !isCoining) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showCoinSheet = false
+                                    isCoining = true
+                                    val prev = video
+                                    val wantLike = alsoLike && !prev.isLiked
+                                    scope.launch {
+                                        biliApi.coinVideo(
+                                            aid = prev.aid,
+                                            multiply = num,
+                                            selectLike = wantLike,
+                                        ).onSuccess {
+                                            video = prev.copy(
+                                                isCoined = true,
+                                                coinCount = prev.coinCount + num,
+                                                isLiked = prev.isLiked || wantLike,
+                                                likeCount = prev.likeCount + if (wantLike) 1L else 0L,
+                                            )
+                                            coinBurstSignal++
+                                            Toast.makeText(context, "投币成功！已投 $num 枚硬币", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "投币失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                        isCoining = false
+                                    }
+                                }
+                                .padding(vertical = 16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            BiliCoinGlyph(coined = true, activeColor = biliPink, inactiveColor = biliPink)
+                            Text(
+                                text = label,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = biliPink,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { alsoLike = !alsoLike }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(18.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (alsoLike) biliPink else Color.Transparent)
+                            .border(1.2.dp, if (alsoLike) biliPink else palette.textMuted, RoundedCornerShape(5.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (alsoLike) {
+                            Text("✓", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                        }
+                    }
+                    Text(
+                        text = "同时点赞支持该视频",
+                        fontSize = 13.sp,
+                        color = palette.textSecondary,
+                    )
+                }
+            }
+        }
+    }
+
+    // Multi-Folder Bilibili Favorite Picker Sheet (choose 1 or more folders, or create new!)
+    if (showFavFolderSheet) {
+        var folders by remember { mutableStateOf<List<BiliVideoFavFolderOption>>(emptyList()) }
+        var isLoadingFolders by remember { mutableStateOf(true) }
+        var loadError by remember { mutableStateOf<String?>(null) }
+        var initialSelectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+        var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+        var showCreateFolderRow by remember { mutableStateOf(false) }
+        var newFolderTitle by remember { mutableStateOf("") }
+        var newFolderPrivate by remember { mutableStateOf(false) }
+        var isCreatingFolder by remember { mutableStateOf(false) }
+
+        LaunchedEffect(video.aid) {
+            isLoadingFolders = true
+            loadError = null
+            biliApi.getVideoFavoriteFolders(video.aid)
+                .onSuccess { list ->
+                    folders = list
+                    val alreadyIn = list.filter { it.containsVideo }.map { it.mediaId }.toSet()
+                    initialSelectedIds = alreadyIn
+                    // Pre-check default folder when video is not yet in any folder for fast 1-tap confirm
+                    selectedIds = if (alreadyIn.isNotEmpty()) {
+                        alreadyIn
+                    } else {
+                        listOfNotNull(list.firstOrNull()?.mediaId).toSet()
+                    }
+                }
+                .onFailure { err ->
+                    loadError = err.message ?: "拉取 B 站收藏夹失败"
+                }
+            isLoadingFolders = false
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { if (!isSavingFav) showFavFolderSheet = false },
+            containerColor = palette.bgSurface,
+            contentColor = palette.textPrimary,
+            scrimColor = Color(0x28000000),
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "选择收藏夹",
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary,
+                    )
+                    if (loadError == null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(palette.accentSoft)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showCreateFolderRow = !showCreateFolderRow
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = biliPink,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "新建收藏夹",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = biliPink,
+                            )
+                        }
+                    }
+                }
+
+                if (showCreateFolderRow) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.bgElevated)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(palette.bgSurface)
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                        ) {
+                            if (newFolderTitle.isEmpty()) {
+                                Text("输入新收藏夹名称…", fontSize = 13.sp, color = palette.textMuted)
+                            }
+                            BasicTextField(
+                                value = newFolderTitle,
+                                onValueChange = { if (it.length <= 20) newFolderTitle = it },
+                                singleLine = true,
+                                textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.5.sp),
+                                cursorBrush = SolidColor(biliPink),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable { newFolderPrivate = !newFolderPrivate }
+                                    .padding(vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (newFolderPrivate) biliPink else Color.Transparent)
+                                        .border(1.2.dp, if (newFolderPrivate) biliPink else palette.textMuted, RoundedCornerShape(4.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (newFolderPrivate) Text("✓", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                }
+                                Text("设为私密收藏夹", fontSize = 12.sp, color = palette.textSecondary)
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (newFolderTitle.isNotBlank() && !isCreatingFolder) biliPink else palette.textMuted.copy(alpha = 0.3f))
+                                    .clickable(enabled = newFolderTitle.isNotBlank() && !isCreatingFolder) {
+                                        val cleanTitle = newFolderTitle.trim()
+                                        isCreatingFolder = true
+                                        scope.launch {
+                                            biliApi.createBiliFavFolder(
+                                                title = cleanTitle,
+                                                intro = "",
+                                                isPrivate = newFolderPrivate,
+                                            ).onSuccess { newId ->
+                                                val created = BiliVideoFavFolderOption(
+                                                    mediaId = newId,
+                                                    title = cleanTitle,
+                                                    mediaCount = 0,
+                                                    isPrivate = newFolderPrivate,
+                                                    containsVideo = false,
+                                                )
+                                                folders = listOf(created) + folders
+                                                selectedIds = selectedIds + newId
+                                                newFolderTitle = ""
+                                                showCreateFolderRow = false
+                                                Toast.makeText(context, "已创建「$cleanTitle」并勾选", Toast.LENGTH_SHORT).show()
+                                            }.onFailure { err ->
+                                                Toast.makeText(context, err.message ?: "新建收藏夹失败", Toast.LENGTH_SHORT).show()
+                                            }
+                                            isCreatingFolder = false
+                                        }
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                            ) {
+                                Text(
+                                    text = if (isCreatingFolder) "创建中…" else "创建",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                when {
+                    isLoadingFolders -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(color = biliPink, strokeWidth = 2.4.dp, modifier = Modifier.size(28.dp))
+                        }
+                    }
+                    !loadError.isNullOrBlank() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(loadError.orEmpty(), fontSize = 13.sp, color = palette.textSecondary)
+                        }
+                    }
+                    folders.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("暂未找到 B 站收藏夹，点击右上角可新建", fontSize = 13.sp, color = palette.textSecondary)
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height((folders.size * 58).coerceIn(116, 320).dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            items(folders, key = { it.mediaId }) { folder ->
+                                val checked = folder.mediaId in selectedIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (checked) palette.accentSoft else palette.bgElevated)
+                                        .border(
+                                            width = if (checked) 1.dp else 0.dp,
+                                            color = if (checked) biliPink.copy(alpha = 0.55f) else Color.Transparent,
+                                            shape = RoundedCornerShape(12.dp),
+                                        )
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            selectedIds = if (checked) selectedIds - folder.mediaId else selectedIds + folder.mediaId
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = folder.title,
+                                            fontSize = 14.sp,
+                                            fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (checked) biliPink else palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = "${if (folder.isPrivate) "私密" else "公开"} · ${folder.mediaCount} 个内容",
+                                            fontSize = 11.5.sp,
+                                            color = palette.textSecondary,
+                                        )
+                                    }
+                                    Spacer(Modifier.width(10.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .background(if (checked) biliPink else Color.Transparent)
+                                            .border(
+                                                width = 1.5.dp,
+                                                color = if (checked) biliPink else palette.textMuted,
+                                                shape = CircleShape,
+                                            ),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (checked) {
+                                            Text("✓", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(44.dp)
+                                .pressableScale()
+                                .clip(RoundedCornerShape(50))
+                                .background(biliPink)
+                                .clickable(enabled = !isSavingFav) {
+                                    val addIds = (selectedIds - initialSelectedIds).toList()
+                                    val delIds = (initialSelectedIds - selectedIds).toList()
+                                    if (addIds.isEmpty() && delIds.isEmpty()) {
+                                        showFavFolderSheet = false
+                                        return@clickable
+                                    }
+                                    isSavingFav = true
+                                    val targetAid = video.aid
+                                    val finalHasFav = selectedIds.isNotEmpty()
+                                    val pickedNames = folders.filter { it.mediaId in selectedIds }.map { it.title }
+                                    scope.launch {
+                                        biliApi.updateVideoFavoriteFolders(
+                                            aid = targetAid,
+                                            addMediaIds = addIds,
+                                            delMediaIds = delIds,
+                                        ).onSuccess {
+                                            video = video.copy(isFavorited = finalHasFav)
+                                        if (finalHasFav) {
+                                            aiMusicService.recommendationEngine.recordBehavior(
+                                                type = RecContentType.VIDEO,
+                                                contentId = video.bvid,
+                                                behavior = RecBehaviorType.FAVORITE,
+                                                title = video.title,
+                                                authorMid = video.authorMid,
+                                                category = video.tname,
+                                                coverUrl = video.coverUrl,
+                                                durationSec = video.durationSec,
+                                            )
+                                        }
+                                            val toastMsg = when {
+                                                !finalHasFav -> "已取消 B 站收藏"
+                                                pickedNames.size == 1 -> "已收藏至「${pickedNames.first()}」"
+                                                else -> "已同步至 ${pickedNames.size} 个收藏夹"
+                                            }
+                                            Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
+                                            showFavFolderSheet = false
+                                        }.onFailure { err ->
+                                            Toast.makeText(context, err.message ?: "收藏失败", Toast.LENGTH_SHORT).show()
+                                        }
+                                        isSavingFav = false
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = when {
+                                    isSavingFav -> "正在保存…"
+                                    selectedIds.isEmpty() && initialSelectedIds.isNotEmpty() -> "取消收藏"
+                                    else -> "完成（已选 ${selectedIds.size} 个）"
+                                },
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // DeepSeek Video Intelligence Q&A Bottom Sheet (Model + Thinking Depth selector, clean prose output)
+    if (showAiSheet) {
+        DeepSeekVideoAiSheet(
+            video = video,
+            aiContext = videoAiContext,
+            isPreparingContext = isPreparingAiContext,
+            starterQuestions = aiStarterQuestions,
+            messages = aiMessages,
+            isThinking = isAiThinking,
+            isDeepSeekConfigured = isDeepSeekConfigured,
+            selectedModel = aiModel,
+            onSelectModel = { preferences.setVideoAiModel(it) },
+            thinkingDepth = aiThinkingDepth,
+            onSelectThinkingDepth = { preferences.setVideoAiThinkingDepth(it) },
+            onAskQuestion = { q, isSummary -> submitVideoAiQuestion(q, isSummary) },
+            onRecommendRelated = { recommendRelatedViaAi() },
+            onClearChat = {
+                aiRequestJob?.cancel()
+                isAiThinking = false
+                aiMessages = emptyList()
+            },
+            onSelectRelatedVideo = { rel ->
+                showAiSheet = false
+                navigateToRelatedVideo(rel)
+            },
+            onOpenDeepSeekConfig = {
+                showAiSheet = false
+                onOpenDeepSeekConfig()
+            },
+            onDismiss = { showAiSheet = false },
+        )
     }
 
     // Full Bilibili Comments Sheet (reuses our existing VideoCommentsSheet with Lv.X badges, images, emotes & posting!)
@@ -1578,6 +3138,34 @@ fun LittleTvPlayerScreen(
                 showCommentsSheet = false
             },
             onDismiss = { showCommentsSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun BiliCoinGlyph(
+    coined: Boolean,
+    activeColor: Color,
+    inactiveColor: Color,
+) {
+    Box(
+        modifier = Modifier
+            .size(21.dp)
+            .clip(CircleShape)
+            .background(if (coined) activeColor else Color.Transparent)
+            .border(
+                width = 1.65.dp,
+                color = if (coined) activeColor else inactiveColor,
+                shape = CircleShape,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = "币",
+            fontSize = 10.5.sp,
+            lineHeight = 11.sp,
+            fontWeight = FontWeight.ExtraBold,
+            color = if (coined) Color.White else inactiveColor,
         )
     }
 }

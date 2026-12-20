@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -81,6 +82,118 @@ private val BILI_BURST_PARTICLES = listOf(
  * - Paired with hardware X-axis linear motor crisp pop haptic via [PlayerHaptics.triggerLikeBurst]
  * - Never triggers on initial composition or LazyColumn scroll recycling (keyed cleanly by [itemKey])
  */
+/**
+ * Playful Bilibili-inspired 3D Coin-Toss & Golden-Pink Starburst animation:
+ * - Anticipation squeeze -> upward coin-toss arc + full 360deg Y-axis spin + elastic pop
+ * - Pink & Gold 4-pointed sparkle stars + expanding halo ring (zero layout shift!)
+ * - Triggered smoothly whenever [coined] flips to true or [burstSignal] increments.
+ */
+@Composable
+fun BiliCoinBurstIcon(
+    coined: Boolean,
+    burstSignal: Int = 0,
+    itemKey: Any = Unit,
+    iconSize: Dp = 22.dp,
+    enableHaptic: Boolean = true,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val context = LocalContext.current
+    val reducedMotion = remember(context) {
+        runCatching {
+            Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+        }.getOrDefault(false)
+    }
+
+    var previousCoined by remember(itemKey) { mutableStateOf(coined) }
+    var previousSignal by remember(itemKey) { mutableStateOf(burstSignal) }
+    val scaleAnim = remember(itemKey) { Animatable(1f) }
+    val flipAnim = remember(itemKey) { Animatable(0f) }
+    val liftAnim = remember(itemKey) { Animatable(0f) }
+    val burstProgress = remember(itemKey) { Animatable(0f) }
+
+    LaunchedEffect(coined, burstSignal, itemKey) {
+        val becameCoined = !previousCoined && coined
+        val signalFired = burstSignal > previousSignal && coined
+        previousCoined = coined
+        previousSignal = burstSignal
+        if (!becameCoined && !signalFired) return@LaunchedEffect
+
+        if (enableHaptic) {
+            PlayerHaptics.triggerLikeBurst(context, liked = true)
+        }
+        if (reducedMotion) return@LaunchedEffect
+
+        burstProgress.snapTo(0f)
+        flipAnim.snapTo(0f)
+        launch {
+            burstProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 560, easing = BurstEaseOut),
+            )
+        }
+        launch {
+            scaleAnim.animateTo(0.80f, tween(durationMillis = 55, easing = BurstEaseOut))
+            scaleAnim.animateTo(1.32f, tween(durationMillis = 140, easing = BurstEaseOut))
+            scaleAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+            )
+        }
+        launch {
+            // Crisp 360-degree coin flip in mid-air!
+            flipAnim.animateTo(
+                targetValue = 360f,
+                animationSpec = tween(durationMillis = 420, easing = BurstEaseOut),
+            )
+            flipAnim.snapTo(0f)
+        }
+        launch {
+            // Upward coin-toss bounce arc
+            liftAnim.animateTo(-7.5f, tween(durationMillis = 155, easing = BurstEaseOut))
+            liftAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium,
+                ),
+            )
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .size(iconSize)
+            .drawWithContent {
+                val p = burstProgress.value
+                if (p > 0.001f && p < 0.999f) {
+                    drawBiliStarburst(
+                        progress = p,
+                        accentColor = Color(0xFFFFB800),
+                    )
+                }
+                drawContent()
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier.graphicsLayer {
+                scaleX = scaleAnim.value
+                scaleY = scaleAnim.value
+                rotationY = flipAnim.value
+                translationY = liftAnim.value * density
+                cameraDistance = 12f * density
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            content()
+        }
+    }
+}
+
 @Composable
 fun BiliLikeBurstIcon(
     liked: Boolean,
@@ -324,7 +437,10 @@ fun AnimatedLikeCountText(
             fontSize = fontSize,
             fontWeight = fontWeight,
             maxLines = 1,
-            style = TextStyle(fontFeatureSettings = "tnum"),
+            style = TextStyle(
+                fontFeatureSettings = "tnum",
+                platformStyle = PlatformTextStyle(includeFontPadding = false),
+            ),
         )
     }
 }

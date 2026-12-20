@@ -2,6 +2,9 @@ package com.bilipure.music.core.storage
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.bilipure.music.core.update.UpdatePackageVariant
+import com.bilipure.music.core.update.UpdateRouteKind
+import com.bilipure.music.core.update.UpdateSourcePreference
 import com.bilipure.music.domain.model.ArticleFeedbackProfile
 import com.bilipure.music.domain.model.AudioQuality
 import com.bilipure.music.domain.model.DanmakuConfig
@@ -11,6 +14,7 @@ import com.bilipure.music.domain.model.PlayMode
 import com.bilipure.music.domain.model.PlayerStyle
 import com.bilipure.music.domain.model.RoamMode
 import com.bilipure.music.domain.model.VideoAspectMode
+import com.bilipure.music.domain.model.VideoAiThinkingDepth
 import com.bilipure.music.ui.theme.AppLanguage
 import com.bilipure.music.ui.theme.AppThemeId
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -140,6 +144,13 @@ class AppPreferences(context: Context) {
     )
     val eqPreset: StateFlow<EqPreset> = _eqPreset.asStateFlow()
 
+    private val _loudnessNormalizationEnabled = MutableStateFlow(prefs.getBoolean(KEY_LOUDNESS_NORM_ENABLED, false))
+    val loudnessNormalizationEnabled: StateFlow<Boolean> = _loudnessNormalizationEnabled.asStateFlow()
+
+    // Optional fade/crossfade transition seconds: 0 (off), 1, 2, 3, 5, 8
+    private val _crossfadeSeconds = MutableStateFlow(prefs.getInt(KEY_CROSSFADE_SECONDS, 0).coerceIn(0, 8))
+    val crossfadeSeconds: StateFlow<Int> = _crossfadeSeconds.asStateFlow()
+
     // Auto-cache quota in MB (default 500 MB; 0 = disabled; stops caching new songs once reached)
     private val _streamCacheLimitMb = MutableStateFlow(
         prefs.getInt(KEY_STREAM_CACHE_LIMIT_MB, DEFAULT_STREAM_CACHE_LIMIT_MB).coerceIn(0, 20480)
@@ -151,6 +162,9 @@ class AppPreferences(context: Context) {
 
     private val _articleSearchHistory = MutableStateFlow(loadArticleSearchHistory())
     val articleSearchHistory: StateFlow<List<String>> = _articleSearchHistory.asStateFlow()
+
+    private val _videoSearchHistory = MutableStateFlow(loadVideoSearchHistory())
+    val videoSearchHistory: StateFlow<List<String>> = _videoSearchHistory.asStateFlow()
 
     private val _playlistOrder = MutableStateFlow(loadPlaylistOrder())
     val playlistOrder: StateFlow<List<String>> = _playlistOrder.asStateFlow()
@@ -166,6 +180,46 @@ class AppPreferences(context: Context) {
     private val _danmakuConfig = MutableStateFlow(loadDanmakuConfig())
     val danmakuConfig: StateFlow<DanmakuConfig> = _danmakuConfig.asStateFlow()
 
+    private val _videoAiThinkingDepth = MutableStateFlow(
+        VideoAiThinkingDepth.fromId(prefs.getString(KEY_VIDEO_AI_THINKING_DEPTH, VideoAiThinkingDepth.MEDIUM.id))
+    )
+    val videoAiThinkingDepth: StateFlow<VideoAiThinkingDepth> = _videoAiThinkingDepth.asStateFlow()
+
+    // Smart Content Reserve & Background Preloading Preferences
+    private val _smartPreloadEnabled = MutableStateFlow(prefs.getBoolean(KEY_SMART_PRELOAD_ENABLED, true))
+    val smartPreloadEnabled: StateFlow<Boolean> = _smartPreloadEnabled.asStateFlow()
+
+    private val _backgroundPreloadEnabled = MutableStateFlow(prefs.getBoolean(KEY_BG_PRELOAD_ENABLED, true))
+    val backgroundPreloadEnabled: StateFlow<Boolean> = _backgroundPreloadEnabled.asStateFlow()
+
+    private val _preloadWifiOnly = MutableStateFlow(prefs.getBoolean(KEY_PRELOAD_WIFI_ONLY, true))
+    val preloadWifiOnly: StateFlow<Boolean> = _preloadWifiOnly.asStateFlow()
+
+    private val _preloadPauseOnLowBattery = MutableStateFlow(prefs.getBoolean(KEY_PRELOAD_PAUSE_LOW_BATTERY, true))
+    val preloadPauseOnLowBattery: StateFlow<Boolean> = _preloadPauseOnLowBattery.asStateFlow()
+
+    private val _backgroundPreloadIntervalHours = MutableStateFlow(
+        sanitizePreloadIntervalHours(prefs.getInt(KEY_BG_PRELOAD_INTERVAL_HOURS, DEFAULT_BG_PRELOAD_INTERVAL_HOURS))
+    )
+    val backgroundPreloadIntervalHours: StateFlow<Int> = _backgroundPreloadIntervalHours.asStateFlow()
+
+    // In-App Self-Update Preferences
+    private val _autoUpdateCheckEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_UPDATE_CHECK_ENABLED, true))
+    val autoUpdateCheckEnabled: StateFlow<Boolean> = _autoUpdateCheckEnabled.asStateFlow()
+
+    private val _updateSourcePreference = MutableStateFlow(
+        UpdateSourcePreference.fromId(prefs.getString(KEY_UPDATE_SOURCE_PREF, UpdateSourcePreference.AUTO.id))
+    )
+    val updateSourcePreference: StateFlow<UpdateSourcePreference> = _updateSourcePreference.asStateFlow()
+
+    private val _updatePackageVariant = MutableStateFlow(
+        UpdatePackageVariant.fromId(prefs.getString(KEY_UPDATE_PACKAGE_VARIANT, UpdatePackageVariant.LITE.id))
+    )
+    val updatePackageVariant: StateFlow<UpdatePackageVariant> = _updatePackageVariant.asStateFlow()
+
+    private val _ignoredUpdateVersionCode = MutableStateFlow(prefs.getLong(KEY_IGNORED_UPDATE_VERSION_CODE, 0L))
+    val ignoredUpdateVersionCode: StateFlow<Long> = _ignoredUpdateVersionCode.asStateFlow()
+
     private val _deepSeekApiKey = MutableStateFlow(prefs.getString(KEY_DEEPSEEK_API_KEY, "").orEmpty())
     val deepSeekApiKey: StateFlow<String> = _deepSeekApiKey.asStateFlow()
 
@@ -180,6 +234,14 @@ class AppPreferences(context: Context) {
     )
     val deepSeekModel: StateFlow<DeepSeekModel> = _deepSeekModel.asStateFlow()
 
+    private val _videoAiModel = MutableStateFlow(
+        DeepSeekModel.fromId(
+            prefs.getString(KEY_VIDEO_AI_MODEL, null)
+                ?: prefs.getString(KEY_DEEPSEEK_MODEL, DeepSeekModel.V4_FLASH.id)
+        )
+    )
+    val videoAiModel: StateFlow<DeepSeekModel> = _videoAiModel.asStateFlow()
+
     private val _deepSeekCustomModel = MutableStateFlow(
         prefs.getString(KEY_DEEPSEEK_CUSTOM_MODEL, "").orEmpty()
     )
@@ -192,13 +254,7 @@ class AppPreferences(context: Context) {
     }
 
     fun toggleDarkMode() {
-        val current = _themeId.value
-        val currentModeKey = if (current.isDark) KEY_LAST_DARK_THEME else KEY_LAST_LIGHT_THEME
-        val targetModeKey = if (current.isDark) KEY_LAST_LIGHT_THEME else KEY_LAST_DARK_THEME
-        val fallback = if (current.isDark) AppThemeId.PURE_WHITE_CARD else AppThemeId.DARK
-        val target = AppThemeId.fromId(prefs.getString(targetModeKey, fallback.id))
-        prefs.edit().putString(currentModeKey, current.id).apply()
-        setTheme(if (target.isDark != current.isDark) target else fallback)
+        setTheme(_themeId.value.toggledMode())
     }
 
     fun setLanguage(lang: AppLanguage) {
@@ -308,6 +364,17 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_EQ_PRESET, preset.id).apply()
     }
 
+    fun setLoudnessNormalizationEnabled(enabled: Boolean) {
+        _loudnessNormalizationEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_LOUDNESS_NORM_ENABLED, enabled).apply()
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        val allowed = if (seconds in setOf(0, 1, 2, 3, 5, 8)) seconds else 0
+        _crossfadeSeconds.value = allowed
+        prefs.edit().putInt(KEY_CROSSFADE_SECONDS, allowed).apply()
+    }
+
     fun saveCustomEqLevels(levels: List<Int>) {
         prefs.edit().putString(KEY_EQ_CUSTOM_BANDS, levels.joinToString(",")).apply()
     }
@@ -357,6 +424,26 @@ class AppPreferences(context: Context) {
         prefs.edit().remove(KEY_ARTICLE_SEARCH_HISTORY).apply()
     }
 
+    fun addVideoSearchQuery(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return
+        val updated = (listOf(trimmed) + _videoSearchHistory.value.filterNot { it.equals(trimmed, ignoreCase = true) })
+            .take(15)
+        _videoSearchHistory.value = updated
+        prefs.edit().putString(KEY_VIDEO_SEARCH_HISTORY, json.encodeToString(updated)).apply()
+    }
+
+    fun removeVideoSearchQuery(query: String) {
+        val updated = _videoSearchHistory.value.filterNot { it == query }
+        _videoSearchHistory.value = updated
+        prefs.edit().putString(KEY_VIDEO_SEARCH_HISTORY, json.encodeToString(updated)).apply()
+    }
+
+    fun clearVideoSearchHistory() {
+        _videoSearchHistory.value = emptyList()
+        prefs.edit().remove(KEY_VIDEO_SEARCH_HISTORY).apply()
+    }
+
     fun setPlaylistOrder(keys: List<String>) {
         val clean = keys.distinct()
         _playlistOrder.value = clean
@@ -373,6 +460,7 @@ class AppPreferences(context: Context) {
         baseUrl: String,
         model: DeepSeekModel,
         customModelId: String = "",
+        providerSlot: String = detectProviderSlot(baseUrl),
     ) {
         val cleanKey = apiKey.trim()
         val cleanUrl = baseUrl.trim().trimEnd('/').ifBlank { DEFAULT_DEEPSEEK_BASE_URL }
@@ -386,7 +474,34 @@ class AppPreferences(context: Context) {
             .putString(KEY_DEEPSEEK_BASE_URL, cleanUrl)
             .putString(KEY_DEEPSEEK_MODEL, model.id)
             .putString(KEY_DEEPSEEK_CUSTOM_MODEL, cleanCustom)
+            .putString("$KEY_AI_PROVIDER_KEY_PREFIX$providerSlot", cleanKey)
             .apply()
+    }
+
+    fun getAiProviderApiKey(providerSlot: String): String {
+        val stored = prefs.getString("$KEY_AI_PROVIDER_KEY_PREFIX$providerSlot", null)
+        if (stored != null) return stored
+        // Backwards-compatible migration for existing saved key: only bind it to its own provider slot
+        val currentSlot = detectProviderSlot(_deepSeekBaseUrl.value)
+        return if (providerSlot == currentSlot) _deepSeekApiKey.value else ""
+    }
+
+    fun setAiProviderApiKey(providerSlot: String, apiKey: String) {
+        prefs.edit().putString("$KEY_AI_PROVIDER_KEY_PREFIX$providerSlot", apiKey.trim()).apply()
+    }
+
+    private fun detectProviderSlot(url: String): String {
+        val lower = url.trim().lowercase()
+        return when {
+            lower.isBlank() || lower.contains("deepseek.com") -> "DEEPSEEK"
+            lower.contains("dashscope.aliyuncs.com") -> "QWEN"
+            lower.contains("bigmodel.cn") -> "ZHIPU"
+            lower.contains("moonshot.cn") -> "KIMI"
+            lower.contains("minimax") -> "MINIMAX"
+            lower.contains("siliconflow.cn") -> "SILICONFLOW"
+            lower.contains("api.openai.com") -> "OPENAI"
+            else -> "CUSTOM"
+        }
     }
 
     fun effectiveDeepSeekModelId(): String =
@@ -415,6 +530,11 @@ class AppPreferences(context: Context) {
 
     private fun loadArticleSearchHistory(): List<String> {
         val raw = prefs.getString(KEY_ARTICLE_SEARCH_HISTORY, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun loadVideoSearchHistory(): List<String> {
+        val raw = prefs.getString(KEY_VIDEO_SEARCH_HISTORY, null) ?: return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
     }
 
@@ -540,6 +660,84 @@ class AppPreferences(context: Context) {
         prefs.edit().remove(KEY_SEEN_ARTICLE_IDS).apply()
     }
 
+    fun getLastAutoUpdateCheckMs(): Long = prefs.getLong(KEY_LAST_AUTO_UPDATE_CHECK_MS, 0L)
+
+    fun setLastAutoUpdateCheckMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_LAST_AUTO_UPDATE_CHECK_MS, timestampMs).apply()
+    }
+
+    fun setAutoUpdateCheckEnabled(enabled: Boolean) {
+        _autoUpdateCheckEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_AUTO_UPDATE_CHECK_ENABLED, enabled).apply()
+    }
+
+    fun setUpdateSourcePreference(source: UpdateSourcePreference) {
+        _updateSourcePreference.value = source
+        prefs.edit().putString(KEY_UPDATE_SOURCE_PREF, source.id).apply()
+    }
+
+    fun setUpdatePackageVariant(variant: UpdatePackageVariant) {
+        _updatePackageVariant.value = variant
+        prefs.edit().putString(KEY_UPDATE_PACKAGE_VARIANT, variant.id).apply()
+    }
+
+    fun setIgnoredUpdateVersionCode(versionCode: Long) {
+        val clean = versionCode.coerceAtLeast(0L)
+        _ignoredUpdateVersionCode.value = clean
+        prefs.edit().putLong(KEY_IGNORED_UPDATE_VERSION_CODE, clean).apply()
+    }
+
+    fun getLastFastestUpdateRoute(): UpdateRouteKind? =
+        UpdateRouteKind.fromId(prefs.getString(KEY_LAST_FASTEST_UPDATE_ROUTE, null))
+
+    fun getLastUpdateRouteLatencyMs(): Long = prefs.getLong(KEY_LAST_UPDATE_ROUTE_LATENCY_MS, 0L)
+
+    fun saveLastFastestUpdateRoute(route: UpdateRouteKind, latencyMs: Long) {
+        prefs.edit()
+            .putString(KEY_LAST_FASTEST_UPDATE_ROUTE, route.id)
+            .putLong(KEY_LAST_UPDATE_ROUTE_LATENCY_MS, latencyMs.coerceAtLeast(1L))
+            .apply()
+    }
+
+    fun setVideoAiThinkingDepth(depth: VideoAiThinkingDepth) {
+        _videoAiThinkingDepth.value = depth
+        prefs.edit().putString(KEY_VIDEO_AI_THINKING_DEPTH, depth.id).apply()
+    }
+
+    fun setVideoAiModel(model: DeepSeekModel) {
+        _videoAiModel.value = model
+        prefs.edit().putString(KEY_VIDEO_AI_MODEL, model.id).apply()
+    }
+
+    fun setSmartPreloadEnabled(enabled: Boolean) {
+        _smartPreloadEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_SMART_PRELOAD_ENABLED, enabled).apply()
+    }
+
+    fun setBackgroundPreloadEnabled(enabled: Boolean) {
+        _backgroundPreloadEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_BG_PRELOAD_ENABLED, enabled).apply()
+    }
+
+    fun setPreloadWifiOnly(enabled: Boolean) {
+        _preloadWifiOnly.value = enabled
+        prefs.edit().putBoolean(KEY_PRELOAD_WIFI_ONLY, enabled).apply()
+    }
+
+    fun setPreloadPauseOnLowBattery(enabled: Boolean) {
+        _preloadPauseOnLowBattery.value = enabled
+        prefs.edit().putBoolean(KEY_PRELOAD_PAUSE_LOW_BATTERY, enabled).apply()
+    }
+
+    fun setBackgroundPreloadIntervalHours(hours: Int) {
+        val clean = sanitizePreloadIntervalHours(hours)
+        _backgroundPreloadIntervalHours.value = clean
+        prefs.edit().putInt(KEY_BG_PRELOAD_INTERVAL_HOURS, clean).apply()
+    }
+
+    private fun sanitizePreloadIntervalHours(hours: Int): Int =
+        if (hours in setOf(1, 2, 4, 8)) hours else DEFAULT_BG_PRELOAD_INTERVAL_HOURS
+
     companion object {
         private const val KEY_THEME = "theme_id"
         private const val KEY_LAST_LIGHT_THEME = "last_light_theme_id"
@@ -571,10 +769,14 @@ class AppPreferences(context: Context) {
         private const val KEY_EQ_ENABLED = "eq_enabled"
         private const val KEY_EQ_PRESET = "eq_preset"
         private const val KEY_EQ_CUSTOM_BANDS = "eq_custom_bands"
+        private const val KEY_LOUDNESS_NORM_ENABLED = "loudness_norm_enabled_v1"
+        private const val KEY_CROSSFADE_SECONDS = "crossfade_seconds_v1"
         private const val KEY_SEARCH_HISTORY = "search_history"
         private const val KEY_ARTICLE_SEARCH_HISTORY = "bili_article_search_history"
+        private const val KEY_VIDEO_SEARCH_HISTORY = "bili_video_search_history"
         private const val KEY_PLAYLIST_ORDER = "mine_playlist_order"
         private const val KEY_DEEPSEEK_API_KEY = "deepseek_api_key"
+        private const val KEY_AI_PROVIDER_KEY_PREFIX = "ai_provider_api_key_"
         private const val KEY_DEEPSEEK_BASE_URL = "deepseek_base_url"
         private const val KEY_DEEPSEEK_MODEL = "deepseek_model"
         private const val KEY_DEEPSEEK_CUSTOM_MODEL = "deepseek_custom_model"
@@ -584,6 +786,21 @@ class AppPreferences(context: Context) {
         private const val KEY_STREAM_CACHE_LIMIT_MB = "stream_cache_limit_mb_v1"
         private const val KEY_VIDEO_ASPECT_MODE = "little_tv_video_aspect_mode_v1"
         private const val KEY_DANMAKU_CONFIG = "little_tv_danmaku_config_v1"
+        private const val KEY_VIDEO_AI_THINKING_DEPTH = "little_tv_ai_thinking_depth_v1"
+        private const val KEY_VIDEO_AI_MODEL = "little_tv_ai_model_v1"
+        private const val KEY_LAST_AUTO_UPDATE_CHECK_MS = "last_auto_update_check_ms_v1"
+        private const val KEY_AUTO_UPDATE_CHECK_ENABLED = "auto_update_check_enabled_v1"
+        private const val KEY_UPDATE_SOURCE_PREF = "update_source_pref_v1"
+        private const val KEY_UPDATE_PACKAGE_VARIANT = "update_package_variant_v1"
+        private const val KEY_IGNORED_UPDATE_VERSION_CODE = "ignored_update_version_code_v1"
+        private const val KEY_LAST_FASTEST_UPDATE_ROUTE = "last_fastest_update_route_v1"
+        private const val KEY_LAST_UPDATE_ROUTE_LATENCY_MS = "last_update_route_latency_ms_v1"
+        private const val KEY_SMART_PRELOAD_ENABLED = "smart_preload_enabled_v1"
+        private const val KEY_BG_PRELOAD_ENABLED = "bg_preload_enabled_v1"
+        private const val KEY_PRELOAD_WIFI_ONLY = "preload_wifi_only_v1"
+        private const val KEY_PRELOAD_PAUSE_LOW_BATTERY = "preload_pause_low_battery_v1"
+        private const val KEY_BG_PRELOAD_INTERVAL_HOURS = "bg_preload_interval_hours_v1"
+        const val DEFAULT_BG_PRELOAD_INTERVAL_HOURS = 2
         const val DEFAULT_STREAM_CACHE_LIMIT_MB = 500
         const val DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"
     }

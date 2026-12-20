@@ -80,6 +80,8 @@ import com.bilipure.music.ui.components.BiliLikeBurstIcon
 import com.bilipure.music.ui.components.CoverArtwork
 import com.bilipure.music.ui.components.SpinningRefreshArrow
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
+import com.bilipure.music.ui.theme.comicHardShadow
+import com.bilipure.music.ui.theme.comicPaperBackground
 import com.bilipure.music.ui.theme.pressableScale
 import com.bilipure.music.ui.theme.tr
 import kotlinx.coroutines.isActive
@@ -105,8 +107,8 @@ private data class WhiteHeroCardModel(
  * Lite Music 「纯白卡片」主题专属首页（精调版）：
  * 1. 极简顶栏：左上淡粉 `≡♪ 歌单` 椭圆胶囊 + 右上缩短纯白搜索胶囊 + 居中三颗粉色下拉小球
  * 2. 画框大白卡横滑：
- *    - `Daily 30`（算法 A：B 站全站热榜 + 每日日期种子轮换）
- *    - `AI Mix`（算法 B：DeepSeek / 个人收听画像关联，强制剔除 Daily 30 重复曲目与封面）
+ *    - `Daily 24`（算法 A：红心画像 + 全站热榜 + 相似歌手 + 新歌 + 跨风格探索，每日 24 首）
+ *    - `AI Mix`（算法 B：DeepSeek / 个人收听画像关联，强制剔除 Daily 24 重复曲目与封面）
  *    - `Top Fav`（我的收藏 / 独立高赞精选）
  * 3. `日语专区 ▶` + `↻`：一次推 4 组 × 每组 10 首歌（白卡展示每组精选 3 首 + 点开完整 10 首）
  * 4. `英文推荐榜 ▶` + `↻`：独立专区，同款 4 组 × 10 首横滑白卡 + 换一批
@@ -119,6 +121,7 @@ private data class WhiteHeroCardModel(
 fun PureWhiteHomeScreen(
     dailyTracks: List<Track>,
     aiMixTracks: List<Track>,
+    topFavTracks: List<Track> = emptyList(),
     curatedPlaylists: List<HomeCuratedPlaylist>,
     favorites: List<Track>,
     favoriteKeys: Set<String>,
@@ -159,30 +162,30 @@ fun PureWhiteHomeScreen(
         SimpleDateFormat("yyyyMMdd", Locale.US).format(Date()).toLongOrNull() ?: 20261209L
     }
 
-    // === Engine A: Daily 30 (Deterministic daily-date shuffle of official Bilibili hot ranking + fresh recs) ===
-    val daily30 = remember(dailyTracks, todaySeed) {
-        dailyTracks.distinctBy { it.uniqueKey }.shuffled(Random(todaySeed)).take(30)
+    // === Engine A: Daily 24 (Dedicated 24-track daily engine: 10 taste + 5 hot + 4 artist + 3 recent + 2 explore) ===
+    val daily24 = remember(dailyTracks) {
+        dailyTracks.distinctBy { it.uniqueKey }.take(24)
     }
-    val dailyKeys = remember(daily30) { daily30.map { it.uniqueKey }.toSet() }
-    val dailyCover = daily30.firstOrNull()?.coverUrl.orEmpty()
+    val dailyKeys = remember(daily24) { daily24.map { it.uniqueKey }.toSet() }
+    val dailyCover = daily24.firstOrNull()?.coverUrl.orEmpty()
 
-    // === Engine B: AI Mix (DeepSeek AI curated or personal listening-DNA taste stream, strictly excluding Daily 30!) ===
+    // === Engine B: AI Mix (70% personal taste / 20% exploration / 10% discovery, strictly excluding Daily 24 & Top Fav!) ===
     val aiCuratedFirst = remember(curatedPlaylists, dailyKeys, dailyCover) {
         curatedPlaylists.firstOrNull { pl ->
             pl.isAiGenerated && pl.tracks.isNotEmpty()
         }
     }
-    val aiMixPool = remember(aiCuratedFirst, aiMixTracks, jpTracks, englishTracks, dailyKeys, dailyCover) {
+    val aiMixPool = remember(aiCuratedFirst, aiMixTracks, dailyKeys, dailyCover) {
         val raw = when {
-            aiCuratedFirst != null -> aiCuratedFirst.tracks
             aiMixTracks.isNotEmpty() -> aiMixTracks
-            else -> (jpTracks.take(15) + englishTracks.take(15))
+            aiCuratedFirst != null -> aiCuratedFirst.tracks
+            else -> emptyList()
         }
         val deduped = raw
             .distinctBy { it.uniqueKey }
             .filterNot { it.uniqueKey in dailyKeys }
             .ifEmpty { raw.distinctBy { it.uniqueKey } }
-        // Guarantee distinct cover artwork from Daily 30!
+        // Guarantee distinct cover artwork from Daily 24!
         val distinctLeadIdx = deduped.indexOfFirst { it.coverUrl.isNotBlank() && it.coverUrl != dailyCover }
         if (distinctLeadIdx > 0) {
             listOf(deduped[distinctLeadIdx]) + deduped.filterIndexed { i, _ -> i != distinctLeadIdx }
@@ -192,13 +195,12 @@ fun PureWhiteHomeScreen(
     }
     val aiCover = aiMixPool.firstOrNull()?.coverUrl.orEmpty()
 
-    // === Card 3: Top Fav (User's Favorites or distinct high-praise pool) ===
-    val topFavPool = remember(favorites, chineseTracks, dailyKeys, dailyCover, aiCover) {
-        val raw = if (favorites.size >= 3) {
-            favorites
-        } else {
-            chineseTracks.filterNot { it.uniqueKey in dailyKeys }.ifEmpty { dailyTracks.reversed() }
-        }
+    // === Card 3: Top Fav (High-favorite, high-like, high-coin quality tracks — NOT raw user personal favorites!) ===
+    val topFavPool = remember(topFavTracks, dailyKeys, dailyCover, aiCover) {
+        val raw = topFavTracks
+            .distinctBy { it.uniqueKey }
+            .filterNot { it.uniqueKey in dailyKeys }
+            .ifEmpty { topFavTracks.distinctBy { it.uniqueKey } }
         val distinctLeadIdx = raw.indexOfFirst {
             it.coverUrl.isNotBlank() && it.coverUrl != dailyCover && it.coverUrl != aiCover
         }
@@ -212,14 +214,14 @@ fun PureWhiteHomeScreen(
     val dailySubLabel = tr("每日推荐", "Daily Picks")
     val aiSubLabel = tr("私人精选", "Personal Mix")
     val favSubLabel = tr("高赞热藏", "Most Loved")
-    val heroCards = remember(daily30, aiMixPool, aiCuratedFirst, topFavPool, dailySubLabel, aiSubLabel, favSubLabel) {
+    val heroCards = remember(daily24, aiMixPool, aiCuratedFirst, topFavPool, dailySubLabel, aiSubLabel, favSubLabel) {
         val dailyPlaylist = HomeCuratedPlaylist(
-            id = "pw_daily_30",
-            title = "每日推荐 30 首",
-            subtitle = "Daily 30 · 每日全站热榜轮换机制",
-            tag = "Daily 30",
-            coverUrl = daily30.firstOrNull()?.coverUrl.orEmpty(),
-            tracks = daily30,
+            id = "pw_daily_24",
+            title = "每日推荐 24 首",
+            subtitle = "Daily 24 · 红心画像与热歌精选",
+            tag = "Daily 24",
+            coverUrl = daily24.firstOrNull()?.coverUrl.orEmpty(),
+            tracks = daily24,
             isAiGenerated = false,
         )
         val aiPlaylist = HomeCuratedPlaylist(
@@ -234,7 +236,7 @@ fun PureWhiteHomeScreen(
         val favPlaylist = HomeCuratedPlaylist(
             id = "pw_top_fav",
             title = "高赞热藏",
-            subtitle = "Top Fav · 单曲循环私藏精选",
+            subtitle = "Top Fav · 高收藏高口碑精选单曲",
             tag = "Top Fav",
             coverUrl = topFavPool.firstOrNull()?.coverUrl.orEmpty(),
             tracks = topFavPool,
@@ -242,9 +244,9 @@ fun PureWhiteHomeScreen(
         )
         listOf(
             WhiteHeroCardModel(
-                id = "hero_daily30",
+                id = "hero_daily24",
                 subtitle = dailySubLabel,
-                displayTitle = "Daily 30",
+                displayTitle = "Daily 24",
                 coverUrl = dailyPlaylist.coverUrl,
                 miniCovers = dailyPlaylist.tracks.drop(1).map { it.coverUrl }.filter { it.isNotBlank() }.distinct().take(3)
                     .ifEmpty { dailyPlaylist.tracks.map { it.coverUrl }.filter { it.isNotBlank() }.take(3) },
@@ -271,11 +273,11 @@ fun PureWhiteHomeScreen(
         )
     }
 
-    // Build 4 groups × 10 tracks for each independent zone
-    val jpGroups = remember(jpTracks, dailyTracks) { buildFourGroupsOfTen(jpTracks, dailyTracks) }
-    val englishGroups = remember(englishTracks, dailyTracks) { buildFourGroupsOfTen(englishTracks, dailyTracks) }
-    val instrumentalGroups = remember(instrumentalTracks, dailyTracks) { buildFourGroupsOfTen(instrumentalTracks, dailyTracks) }
-    val chineseGroups = remember(chineseTracks, dailyTracks) { buildFourGroupsOfTen(chineseTracks, dailyTracks) }
+    // Build up to 4 strictly non-overlapping groups of 10 tracks for each zone (NEVER pads with dailyTracks!)
+    val jpGroups = remember(jpTracks) { buildFourGroupsOfTen(jpTracks) }
+    val englishGroups = remember(englishTracks) { buildFourGroupsOfTen(englishTracks) }
+    val instrumentalGroups = remember(instrumentalTracks) { buildFourGroupsOfTen(instrumentalTracks) }
+    val chineseGroups = remember(chineseTracks) { buildFourGroupsOfTen(chineseTracks) }
 
     val rawPullFraction = pullState.distanceFraction.coerceAtLeast(0f)
     val pullFraction = rawPullFraction.coerceAtMost(2.5f)
@@ -340,9 +342,12 @@ fun PureWhiteHomeScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bgCanvas)
+            .comicPaperBackground(palette)
             .statusBarsPadding(),
     ) {
-        // 1. Pinned Minimal Top Bar: Left pastel pink 「歌单」 pill + Right shorter white search pill
+        // 1. Pinned Minimal Top Bar: Left 「歌单」 pill + Right search bar
+        val matchPillShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(50)
+        val searchPillShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(50)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -355,8 +360,12 @@ fun PureWhiteHomeScreen(
                 modifier = Modifier
                     .height(38.dp)
                     .pressableScale()
-                    .clip(RoundedCornerShape(50))
-                    .background(palette.accentSoft)
+                    .comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
+                    .clip(matchPillShape)
+                    .background(if (palette.isComicCard) palette.accentFill else palette.accentSoft)
+                    .then(
+                        if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, matchPillShape) else Modifier
+                    )
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onOpenAiMatch()
@@ -368,7 +377,7 @@ fun PureWhiteHomeScreen(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
                     contentDescription = tr("歌单", "Match"),
-                    tint = palette.accent,
+                    tint = if (palette.isComicCard) palette.onAccentFill else palette.accent,
                     modifier = Modifier.size(18.dp),
                 )
                 Text(
@@ -377,7 +386,7 @@ fun PureWhiteHomeScreen(
                         fontSize = 14.sp,
                         fontWeight = FontWeight.Bold,
                     ),
-                    color = palette.accent,
+                    color = if (palette.isComicCard) palette.onAccentFill else palette.accent,
                     maxLines = 1,
                     softWrap = false,
                 )
@@ -388,14 +397,23 @@ fun PureWhiteHomeScreen(
                     .fillMaxWidth(0.46f)
                     .height(38.dp)
                     .pressableScale(0.98f)
-                    .shadow(
-                        elevation = 4.dp,
-                        shape = RoundedCornerShape(50),
-                        ambientColor = Color(0x12111216),
-                        spotColor = Color(0x10111216),
+                    .then(
+                        if (palette.isComicCard) {
+                            Modifier.comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
+                        } else {
+                            Modifier.shadow(
+                                elevation = 4.dp,
+                                shape = searchPillShape,
+                                ambientColor = Color(0x12111216),
+                                spotColor = Color(0x10111216),
+                            )
+                        }
                     )
-                    .clip(RoundedCornerShape(50))
+                    .clip(searchPillShape)
                     .background(palette.bgSurface)
+                    .then(
+                        if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, searchPillShape) else Modifier
+                    )
                     .clickable(onClick = onOpenSearch)
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -457,19 +475,19 @@ fun PureWhiteHomeScreen(
                                         .background(palette.accentSoft)
                                         .border(
                                             0.9.dp,
-                                            Color(0xFFFB7299).copy(alpha = 0.35f),
+                                            palette.brandAccent.copy(alpha = 0.35f),
                                             RoundedCornerShape(50),
                                         )
                                         .padding(horizontal = 16.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
-                                    BiliPinkLittleTvIcon(size = 24.dp)
+                                    BiliPinkLittleTvIcon(size = 24.dp, pinkColor = palette.brandAccent)
                                     Text(
                                         text = "松手进入小电视",
                                         fontSize = 14.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = Color(0xFFFB7299),
+                                        color = palette.brandAccent,
                                     )
                                 }
                                 Text(
@@ -544,17 +562,23 @@ fun PureWhiteHomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     items(heroCards, key = { it.id }) { card ->
-                        val cardShape = RoundedCornerShape(26.dp)
+                        val cardShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(26.dp)
                         Box(
                             modifier = Modifier
                                 .width(332.dp)
                                 .height(182.dp)
                                 .pressableScale(0.98f)
-                                .shadow(
-                                    elevation = 10.dp,
-                                    shape = cardShape,
-                                    ambientColor = Color(0x16111216),
-                                    spotColor = Color(0x12111216),
+                                .then(
+                                    if (palette.isComicCard) {
+                                        Modifier.comicHardShadow(palette, offsetX = 5.dp, offsetY = 5.dp, cornerRadius = 3.dp)
+                                    } else {
+                                        Modifier.shadow(
+                                            elevation = 10.dp,
+                                            shape = cardShape,
+                                            ambientColor = Color(0x16111216),
+                                            spotColor = Color(0x12111216),
+                                        )
+                                    }
                                 )
                                 .clip(cardShape)
                                 .background(
@@ -562,13 +586,18 @@ fun PureWhiteHomeScreen(
                                         0.0f to palette.bgSurface,
                                         0.52f to palette.bgSurface,
                                         1.0f to when {
+                                            palette.isComicCard -> palette.bgSurface
                                             palette.isDark -> palette.bgElevated
                                             palette.isAccentVariant -> palette.accentSoft
                                             else -> Color(0xFFFFF1F6)
                                         },
                                     )
                                 )
-                                .border(1.dp, (if (palette.isDark || palette.isAccentVariant) palette.glassBorder else Color(0xFFF9E0EB)), cardShape)
+                                .border(
+                                    width = if (palette.isComicCard) 2.2.dp else 1.dp,
+                                    color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark || palette.isAccentVariant) palette.glassBorder else Color(0xFFF9E0EB),
+                                    shape = cardShape,
+                                )
                                 .clickable { onOpenCuratedPlaylist(card.playlist) },
                         ) {
                             // Top-right corner aura + 3 whisper-thin concentric rose arcs (strictly confined to corner, never crossing text)
@@ -617,13 +646,37 @@ fun PureWhiteHomeScreen(
                                         drawCircle(
                                             brush = Brush.radialGradient(
                                                 colors = when {
+                                                    palette.isSkyBlue && palette.isDark -> listOf(
+                                                        Color(0xFF96DAFF),
+                                                        Color(0xFF56B7F5),
+                                                        Color(0xFF2887CE),
+                                                        Color(0xFF0E2E4A),
+                                                    )
+                                                    palette.isSkyBlue -> listOf(
+                                                        Color(0xFFC2EAFF),
+                                                        Color(0xFF8CD4FA),
+                                                        Color(0xFF56B5F0),
+                                                        Color(0xFF2A84C4),
+                                                    )
+                                                    palette.isMintTeal && palette.isDark -> listOf(
+                                                        Color(0xFF52ECDA),
+                                                        Color(0xFF28C9B4),
+                                                        Color(0xFF158A7B),
+                                                        Color(0xFF0A3832),
+                                                    )
+                                                    palette.isMintTeal -> listOf(
+                                                        Color(0xFF7EF4E4),
+                                                        Color(0xFF45E7D2),
+                                                        Color(0xFF28C9B4),
+                                                        Color(0xFF138A7B),
+                                                    )
                                                     palette.isAccentVariant -> listOf(
                                                         palette.accentSecondary,
                                                         palette.accent,
                                                         palette.accentFill,
                                                         lerp(palette.accentFill, Color.Black, 0.35f),
                                                     )
-                                                    palette.isDark -> listOf(palette.accent, Color(0xFF9B6ADB), palette.accentFill, Color(0xFF452278))
+                                                    palette.isPureBlack -> listOf(palette.accent, Color(0xFFE0487E), palette.accentFill, Color(0xFF4A1229))
                                                     else -> listOf(Color(0xFFFFEBF3), Color(0xFFF6C2D7), Color(0xFFEC9EBE), Color(0xFFE285AB))
                                                 },
                                                 center = Offset(size.width * 0.42f, size.height * 0.36f),
@@ -643,7 +696,14 @@ fun PureWhiteHomeScreen(
                                         }
                                         // Inner pearl label ring
                                         drawCircle(
-                                            color = if (palette.isDark || palette.isAccentVariant) palette.accentSecondary else Color(0xFFFFF4F8),
+                                            color = when {
+                                                palette.isSkyBlue && palette.isDark -> Color(0xFF15334D)
+                                                palette.isSkyBlue -> Color(0xFFEBF7FF)
+                                                palette.isMintTeal && palette.isDark -> Color(0xFF14423C)
+                                                palette.isMintTeal -> Color(0xFFE6FBF8)
+                                                palette.isDark || palette.isAccentVariant -> palette.accentSecondary
+                                                else -> Color(0xFFFFF4F8)
+                                            },
                                             radius = maxR * 0.30f,
                                             center = c,
                                         )
@@ -777,42 +837,38 @@ fun PureWhiteHomeScreen(
                 }
             }
 
-            // 3. 「日语专区 ▶」 + ↻ (4 groups × 10 tracks)
-            if (jpGroups.isNotEmpty()) {
-                item {
-                    WhiteFourByTenZoneSection(
-                        zoneId = "jp",
-                        title = tr("日语专区", "J-Pop Picks"),
-                        groups = jpGroups,
-                        isRefreshing = isRefreshingJp,
-                        favoriteKeys = favoriteKeys,
-                        playbackState = playbackState,
-                        cleanTitleEnabled = cleanTitleEnabled,
-                        onRefresh = onRefreshJp,
-                        onOpenGroup = onOpenCuratedPlaylist,
-                        onPlayTrack = onPlayTrack,
-                        onToggleFavorite = onToggleFavorite,
-                    )
-                }
+            // 3. 「日语专区 ▶」 + ↻ (4 groups × 10 tracks — always visible so user can see loading or tap refresh)
+            item(key = "zone_jp") {
+                WhiteFourByTenZoneSection(
+                    zoneId = "jp",
+                    title = tr("日语专区", "J-Pop Picks"),
+                    groups = jpGroups,
+                    isRefreshing = isRefreshingJp,
+                    favoriteKeys = favoriteKeys,
+                    playbackState = playbackState,
+                    cleanTitleEnabled = cleanTitleEnabled,
+                    onRefresh = onRefreshJp,
+                    onOpenGroup = onOpenCuratedPlaylist,
+                    onPlayTrack = onPlayTrack,
+                    onToggleFavorite = onToggleFavorite,
+                )
             }
 
-            // 4. 「英文推荐榜 ▶」 + ↻ (Replaces old cramped 排行榜! Dedicated 4 groups × 10 tracks)
-            if (englishGroups.isNotEmpty()) {
-                item {
-                    WhiteFourByTenZoneSection(
-                        zoneId = "en",
-                        title = tr("英文推荐榜", "English Picks"),
-                        groups = englishGroups,
-                        isRefreshing = isRefreshingEnglish,
-                        favoriteKeys = favoriteKeys,
-                        playbackState = playbackState,
-                        cleanTitleEnabled = cleanTitleEnabled,
-                        onRefresh = onRefreshEnglish,
-                        onOpenGroup = onOpenCuratedPlaylist,
-                        onPlayTrack = onPlayTrack,
-                        onToggleFavorite = onToggleFavorite,
-                    )
-                }
+            // 4. 「英文推荐榜 ▶」 + ↻ (4 groups × 10 tracks)
+            item(key = "zone_en") {
+                WhiteFourByTenZoneSection(
+                    zoneId = "en",
+                    title = tr("英文推荐榜", "English Picks"),
+                    groups = englishGroups,
+                    isRefreshing = isRefreshingEnglish,
+                    favoriteKeys = favoriteKeys,
+                    playbackState = playbackState,
+                    cleanTitleEnabled = cleanTitleEnabled,
+                    onRefresh = onRefreshEnglish,
+                    onOpenGroup = onOpenCuratedPlaylist,
+                    onPlayTrack = onPlayTrack,
+                    onToggleFavorite = onToggleFavorite,
+                )
             }
 
             // 5. 「私藏 / AI 歌单」 Horizontal Square Cover Strip
@@ -869,41 +925,37 @@ fun PureWhiteHomeScreen(
             }
 
             // 6. 「纯音推荐榜 ▶」 + ↻ (Split cleanly BELOW 私藏 / AI 歌单! 4 groups × 10 tracks)
-            if (instrumentalGroups.isNotEmpty()) {
-                item {
-                    WhiteFourByTenZoneSection(
-                        zoneId = "inst",
-                        title = tr("纯音推荐榜", "Pure Instrumental"),
-                        groups = instrumentalGroups,
-                        isRefreshing = isRefreshingInstrumental,
-                        favoriteKeys = favoriteKeys,
-                        playbackState = playbackState,
-                        cleanTitleEnabled = cleanTitleEnabled,
-                        onRefresh = onRefreshInstrumental,
-                        onOpenGroup = onOpenCuratedPlaylist,
-                        onPlayTrack = onPlayTrack,
-                        onToggleFavorite = onToggleFavorite,
-                    )
-                }
+            item(key = "zone_inst") {
+                WhiteFourByTenZoneSection(
+                    zoneId = "inst",
+                    title = tr("纯音推荐榜", "Pure Instrumental"),
+                    groups = instrumentalGroups,
+                    isRefreshing = isRefreshingInstrumental,
+                    favoriteKeys = favoriteKeys,
+                    playbackState = playbackState,
+                    cleanTitleEnabled = cleanTitleEnabled,
+                    onRefresh = onRefreshInstrumental,
+                    onOpenGroup = onOpenCuratedPlaylist,
+                    onPlayTrack = onPlayTrack,
+                    onToggleFavorite = onToggleFavorite,
+                )
             }
 
             // 7. 「华语推荐榜 ▶」 + ↻ (Right below 纯音推荐榜! 4 groups × 10 tracks)
-            if (chineseGroups.isNotEmpty()) {
-                item {
-                    WhiteFourByTenZoneSection(
-                        zoneId = "cn",
-                        title = tr("华语推荐榜", "Mandopop Picks"),
-                        groups = chineseGroups,
-                        isRefreshing = isRefreshingChinese,
-                        favoriteKeys = favoriteKeys,
-                        playbackState = playbackState,
-                        cleanTitleEnabled = cleanTitleEnabled,
-                        onRefresh = onRefreshChinese,
-                        onOpenGroup = onOpenCuratedPlaylist,
-                        onPlayTrack = onPlayTrack,
-                        onToggleFavorite = onToggleFavorite,
-                    )
-                }
+            item(key = "zone_cn") {
+                WhiteFourByTenZoneSection(
+                    zoneId = "cn",
+                    title = tr("华语推荐榜", "Mandopop Picks"),
+                    groups = chineseGroups,
+                    isRefreshing = isRefreshingChinese,
+                    favoriteKeys = favoriteKeys,
+                    playbackState = playbackState,
+                    cleanTitleEnabled = cleanTitleEnabled,
+                    onRefresh = onRefreshChinese,
+                    onOpenGroup = onOpenCuratedPlaylist,
+                    onPlayTrack = onPlayTrack,
+                    onToggleFavorite = onToggleFavorite,
+                )
             }
             }
             }
@@ -912,26 +964,13 @@ fun PureWhiteHomeScreen(
 }
 
 /**
- * Splits a stream into 4 distinct groups of 10 tracks each (40 tracks total when available,
- * gracefully distributing smaller pools so all 4 swipeable white cards always look full & even).
+ * Splits a verified zone stream into up to 4 strictly non-overlapping groups of up to 10 tracks each.
+ * Never pads with other zones or Daily 24, and never repeats songs across groups when fewer than 40 exist.
  */
-private fun buildFourGroupsOfTen(primary: List<Track>, fallback: List<Track>): List<List<Track>> {
-    val merged = (primary + fallback).distinctBy { it.uniqueKey }
-    if (merged.isEmpty()) return emptyList()
-    val targetPool = merged.take(40)
-    if (targetPool.size >= 40) {
-        return targetPool.chunked(10).take(4)
-    }
-    // If fewer than 40 tracks loaded so far, still form up to 4 clean non-empty groups of up to 10 songs
-    val groups = mutableListOf<List<Track>>()
-    val step = (targetPool.size / 4).coerceAtLeast(3)
-    var idx = 0
-    while (groups.size < 4 && idx < targetPool.size) {
-        val end = (idx + 10).coerceAtMost(targetPool.size)
-        groups += targetPool.subList(idx, end)
-        idx += step
-    }
-    return groups
+private fun buildFourGroupsOfTen(primary: List<Track>): List<List<Track>> {
+    val unique = primary.distinctBy { it.uniqueKey }
+    if (unique.isEmpty()) return emptyList()
+    return unique.take(40).chunked(10).take(4)
 }
 
 /**
@@ -997,19 +1036,30 @@ private fun WhiteFourByTenZoneSection(
                 )
             }
 
+            val refreshShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else CircleShape
             Box(
                 modifier = Modifier
                     .size(34.dp)
                     .pressableScale()
-                    .shadow(
-                        elevation = 3.dp,
-                        shape = CircleShape,
-                        ambientColor = Color(0x14111216),
-                        spotColor = Color(0x0E111216),
+                    .then(
+                        if (palette.isComicCard) {
+                            Modifier.comicHardShadow(palette, offsetX = 2.5.dp, offsetY = 2.5.dp, cornerRadius = 3.dp)
+                        } else {
+                            Modifier.shadow(
+                                elevation = 3.dp,
+                                shape = refreshShape,
+                                ambientColor = Color(0x14111216),
+                                spotColor = Color(0x0E111216),
+                            )
+                        }
                     )
-                    .clip(CircleShape)
+                    .clip(refreshShape)
                     .background(palette.bgSurface)
-                    .border(0.6.dp, (if (palette.isDark) palette.glassBorder else Color(0x10111216)), CircleShape)
+                    .border(
+                        width = if (palette.isComicCard) 1.8.dp else 0.6.dp,
+                        color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark) palette.glassBorder else Color(0x10111216),
+                        shape = refreshShape,
+                    )
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onRefresh()
@@ -1025,12 +1075,41 @@ private fun WhiteFourByTenZoneSection(
             }
         }
 
+        if (groups.isEmpty()) {
+            val placeholderShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(22.dp)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .height(92.dp)
+                    .comicHardShadow(palette, offsetX = 4.dp, offsetY = 4.dp, cornerRadius = 3.dp)
+                    .clip(placeholderShape)
+                    .background(palette.bgSurface)
+                    .border(
+                        width = if (palette.isComicCard) 2.dp else 0.8.dp,
+                        color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark) palette.glassBorder else Color(0x12111216),
+                        shape = placeholderShape,
+                    )
+                    .clickable(enabled = !isRefreshing) { onRefresh() },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (isRefreshing) {
+                        tr("正在为你精选「$title」…", "Curating $title…")
+                    } else {
+                        tr("暂未加载完成，点击刷新重试", "Tap to load $title")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                )
+            }
+        } else {
         LazyRow(
             contentPadding = PaddingValues(horizontal = 20.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             itemsIndexed(groups) { groupIdx, groupTracks ->
-                val cardShape = RoundedCornerShape(22.dp)
+                val cardShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(22.dp)
                 val groupPlaylist = HomeCuratedPlaylist(
                     id = "pw_${zoneId}_g${groupIdx + 1}",
                     title = "$title · 第 ${groupIdx + 1} 组",
@@ -1043,14 +1122,25 @@ private fun WhiteFourByTenZoneSection(
                 Column(
                     modifier = Modifier
                         .width(310.dp)
-                        .shadow(
-                            elevation = 8.dp,
-                            shape = cardShape,
-                            ambientColor = Color(0x14111216),
-                            spotColor = Color(0x10111216),
+                        .then(
+                            if (palette.isComicCard) {
+                                Modifier
+                                    .padding(bottom = 5.dp, end = 5.dp)
+                                    .comicHardShadow(palette, offsetX = 4.dp, offsetY = 4.dp, cornerRadius = 3.dp)
+                            } else {
+                                Modifier.shadow(
+                                    elevation = 8.dp,
+                                    shape = cardShape,
+                                    ambientColor = Color(0x14111216),
+                                    spotColor = Color(0x10111216),
+                                )
+                            }
                         )
                         .clip(cardShape)
                         .background(palette.bgSurface)
+                        .then(
+                            if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, cardShape) else Modifier
+                        )
                         .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(11.dp),
                 ) {
@@ -1162,6 +1252,7 @@ private fun WhiteFourByTenZoneSection(
                     }
                 }
             }
+        }
         }
     }
 }

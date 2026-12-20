@@ -1,5 +1,7 @@
 package com.bilipure.music.core.ai
 
+import com.bilipure.music.core.music.HeartbeatRecommendationEngine
+import com.bilipure.music.core.music.MusicCandidate
 import com.bilipure.music.core.network.BiliApiService
 import com.bilipure.music.core.network.asArr
 import com.bilipure.music.core.network.asObj
@@ -7,6 +9,11 @@ import com.bilipure.music.core.network.asPrim
 import com.bilipure.music.core.network.int
 import com.bilipure.music.core.network.long
 import com.bilipure.music.core.network.str
+import com.bilipure.music.core.recommend.ContentSimilarity
+import com.bilipure.music.core.recommend.InMemoryRecommendationStore
+import com.bilipure.music.core.recommend.RecContentType
+import com.bilipure.music.core.recommend.RecommendationConfig
+import com.bilipure.music.core.recommend.RecommendationEngine
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
@@ -18,6 +25,7 @@ import com.bilipure.music.domain.model.ArticleCurationResult
 import com.bilipure.music.domain.model.ArticleFeedbackProfile
 import com.bilipure.music.domain.model.ArticleTopicTab
 import com.bilipure.music.domain.model.BiliArticleItem
+import com.bilipure.music.domain.model.BiliVideoAiContext
 import com.bilipure.music.domain.model.BiliVideoItem
 import com.bilipure.music.domain.model.ExactMatchResult
 import com.bilipure.music.domain.model.ExactVersionPref
@@ -28,6 +36,9 @@ import com.bilipure.music.domain.model.ImportedPlaylist
 import com.bilipure.music.domain.model.ImportedSong
 import com.bilipure.music.domain.model.LittleTvTab
 import com.bilipure.music.domain.model.Track
+import com.bilipure.music.domain.model.DeepSeekModel
+import com.bilipure.music.domain.model.VideoAiChatMessage
+import com.bilipure.music.domain.model.VideoAiThinkingDepth
 import com.bilipure.music.domain.model.VideoCurationResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -60,7 +71,11 @@ data class AiSimilarDiscoveryResult(
 class BiliAiMusicService(
     private val deepSeek: DeepSeekClient,
     private val biliApi: BiliApiService,
+    val recommendationEngine: RecommendationEngine = RecommendationEngine(InMemoryRecommendationStore()),
 ) {
+    @Volatile private var lastVideoAiEnhanceMs: Long = 0L
+    @Volatile private var lastArticleAiEnhanceMs: Long = 0L
+
     private class TopicReservoir(
         var feedbackHash: Int,
         var nextRecallPage: Int,
@@ -78,9 +93,9 @@ class BiliAiMusicService(
     private var primaryPrewarmJob: Job? = null
 
     /**
-     * Synchronously pops up to [count] (default 15) ready, DeepSeek-curated posts from the
-     * 45-post background reservoir (0ms instant delivery!).
-     * Caller should immediately invoke [ensureColumnReservoirFilled] to silently replenish back to 45.
+     * Synchronously pops up to [count] ready posts from the rolling background reservoir (up to 150 posts).
+     * Always re-verifies every queued item against the latest SQLite persistent exposure store & session
+     * dispatched set right before delivery so stale cached entries NEVER reappear!
      */
     fun popReservoirBatch(
         topic: ArticleTopicTab,
@@ -91,38 +106,76 @@ class BiliAiMusicService(
         val reservoir = topicReservoirs[topic] ?: return null
         val fbHash = feedbackProfile.hashCode()
         val hiddenIds = feedbackProfile.hiddenArticleIds.toSet()
+        val activeIdStrings = activeFeedIds.map { it.toString() }.toHashSet()
         synchronized(reservoir) {
             if (reservoir.feedbackHash != fbHash) {
                 reservoir.queue.clear()
                 return null
             }
-            if (System.currentTimeMillis() - reservoir.updatedAtMs > 15 * 60 * 1000L) {
+            if (System.currentTimeMillis() - reservoir.updatedAtMs > RecommendationConfig.COLUMN_RESERVOIR_TTL_MS) {
                 reservoir.queue.clear()
                 return null
             }
-            // Drop any hidden or already-on-screen items from the head
+            // Re-validate every cached item against latest persistent exposures + session dispatched IDs + similarity!
             val picked = ArrayList<BiliArticleItem>(count)
-            val seenTitles = HashSet<String>()
+            val batchFps = ArrayList<ContentSimilarity.ContentFingerprint>(count)
+            val authorCounts = HashMap<String, Int>()
             while (picked.size < count && reservoir.queue.isNotEmpty()) {
                 val candidate = reservoir.queue.removeFirst()
+                val cid = candidate.canonicalRecId
+                val sid = candidate.secondaryRecId
                 if (candidate.id in activeFeedIds || candidate.id in hiddenIds) continue
-                val tKey = normalizeTitleForDedup(candidate.title)
-                if (tKey.length >= 6 && !seenTitles.add(tKey)) continue
+                if (cid in activeIdStrings || (sid.isNotBlank() && sid in activeIdStrings)) continue
+                if (recommendationEngine.shouldBlockCandidate(
+                        type = RecContentType.ARTICLE,
+                        contentId = cid,
+                        secondaryId = sid,
+                        title = candidate.title,
+                        authorMid = candidate.authorMid,
+                        coverUrl = candidate.coverUrl,
+                    )
+                ) {
+                    continue
+                }
+                val fp = ContentSimilarity.fingerprintOf(
+                    contentId = cid,
+                    title = candidate.title,
+                    secondaryId = sid,
+                    authorMid = candidate.authorMid,
+                    coverUrl = candidate.coverUrl,
+                )
+                if (batchFps.any { ContentSimilarity.isNearDuplicate(fp, it) }) continue
+                val aKey = if (candidate.authorMid > 0L) "mid:${candidate.authorMid}" else candidate.authorName.lowercase()
+                if ((authorCounts[aKey] ?: 0) >= RecommendationConfig.MAX_SAME_AUTHOR_IN_10) continue
+                // Avoid adjacent same-author cards
+                if (picked.lastOrNull()?.let {
+                        (if (it.authorMid > 0L) "mid:${it.authorMid}" else it.authorName.lowercase()) == aKey
+                    } == true && reservoir.queue.size >= 4
+                ) {
+                    reservoir.queue.addLast(candidate)
+                    continue
+                }
+                authorCounts[aKey] = (authorCounts[aKey] ?: 0) + 1
+                batchFps += fp
                 picked += candidate
             }
             if (picked.size < (count / 2).coerceAtLeast(6)) {
-                // Too few left to deliver a full batch; put back and let live fetch + refill handle it
+                // Too few left to deliver a full batch; put back and let live multi-wave fetch + refill handle it
                 for (i in picked.lastIndex downTo 0) {
                     reservoir.queue.addFirst(picked[i])
                 }
                 return null
             }
+            // Mark ONLY as dispatched in this session (State 2) — NOT persisted as exposed until visible >= 1s!
+            recommendationEngine.markDispatchedBatch(
+                RecContentType.ARTICLE,
+                picked.map { it.canonicalRecId to it.secondaryRecId },
+            )
             val deliveredPage = (reservoir.nextRecallPage - 1).coerceAtLeast(1)
             return deliveredPage to ArticleCurationResult(
                 articles = picked,
                 summaryHint = reservoir.summaryHint.ifBlank {
-                    if (reservoir.usedAi) "DeepSeek 已为你精选 ${picked.size} 篇全新高质图文"
-                    else "已为你整理 ${picked.size} 篇全新 B 站高质图文"
+                    "已为你精选 ${picked.size} 篇全新高质图文"
                 },
                 usedAi = reservoir.usedAi,
                 nextDynamicOffset = reservoir.nextDynamicOffset,
@@ -137,7 +190,7 @@ class BiliAiMusicService(
     }
 
     /**
-     * Pops a ready 15-post batch immediately; if the splash/background refiller is currently mid-flight
+     * Pops a ready batch immediately; if the splash/background refiller is currently mid-flight
      * on its first batch for [topic], waits briefly for it to land instead of firing duplicate API calls.
      */
     suspend fun popOrAwaitReservoirBatch(
@@ -171,7 +224,7 @@ class BiliAiMusicService(
     }
 
     // =========================================================================
-    // Little TV (小电视) — 15-Video Rolling Reservoir & Curation Engine
+    // Little TV (小电视) — 80-Video Rolling Reservoir & Multi-Channel Engine
     // =========================================================================
 
     private class VideoTabReservoir(
@@ -204,17 +257,48 @@ class BiliAiMusicService(
     ): Pair<Int, VideoCurationResult>? {
         val reservoir = videoReservoirs[tab] ?: return null
         synchronized(reservoir) {
-            if (System.currentTimeMillis() - reservoir.updatedAtMs > 12 * 60 * 1000L) {
+            if (System.currentTimeMillis() - reservoir.updatedAtMs > RecommendationConfig.VIDEO_RESERVOIR_TTL_MS) {
                 reservoir.queue.clear()
                 return null
             }
             val picked = ArrayList<BiliVideoItem>(count)
-            val seenTitles = HashSet<String>()
+            val batchFps = ArrayList<ContentSimilarity.ContentFingerprint>(count)
+            val authorCounts = HashMap<String, Int>()
             while (picked.size < count && reservoir.queue.isNotEmpty()) {
                 val item = reservoir.queue.removeFirst()
                 if (item.bvid in activeBvids) continue
-                val tKey = normalizeTitleForDedup(item.title)
-                if (tKey.length >= 6 && !seenTitles.add(tKey)) continue
+                if (recommendationEngine.shouldBlockCandidate(
+                        type = RecContentType.VIDEO,
+                        contentId = item.bvid,
+                        secondaryId = if (item.aid > 0L) "aid:${item.aid}" else "",
+                        title = item.title,
+                        authorMid = item.authorMid,
+                        durationSec = item.durationSec,
+                        coverUrl = item.coverUrl,
+                    )
+                ) {
+                    continue
+                }
+                val fp = ContentSimilarity.fingerprintOf(
+                    contentId = item.bvid,
+                    title = item.title,
+                    secondaryId = if (item.aid > 0L) "aid:${item.aid}" else "",
+                    authorMid = item.authorMid,
+                    durationSec = item.durationSec,
+                    coverUrl = item.coverUrl,
+                )
+                if (batchFps.any { ContentSimilarity.isNearDuplicate(fp, it) }) continue
+                val aKey = if (item.authorMid > 0L) "mid:${item.authorMid}" else item.authorName.lowercase()
+                if ((authorCounts[aKey] ?: 0) >= RecommendationConfig.MAX_SAME_AUTHOR_IN_10) continue
+                if (picked.lastOrNull()?.let {
+                        (if (it.authorMid > 0L) "mid:${it.authorMid}" else it.authorName.lowercase()) == aKey
+                    } == true && reservoir.queue.size >= 4
+                ) {
+                    reservoir.queue.addLast(item)
+                    continue
+                }
+                authorCounts[aKey] = (authorCounts[aKey] ?: 0) + 1
+                batchFps += fp
                 picked += item
             }
             if (picked.size < (count / 2).coerceAtLeast(5)) {
@@ -223,6 +307,11 @@ class BiliAiMusicService(
                 }
                 return null
             }
+            // Mark ONLY as dispatched in this session (State 2) — NOT persisted as exposed until visible >= 1s!
+            recommendationEngine.markDispatchedBatch(
+                RecContentType.VIDEO,
+                picked.map { it.bvid to (if (it.aid > 0L) "aid:${it.aid}" else "") },
+            )
             val pageMark = reservoir.nextRecallPage
             return pageMark to VideoCurationResult(
                 videos = picked,
@@ -239,6 +328,7 @@ class BiliAiMusicService(
         seenBvids: Set<String> = emptySet(),
         targetPoolSize: Int = VIDEO_RESERVOIR_TARGET,
     ) {
+        if (tab == LittleTvTab.FOLLOWING) return
         val reservoir = videoReservoirs.computeIfAbsent(tab) {
             VideoTabReservoir(nextRecallPage = startPage.coerceAtLeast(1))
         }
@@ -251,17 +341,21 @@ class BiliAiMusicService(
 
         val job = prefetchScope.launch {
             try {
+                recommendationEngine.ensureInitialized()
                 var rounds = 0
-                while (rounds < 2) {
+                val maxRounds = 4 // Progressive background replenishment (up to 80 videos) without burst load
+                while (rounds < maxRounds) {
                     if (biliApi.isRiskControlActive()) break
                     val (sizeNow, pageToFetch, queuedBvids, queuedTitles) = synchronized(reservoir) {
                         val bvids = reservoir.queue.map { it.bvid }.toSet()
-                        val titles = reservoir.queue.map { normalizeTitleForDedup(it.title) }.filter { it.length >= 6 }.toSet()
+                        val titles = reservoir.queue.map { ContentSimilarity.normalizeTitle(it.title) }
+                            .filter { it.length >= 6 }.toSet()
                         Quad4(reservoir.queue.size, reservoir.nextRecallPage, bvids, titles)
                     }
                     if (sizeNow >= targetPoolSize) break
                     if (rounds > 0) {
-                        delay(2_200L)
+                        val pauseMs = if (sizeNow >= VIDEO_PAGE_SIZE * 2) RecommendationConfig.BACKGROUND_REFILL_BATCH_DELAY_MS else 900L
+                        delay(pauseMs)
                         if (biliApi.isRiskControlActive()) break
                     }
                     rounds++
@@ -274,7 +368,7 @@ class BiliAiMusicService(
                                 page = pageToFetch,
                                 excludeBvids = seenBvids + queuedBvids,
                                 activeBvids = queuedBvids,
-                                targetCount = targetPoolSize - sizeNow,
+                                targetCount = (targetPoolSize - sizeNow).coerceAtMost(24),
                                 isBackgroundPrefetch = true,
                             )
                         }.getOrNull()
@@ -288,12 +382,13 @@ class BiliAiMusicService(
                         for (v in batch.videos) {
                             if (reservoir.queue.size >= targetPoolSize) break
                             if (!existingBvids.add(v.bvid)) continue
-                            val tKey = normalizeTitleForDedup(v.title)
+                            val tKey = ContentSimilarity.normalizeTitle(v.title)
                             if (tKey.length >= 6 && !existingTitles.add(tKey)) continue
                             reservoir.queue.addLast(v)
                             added++
                         }
-                        reservoir.nextRecallPage = if (pageToFetch >= 20) 1 else pageToFetch + 1
+                        reservoir.nextRecallPage =
+                            if (pageToFetch >= RecommendationConfig.MAX_VIDEO_RECALL_PAGE) 1 else pageToFetch + 1
                         if (batch.summaryHint.isNotBlank()) reservoir.summaryHint = batch.summaryHint
                         reservoir.usedAi = batch.usedAi
                         reservoir.updatedAtMs = System.currentTimeMillis()
@@ -311,9 +406,12 @@ class BiliAiMusicService(
     private data class Quad4<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
 
     /**
-     * Same multi-channel recall + strict anti-duplicate + DeepSeek compact curation (or guest random mode)
-     * as the article column engine, tuned for the 4 Little TV tabs (`主页 / 二次元 / 学习 / 初音未来`)
-     * with a lightweight 15-video pool.
+     * Multi-channel video recommendation & strict anti-duplicate engine for Little TV:
+     * - Persistent SQLite dedup (20,000 videos) + 0% same-session duplicate guarantee
+     * - NEVER backfills seen/blocked videos to pad counts; uses bounded multi-wave fallback instead
+     * - 6-channel weighted recall on HOME; topic-faithful deep-paginated recall on dedicated partitions
+     * - 100% local multi-factor ranking (Interest 35% + Freshness 20% + Log-Quality 15% + Author 10% +
+     *   Diversity 10% + Exploration 10%) + SimHash/Jaccard dedup + author/category diversity caps
      */
     suspend fun curateLittleTvVideos(
         tab: LittleTvTab,
@@ -323,158 +421,287 @@ class BiliAiMusicService(
         targetCount: Int = VIDEO_PAGE_SIZE,
         isBackgroundPrefetch: Boolean = false,
     ): VideoCurationResult = coroutineScope {
-        val isGuestRandom = !biliApi.isBiliLoggedIn()
-        val safePage = if (isGuestRandom) (1..10).random() else page.coerceAtLeast(1)
-        val softExclude = excludeBvids + activeBvids
+        recommendationEngine.ensureInitialized()
 
-        fun deduplicateVideos(list: List<BiliVideoItem>, maxPerAuthor: Int = 2): List<BiliVideoItem> {
-            val seenBv = HashSet<String>()
-            val seenTitle = HashSet<String>()
-            val authorCounts = HashMap<String, Int>()
-            val out = ArrayList<BiliVideoItem>(list.size)
-            for (v in list) {
-                if (v.bvid.isBlank() || v.coverUrl.isBlank()) continue
-                if (v.durationSec in 1..15) continue // Skip ultra-short ad clips
-                if (!seenBv.add(v.bvid)) continue
-                val tKey = normalizeTitleForDedup(v.title)
-                if (tKey.length >= 6 && !seenTitle.add(tKey)) continue
-                val aKey = v.authorMid.takeIf { it > 0L }?.toString() ?: v.authorName.lowercase()
-                val cur = authorCounts[aKey] ?: 0
-                if (cur >= maxPerAuthor) continue
-                authorCounts[aKey] = cur + 1
-                out += v
-            }
-            return out
+        // Dedicated chronological Following-UP feed (never applies recommendation history shielding!)
+        if (tab == LittleTvTab.FOLLOWING) {
+            val followingPage = runCatching {
+                biliApi.getFollowingVideoUpdates(page = page.coerceAtLeast(1)).getOrNull()
+            }.getOrNull()
+            val list = followingPage?.videos.orEmpty()
+            return@coroutineScope VideoCurationResult(
+                videos = list,
+                summaryHint = if (list.isNotEmpty()) "关注 UP 主最新投稿" else "暂无关注 UP 主更新",
+                usedAi = false,
+                hasMore = followingPage?.hasMore ?: false,
+            )
         }
 
-        val primaryDef = async {
-            withTimeoutOrNull(4500L) {
-                runCatching {
-                    when (tab) {
-                        LittleTvTab.HOME -> biliApi.getVideoHomeFeed(page = safePage)
-                        LittleTvTab.ACG -> biliApi.getVideoRegionFeed(regionRid = 1, page = safePage)
-                        LittleTvTab.STUDY -> biliApi.getVideoRegionFeed(regionRid = 36, page = safePage)
-                        LittleTvTab.MIKU -> {
-                            val q = if (isGuestRandom) tab.seedQueries.random()
-                            else tab.seedQueries[(safePage - 1) % tab.seedQueries.size]
-                            val orders = listOf("totalrank", "click", "pubdate", "stow")
-                            biliApi.searchVideos(
-                                keyword = q,
-                                page = ((safePage - 1) % 10) + 1,
-                                order = orders[safePage % orders.size],
-                            )
-                        }
+        val isGuestMode = !biliApi.isBiliLoggedIn()
+        val extraBlocked = excludeBvids + activeBvids
+        val recallTimeoutMs = if (isBackgroundPrefetch) 9_000L else 12_000L
+        val interestKeywords = recommendationEngine.getTopInterestKeywords(limit = 8)
+        val interestAuthorMids = recommendationEngine.getTopInterestAuthorMids(limit = 6)
+
+        val explorationKeywords = listOf(
+            "纪录片 高分 人文",
+            "冷知识 科普 涨知识",
+            "独立游戏 评测 宝藏",
+            "摄影 航拍 4K 风景",
+            "美食 探店 深夜食堂",
+            "音乐 现场 Live 治愈",
+            "历史 深度 解析 长视频",
+            "手工 制作 创意 DIY",
+        )
+        val explorationRids = listOf(1, 36, 129, 119, 188, 160, 181, 4, 211, 217)
+
+        fun toRankable(v: BiliVideoItem, channelBoost: Double): RecommendationEngine.RankableCandidate<BiliVideoItem> =
+            RecommendationEngine.RankableCandidate(
+                item = v,
+                contentType = RecContentType.VIDEO,
+                contentId = v.bvid,
+                secondaryId = if (v.aid > 0L) "aid:${v.aid}" else "",
+                title = v.title,
+                authorMid = v.authorMid,
+                authorName = v.authorName,
+                category = v.tname.ifBlank { tab.label },
+                coverUrl = v.coverUrl,
+                durationSec = v.durationSec,
+                publishTimeSec = v.publishTimeSec,
+                viewCount = v.viewCount,
+                likeCount = v.likeCount,
+                replyCount = v.replyCount,
+                channelBoost = channelBoost,
+            )
+
+        suspend fun recallVideoWave(waveIdx: Int): List<RecommendationEngine.RankableCandidate<BiliVideoItem>> =
+            coroutineScope {
+                val wavePage = ((page + waveIdx * 2 - 1) % RecommendationConfig.MAX_VIDEO_RECALL_PAGE) + 1
+                val orders = listOf("pubdate", "totalrank", "click", "stow")
+                val out = ArrayList<RecommendationEngine.RankableCandidate<BiliVideoItem>>()
+
+                if (tab == LittleTvTab.HOME) {
+                    // Multi-channel Home recall matching 35% Personalized / 25% Local Interest /
+                    // 15% Recent Fresh / 10% Popular Quality / 10% Similar Creator / 5% Exploration
+                    val chPersonalized = async {
+                        withTimeoutOrNull(recallTimeoutMs) {
+                            runCatching { biliApi.getVideoHomeFeed(page = wavePage) }.getOrDefault(emptyList())
+                        }.orEmpty()
                     }
-                }.getOrDefault(emptyList())
-            }.orEmpty()
-        }
+                    val chLocalInterest = async {
+                        withTimeoutOrNull(recallTimeoutMs) {
+                            val kwPool = if (interestKeywords.isNotEmpty()) interestKeywords else tab.seedQueries
+                            val q = kwPool[(wavePage + waveIdx) % kwPool.size]
+                            val searchPage = ((wavePage - 1) % 30) + 1
+                            runCatching {
+                                biliApi.searchVideos(
+                                    keyword = q,
+                                    page = searchPage,
+                                    order = orders[(wavePage + waveIdx) % orders.size],
+                                )
+                            }.getOrDefault(emptyList())
+                        }.orEmpty()
+                    }
+                    val chRecentFresh = async {
+                        if (isBackgroundPrefetch && waveIdx == 0) emptyList()
+                        else withTimeoutOrNull(recallTimeoutMs) {
+                            val qPool = (interestKeywords + tab.seedQueries).distinct()
+                            val q = qPool[(wavePage + waveIdx + 1) % qPool.size]
+                            runCatching {
+                                biliApi.searchVideos(
+                                    keyword = q,
+                                    page = ((wavePage - 1) % 25) + 1,
+                                    order = "pubdate",
+                                )
+                            }.getOrDefault(emptyList())
+                        }.orEmpty()
+                    }
+                    val chPopular = async {
+                        if (waveIdx > 0 || isBackgroundPrefetch) emptyList()
+                        else withTimeoutOrNull(recallTimeoutMs) {
+                            runCatching { biliApi.getVideoPopularFeed(page = ((wavePage - 1) % 15) + 1) }
+                                .getOrDefault(emptyList())
+                        }.orEmpty()
+                    }
+                    val chSimilarOrExplore = async {
+                        withTimeoutOrNull(recallTimeoutMs) {
+                            if (interestAuthorMids.isNotEmpty() && (wavePage + waveIdx) % 2 == 0) {
+                                val mid = interestAuthorMids[(wavePage + waveIdx) % interestAuthorMids.size]
+                                val profile = runCatching { biliApi.getArtistProfile(mid) }.getOrNull()
+                                profile?.tracks.orEmpty().take(8).map { t ->
+                                    BiliVideoItem(
+                                        bvid = t.bvid,
+                                        aid = t.aid,
+                                        cid = t.cid,
+                                        title = t.title,
+                                        coverUrl = t.coverUrl,
+                                        authorName = t.artist,
+                                        authorMid = t.artistMid,
+                                        durationSec = t.durationSec,
+                                        viewCount = t.playCount,
+                                        tname = "推荐UP",
+                                    )
+                                }
+                            } else if (waveIdx >= 1 || isGuestMode) {
+                                val rid = explorationRids[(wavePage + waveIdx + (0..3).random()) % explorationRids.size]
+                                runCatching { biliApi.getVideoRegionFeed(regionRid = rid, page = ((wavePage - 1) % 25) + 1) }
+                                    .getOrDefault(emptyList())
+                                    .ifEmpty {
+                                        val eq = explorationKeywords[(wavePage + waveIdx) % explorationKeywords.size]
+                                        runCatching { biliApi.searchVideos(eq, page = ((wavePage - 1) % 20) + 1, order = "pubdate") }
+                                            .getOrDefault(emptyList())
+                                    }
+                            } else {
+                                val eq = explorationKeywords[(wavePage + waveIdx) % explorationKeywords.size]
+                                runCatching { biliApi.searchVideos(eq, page = ((wavePage - 1) % 20) + 1, order = "totalrank") }
+                                    .getOrDefault(emptyList())
+                            }
+                        }.orEmpty()
+                    }
 
-        val secondaryDef = async {
-            withTimeoutOrNull(4500L) {
-                runCatching {
-                    val pool = tab.seedQueries
-                    val pickedQuery = if (isGuestRandom) pool.random()
-                    else pool[(safePage + 1) % pool.size]
-                    val orders = listOf("totalrank", "click", "pubdate")
-                    biliApi.searchVideos(
-                        keyword = pickedQuery,
-                        page = ((safePage - 1) % 8) + 1,
-                        order = orders[(safePage + 1) % orders.size],
-                    )
-                }.getOrDefault(emptyList())
-            }.orEmpty()
-        }
+                    // Channel boosts gently reflect target mix weights while letting multi-factor ranker unify them
+                    chPersonalized.await().forEach { out += toRankable(it, 0.06 * RecommendationConfig.CHANNEL_PERSONALIZED) }
+                    chLocalInterest.await().forEach { out += toRankable(it, 0.08 * RecommendationConfig.CHANNEL_LOCAL_INTEREST) }
+                    chRecentFresh.await().forEach { out += toRankable(it, 0.06 * RecommendationConfig.CHANNEL_RECENT_FRESH) }
+                    chPopular.await().forEach { out += toRankable(it, 0.04 * RecommendationConfig.CHANNEL_POPULAR_QUALITY) }
+                    chSimilarOrExplore.await().forEach { out += toRankable(it, 0.05 * (RecommendationConfig.CHANNEL_SIMILAR_CREATOR + RecommendationConfig.CHANNEL_EXPLORATION)) }
+                } else {
+                    // Topic-dedicated partitions: STRICT topic relevance (never pollute Dance/Miku/AI/ACG/Study/Kichiku!)
+                    val primaryDef = async {
+                        withTimeoutOrNull(recallTimeoutMs) {
+                            runCatching {
+                                when (tab) {
+                                    LittleTvTab.ACG -> biliApi.getVideoRegionFeed(regionRid = 1, page = wavePage)
+                                    LittleTvTab.STUDY -> biliApi.getVideoRegionFeed(regionRid = 36, page = wavePage)
+                                    LittleTvTab.DANCE -> biliApi.getVideoRegionFeed(regionRid = 129, page = wavePage)
+                                    LittleTvTab.KICHIKU -> biliApi.getVideoRegionFeed(regionRid = 119, page = wavePage)
+                                    LittleTvTab.MIKU, LittleTvTab.AI_CONTENT -> {
+                                        val q = tab.seedQueries[(wavePage + waveIdx - 1) % tab.seedQueries.size]
+                                        biliApi.searchVideos(
+                                            keyword = q,
+                                            page = ((wavePage - 1) % 30) + 1,
+                                            order = orders[(wavePage + waveIdx) % orders.size],
+                                        )
+                                    }
+                                    LittleTvTab.HOME, LittleTvTab.FOLLOWING -> emptyList()
+                                }
+                            }.getOrDefault(emptyList())
+                        }.orEmpty()
+                    }
+                    val secondaryDef = async {
+                        withTimeoutOrNull(recallTimeoutMs) {
+                            val pool = tab.seedQueries
+                            if (pool.isEmpty()) emptyList()
+                            else {
+                                val q = pool[(wavePage + waveIdx + 1) % pool.size]
+                                val ord = if (waveIdx >= 1) "pubdate" else orders[(wavePage + waveIdx + 2) % orders.size]
+                                runCatching {
+                                    biliApi.searchVideos(
+                                        keyword = q,
+                                        page = ((wavePage + waveIdx) % 30) + 1,
+                                        order = ord,
+                                    )
+                                }.getOrDefault(emptyList())
+                            }
+                        }.orEmpty()
+                    }
 
-        val rawPool = buildList {
-            addAll(primaryDef.await())
-            if (!isBackgroundPrefetch || size < targetCount + 4) {
-                addAll(secondaryDef.await())
+                    primaryDef.await().forEach { out += toRankable(it, 0.03) }
+                    secondaryDef.await().forEach { out += toRankable(it, 0.02) }
+                }
+
+                // Filter unusable / ultra-short ad clips
+                out.filter { c ->
+                    c.contentId.isNotBlank() && c.coverUrl.isNotBlank() && c.durationSec !in 1..15
+                }
             }
+
+        // Bounded multi-wave recall (Steps 1~5 of exhaustion fallback — NEVER backfills seen/blocked items!)
+        val accumulated = ArrayList<RecommendationEngine.RankableCandidate<BiliVideoItem>>()
+        var rankedFresh = emptyList<BiliVideoItem>()
+        val maxWaves = if (isBackgroundPrefetch) 2 else RecommendationConfig.MAX_FALLBACK_WAVES
+
+        for (wave in 0 until maxWaves) {
+            if (wave > 0 && biliApi.isRiskControlActive()) break
+            accumulated += recallVideoWave(wave)
+            rankedFresh = recommendationEngine.rankAndDiversify(
+                candidates = accumulated,
+                targetCount = targetCount,
+                isComprehensiveHome = (tab == LittleTvTab.HOME),
+                extraBlockedIds = extraBlocked,
+            )
+            if (rankedFresh.size >= targetCount) break
         }
 
-        var fresh = deduplicateVideos(rawPool.filterNot { it.bvid in softExclude })
-        if (fresh.size < targetCount) {
-            fresh = deduplicateVideos(fresh + rawPool.filterNot { it.bvid in activeBvids })
-        }
-        if (fresh.isEmpty()) {
+        // Step 6 & 7: Allow returning fewer genuine fresh items; if truly 0, report cleanly instead of repeating!
+        if (rankedFresh.isEmpty()) {
             return@coroutineScope VideoCurationResult(
                 videos = emptyList(),
-                summaryHint = "暂时没有拉取到新的视频，下拉刷新试试",
+                summaryHint = "暂时没有更多全新视频，稍后再来看看",
                 usedAi = false,
                 hasMore = false,
             )
         }
 
-        if (isGuestRandom) {
-            val randomized = fresh.shuffled().take(targetCount)
-            return@coroutineScope VideoCurationResult(
-                videos = randomized,
-                summaryHint = "游客随机推送 · 已为你挑选 ${randomized.size} 个 B 站视频",
-                usedAi = false,
-                hasMore = true,
-            )
+        // Optional lightweight AI tag enrichment (strictly throttled to avoid extra API cost on routine refreshes!)
+        val nowMs = System.currentTimeMillis()
+        val allowOptionalAi = !isBackgroundPrefetch &&
+            !isGuestMode &&
+            deepSeek.isConfigured() &&
+            rankedFresh.size >= 6 &&
+            (nowMs - lastVideoAiEnhanceMs >= RecommendationConfig.OPTIONAL_AI_COOLDOWN_MS)
+
+        var finalVideos = rankedFresh
+        var usedAi = false
+        var summaryHint = if (isGuestMode) {
+            "游客探索模式 · 已为你精选 ${rankedFresh.size} 个全新视频"
+        } else {
+            "已为你精选 ${rankedFresh.size} 个全新「${tab.label}」视频"
         }
 
-        // Local quality ranking
-        val ranked = fresh.sortedByDescending { v ->
-            var s = 0L
-            s += (v.viewCount / 2500L).coerceAtMost(80L)
-            s += (v.likeCount / 200L).coerceAtMost(60L)
-            if (v.durationSec in 90..3600) s += 25L
-            if (v.authorAvatar.isNotBlank()) s += 10L
-            s
-        }.take(24)
-
-        if (!deepSeek.isConfigured() || isBackgroundPrefetch) {
-            val picked = ranked.take(targetCount)
-            return@coroutineScope VideoCurationResult(
-                videos = picked,
-                summaryHint = "已为你精选 ${picked.size} 个「${tab.label}」视频",
-                usedAi = false,
-                hasMore = true,
-            )
-        }
-
-        val candLines = ranked.mapIndexed { idx, v ->
-            "${idx + 1}. bv=${v.bvid} | ${v.title.take(44)} | UP:${v.authorName} | 播:${v.viewCount} | 时长:${v.durationSec}s"
-        }.joinToString("\n")
-        val sysPrompt = """
-你是「小电视」B 站视频精选主编。从候选中剔除低质水视频与重复题材，挑出恰好 $targetCount 个（不足则全选）最值得看的高质量视频并排序。
-当前分区：${tab.label}。只能选择候选已有 bv，不得编造或重复。
+        if (allowOptionalAi) {
+            lastVideoAiEnhanceMs = nowMs
+            val candLines = rankedFresh.take(18).mapIndexed { idx, v ->
+                "${idx + 1}. bv=${v.bvid} | ${v.title.take(40)} | 时长:${v.durationSec}s"
+            }.joinToString("\n")
+            val sysPrompt = """
+你是 B 站视频精选编辑。请为下方已筛选好的候选视频补充简短看点标签，可微调顺序。只能使用已有 bv，不得编造或重复。
 严格输出极简 JSON：{"h":"10~18字导语","p":[["BV号","2~4字标签"]]}
-        """.trimIndent()
-        val aiObj = withTimeoutOrNull(3600L) {
-            runCatching {
-                deepSeek.chatJson(sysPrompt, "候选视频：\n$candLines", maxTokens = 280)
-            }.getOrNull()
-        }
-        if (aiObj != null) {
-            val byBv = ranked.associateBy { it.bvid }
-            val picks = (aiObj["p"].asArr() ?: emptyList()).mapNotNull { el ->
-                val tuple = el.asArr() ?: return@mapNotNull null
-                val bv = tuple.getOrNull(0)?.asPrim()?.contentOrNull?.trim().orEmpty()
-                val base = byBv[bv] ?: return@mapNotNull null
-                val tag = tuple.getOrNull(1)?.asPrim()?.contentOrNull?.trim().orEmpty().take(8)
-                base.copy(aiTag = tag)
-            }.distinctBy { it.bvid }
-            if (picks.isNotEmpty()) {
-                val used = picks.map { it.bvid }.toHashSet()
-                val finalList = (picks + ranked.filterNot { it.bvid in used }).take(targetCount)
-                return@coroutineScope VideoCurationResult(
-                    videos = finalList,
-                    summaryHint = aiObj.str("h").ifBlank { "DeepSeek 已为你精选 ${finalList.size} 个视频" },
-                    usedAi = true,
-                    hasMore = true,
-                )
+            """.trimIndent()
+            val aiObj = withTimeoutOrNull(3_200L) {
+                runCatching { deepSeek.chatJson(sysPrompt, "分区：${tab.label}\n$candLines", maxTokens = 260) }.getOrNull()
+            }
+            if (aiObj != null) {
+                val byBv = rankedFresh.associateBy { it.bvid }
+                val tagged = (aiObj["p"].asArr() ?: emptyList()).mapNotNull { el ->
+                    val tuple = el.asArr() ?: return@mapNotNull null
+                    val bv = tuple.getOrNull(0)?.asPrim()?.contentOrNull?.trim().orEmpty()
+                    val base = byBv[bv] ?: return@mapNotNull null
+                    val tag = tuple.getOrNull(1)?.asPrim()?.contentOrNull?.trim().orEmpty().take(8)
+                    base.copy(aiTag = tag)
+                }.distinctBy { it.bvid }
+                if (tagged.isNotEmpty()) {
+                    val usedIds = tagged.map { it.bvid }.toHashSet()
+                    finalVideos = (tagged + rankedFresh.filterNot { it.bvid in usedIds }).take(targetCount)
+                    summaryHint = aiObj.str("h").ifBlank { summaryHint }
+                    usedAi = true
+                }
             }
         }
 
-        val fallback = ranked.take(targetCount)
+        // Foreground delivery marks State 2 (dispatched in this session), NOT persistent exposure!
+        if (!isBackgroundPrefetch) {
+            recommendationEngine.markDispatchedBatch(
+                RecContentType.VIDEO,
+                finalVideos.map { it.bvid to (if (it.aid > 0L) "aid:${it.aid}" else "") },
+            )
+        }
+
         VideoCurationResult(
-            videos = fallback,
-            summaryHint = "已为你整理 ${fallback.size} 个「${tab.label}」视频",
-            usedAi = false,
-            hasMore = true,
+            videos = finalVideos,
+            summaryHint = summaryHint,
+            usedAi = usedAi,
+            hasMore = finalVideos.size >= (targetCount / 3).coerceAtLeast(3),
         )
     }
 
@@ -571,7 +798,7 @@ class BiliAiMusicService(
         val job = prefetchScope.launch {
             try {
                 var rounds = 0
-                val maxRounds = 7 // Fills 0 -> 90 (6x15) on cold launch, or 75 -> 90 in 1 round after pop
+                val maxRounds = 10 // Progressive background refill up to 150 posts with gentle anti-risk-control pacing
                 while (rounds < maxRounds) {
                     if (biliApi.isRiskControlActive()) break
                     val (sizeNow, pageToFetch, offsetToFetch, queuedIds, queuedTitles) = synchronized(reservoir) {
@@ -579,16 +806,14 @@ class BiliAiMusicService(
                             return@launch
                         }
                         val ids = reservoir.queue.map { it.id }.toSet()
-                        val titles = reservoir.queue.map { normalizeTitleForDedup(it.title) }.filter { it.length >= 6 }.toSet()
+                        val titles = reservoir.queue.map { ContentSimilarity.normalizeTitle(it.title) }.filter { it.length >= 6 }.toSet()
                         Tuple5(reservoir.queue.size, reservoir.nextRecallPage, reservoir.nextDynamicOffset, ids, titles)
                     }
                     if (sizeNow >= targetPoolSize) break
 
-                    // Two-speed adaptive anti-risk-control pacing:
-                    // - < 30 posts in pool: fast warm (0ms for first batch during splash, 500ms for second)
-                    // - >= 30 posts in pool: gentle 2.8s trickle up to 90 posts (human browsing cadence!)
+                    // Two-speed adaptive anti-risk-control pacing (never blocks first screen!)
                     if (rounds > 0) {
-                        val pauseMs = if (sizeNow >= 30) 2_800L else 500L
+                        val pauseMs = if (sizeNow >= 30) RecommendationConfig.BACKGROUND_REFILL_BATCH_DELAY_MS else 700L
                         delay(pauseMs)
                         if (biliApi.isRiskControlActive()) break
                     }
@@ -610,7 +835,7 @@ class BiliAiMusicService(
                                     activeFeedIds = queuedIds,
                                     dynamicOffset = offsetToFetch,
                                     targetCount = COLUMN_PAGE_SIZE,
-                                    isAppend = false, // Always use the EXACT same full curation algorithm!
+                                    isAppend = false,
                                     isBackgroundPrefetch = true,
                                 )
                             }.getOrNull()
@@ -627,12 +852,13 @@ class BiliAiMusicService(
                         for (item in batchResult.articles) {
                             if (reservoir.queue.size >= targetPoolSize) break
                             if (!existingIds.add(item.id)) continue
-                            val tKey = normalizeTitleForDedup(item.title)
+                            val tKey = ContentSimilarity.normalizeTitle(item.title)
                             if (tKey.length >= 6 && !existingTitles.add(tKey)) continue
                             reservoir.queue.addLast(item)
                             added++
                         }
-                        reservoir.nextRecallPage = if (pageToFetch >= 24) 1 else pageToFetch + 1
+                        reservoir.nextRecallPage =
+                            if (pageToFetch >= RecommendationConfig.MAX_COLUMN_RECALL_PAGE) 1 else pageToFetch + 1
                         if (batchResult.nextDynamicOffset.isNotBlank()) {
                             reservoir.nextDynamicOffset = batchResult.nextDynamicOffset
                         }
@@ -1011,7 +1237,7 @@ class BiliAiMusicService(
         }
 
         val systemPrompt = """
-            你是 Lite Music 的首席 AI 音乐策展人。
+            你是 MikuMiku 的首席 AI 音乐策展人。
             请深度分析用户的歌单结构、收藏歌曲与听歌偏好，生成 3 个个性化的首页「为你精选」编辑歌单。
             要求：
             1. 第 1 个歌单定位为「每日私人推荐」（深度贴合用户整体品味，给出 6 首不重复的好歌）；
@@ -1104,51 +1330,74 @@ class BiliAiMusicService(
      * language mix, era, and arrangement style — and generates fresh high-affinity tracks
      * resolved on Bilibili, gracefully supplementing with Bilibili related-track recall.
      */
+    private var heartbeatEngine: HeartbeatRecommendationEngine = HeartbeatRecommendationEngine()
+
+    fun attachHeartbeatEngine(engine: HeartbeatRecommendationEngine) {
+        heartbeatEngine = engine
+    }
+
+    /**
+     * P0 Heartbeat Mode Recommendation Pipeline:
+     * 1. Builds full Red-Heart taste profile locally + stratified 35/25/20/10/10 sampling (never sends whole playlist to AI).
+     * 2. Multi-channel recall: DeepSeek semantic suggestions (verified for playability & title/artist)
+     *    + Bilibili related tracks from 6 stratified seeds + favorite artist / genre / mood searches.
+     * 3. Strict quality filtering, multi-layer BV + canonical song dedup, 45/25/15/10/5 taste-first scoring,
+     *    and non-adjacent artist spacing. Never backfills with unrelated random hot tracks!
+     */
     suspend fun recommendHeartbeatTracks(
         redHeartTracks: List<Track>,
         currentTrack: Track? = null,
         excludeBvids: Set<String> = emptySet(),
+        excludeCanonicalKeys: Set<String> = emptySet(),
         desiredCount: Int = 10,
+        allowAi: Boolean = true,
     ): List<Track> = coroutineScope {
-        val seeds = (redHeartTracks.ifEmpty { listOfNotNull(currentTrack) })
-            .distinctBy { it.bvid }
-        val isGuestMode = !biliApi.isBiliLoggedIn()
-        val collected = mutableListOf<Track>()
-        val usedBvids = excludeBvids.toMutableSet()
+        val seeds = redHeartTracks.distinctBy { it.bvid }
 
-        // Guest / cold-start fallback when user has no Red-Heart seeds yet: random music stream
-        if (seeds.isEmpty()) {
-            val randomPool = (
-                runCatching { biliApi.getMusicRecommendations() }.getOrDefault(emptyList()) +
-                    runCatching { biliApi.getMusicRanking() }.getOrDefault(emptyList())
-                ).distinctBy { it.bvid }
-                .filterNot { it.bvid in usedBvids }
-                .shuffled()
-            return@coroutineScope randomPool.take(desiredCount)
+        // Cold-start fallback ONLY when user has zero Red-Heart songs and no current track
+        if (seeds.isEmpty() && currentTrack == null) {
+            val coldPool = runCatching { biliApi.getOfficialMusicToplistCandidates() }.getOrDefault(emptyList())
+                .filter { heartbeatEngine.qualityFilter.isQualifiedSingle(it) && it.track.bvid !in excludeBvids }
+                .map { it.track }
+            return@coroutineScope heartbeatEngine.ranker.arrangeWithArtistSpacing(
+                tracks = coldPool,
+                limit = desiredCount,
+                maxPerArtist = 2,
+            )
         }
 
-        // 1. DeepSeek AI Red-Heart DNA Recommendation (primary engine when API key is configured)
-        if (deepSeek.isConfigured()) {
-            val sampleList = seeds.shuffled().take(22)
-            val seedLines = sampleList.mapIndexed { idx, t ->
+        val plan = heartbeatEngine.prepareRecallPlan(
+            redHeartTracks = seeds,
+            currentTrack = currentTrack,
+        )
+
+        // Channel 1 (optional): DeepSeek semantic recommendations (strictly skipped when allowAi = false, e.g. background worker!)
+        val aiJob = async {
+            if (!allowAi || !deepSeek.isConfigured() || plan.stratifiedPromptSample.isEmpty()) {
+                return@async emptyList<MusicCandidate>()
+            }
+            val seedLines = plan.stratifiedPromptSample.mapIndexed { idx, t ->
                 val title = t.cleanTitle.ifBlank { t.title }.take(36)
-                val artist = t.artist.take(18)
+                val artist = heartbeatEngine.classifier.extractRealArtist(MusicCandidate(track = t)).take(18)
                 "${idx + 1}. 《$title》 - $artist"
             }.joinToString("\n")
 
             val systemPrompt = """
 你是顶级音乐推荐算法专家，负责「心动模式」专属推荐引擎。
-任务：深度解析用户「红心歌单」的听歌基因（曲风、语种比例、人声质感、情绪氛围、年代与编曲偏好），推荐 ${desiredCount + 2} 首能让用户一秒心动的优质单曲。
+任务：结合用户完整红心歌单画像与分层代表样本，推荐 ${desiredCount + 2} 首用户没听过、但听完极愿意加入红心歌单的高质量单曲。
 要求：
-1. 必须高度贴合红心歌单的真实品味，兼顾「同歌手/同风格宝藏单曲」与「高契合度惊喜新发现」，避免烂大街口水歌。
-2. 严禁重复红心歌单里已经列出的歌曲。
-3. 歌曲必须是真实存在、在 B 站容易搜到完整高清音源的知名或优质曲目。
+1. 必须高度贴合红心歌单真实品味（歌手/语种/曲风/情绪/年代/版本偏好），优先宝藏单曲与高匹配度新发现。
+2. 严禁重复红心歌单已有的歌曲或同一首歌的不同版本。
+3. 歌曲必须真实存在、在 B 站有完整高音质单曲音源，禁止推荐合集、串烧或教学视频。
 4. 严格输出纯 JSON：
 {"songs":[{"title":"歌名","artist":"歌手"}]}
             """.trimIndent()
 
             val userPrompt = buildString {
-                appendLine("用户红心歌单代表曲目（共 ${seeds.size} 首，抽样 ${sampleList.size} 首）：")
+                appendLine("【完整红心歌单长期画像】")
+                appendLine(plan.snapshot.toCompactPromptSummary())
+                appendLine()
+                appendLine("【分层代表样本（${plan.stratifiedPromptSample.size}/${seeds.size}首）】")
                 appendLine(seedLines)
                 if (currentTrack != null) {
                     appendLine("当前正在听：《${currentTrack.cleanTitle.ifBlank { currentTrack.title }}》 - ${currentTrack.artist}")
@@ -1157,76 +1406,105 @@ class BiliAiMusicService(
 
             val aiObj = runCatching {
                 deepSeek.chatJson(systemPrompt, userPrompt, maxTokens = 900)
-            }.getOrNull()
+            }.getOrNull() ?: return@async emptyList<MusicCandidate>()
 
-            if (aiObj != null) {
-                val aiSongs = aiObj["songs"].asArr().orEmpty().mapNotNull { el ->
-                    val s = el.asObj() ?: return@mapNotNull null
-                    val st = s.str("title").trim()
-                    if (st.isBlank()) null else ImportedSong(title = st, artist = s.str("artist").trim())
-                }.take(desiredCount + 2)
+            val aiSongs = aiObj["songs"].asArr().orEmpty().mapNotNull { el ->
+                val s = el.asObj() ?: return@mapNotNull null
+                val st = s.str("title").trim()
+                if (st.isBlank()) null else ImportedSong(title = st, artist = s.str("artist").trim())
+            }.take(desiredCount + 2)
 
-                val sem = Semaphore(4)
-                val resolved = aiSongs.map { song ->
-                    async {
-                        sem.withPermit {
-                            resolveFastBiliTrack(song)
-                        }
-                    }
-                }.awaitAll().filterNotNull()
-
-                resolved.forEach { track ->
-                    if (track.bvid.isNotBlank() && usedBvids.add(track.bvid)) {
-                        collected += track
-                    }
-                }
-            }
-        }
-
-        // 2. Smart Bilibili Related + Seed-Artist Supplement (fallback when DeepSeek unconfigured or to top up)
-        if (collected.size < desiredCount) {
-            val pickedSeeds = seeds.shuffled().take(3)
-            val relatedJobs = pickedSeeds.map { seed ->
+            val sem = Semaphore(4)
+            aiSongs.map { song ->
                 async {
-                    runCatching { biliApi.getRelatedTracks(seed.bvid) }
-                        .getOrDefault(emptyList())
-                        .filter { it.durationSec in 70..480 }
-                }
-            }
-            val artistJobs = pickedSeeds
-                .map { it.artist.trim() }
-                .filter { it.length in 2..16 }
-                .distinct()
-                .take(2)
-                .map { artist ->
-                    async {
-                        runCatching { biliApi.searchTracks("$artist 单曲 完整版", page = 1) }
-                            .getOrDefault(emptyList())
-                            .filter { it.durationSec in 70..480 }
+                    sem.withPermit {
+                        val resolved = resolveFastBiliTrack(song) ?: return@withPermit null
+                        MusicCandidate(
+                            track = resolved,
+                            realSinger = song.artist,
+                            uploaderName = resolved.artist,
+                        )
                     }
                 }
-
-            val extraPool = (relatedJobs.awaitAll().flatten() + artistJobs.awaitAll().flatten()).shuffled()
-            for (t in extraPool) {
-                if (collected.size >= desiredCount) break
-                if (t.bvid.isNotBlank() && usedBvids.add(t.bvid)) {
-                    collected += t
-                }
-            }
-            if (isGuestMode && collected.size < desiredCount) {
-                val guestMix = runCatching { biliApi.getMusicRecommendations() }
-                    .getOrDefault(emptyList())
-                    .shuffled()
-                for (t in guestMix) {
-                    if (collected.size >= desiredCount) break
-                    if (t.bvid.isNotBlank() && usedBvids.add(t.bvid)) {
-                        collected += t
-                    }
-                }
-            }
+            }.awaitAll().filterNotNull()
         }
 
-        collected.take(desiredCount)
+        // Channel 2: Bilibili related tracks from up to 6 stratified seeds
+        val relatedJob = async {
+            val sem = Semaphore(3)
+            plan.relatedSeedTracks.map { seed ->
+                async {
+                    sem.withPermit {
+                        runCatching { biliApi.getRelatedTracks(seed.bvid) }
+                            .getOrDefault(emptyList())
+                            .map { MusicCandidate(track = it) }
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+
+        // Channel 3: Multi-channel local search (rotating page 1..3 so consecutive Heartbeat prefetches keep finding new tracks!)
+        val searchJob = async {
+            val sem = Semaphore(2)
+            val basePage = ((System.currentTimeMillis() / 30_000L) % 3L).toInt() + 1
+            plan.searchQueries.mapIndexed { idx, query ->
+                async {
+                    sem.withPermit {
+                        val page = ((basePage + idx - 1) % 3) + 1
+                        val pageRes = runCatching { biliApi.searchMusicCandidates(query, page = page) }
+                            .getOrDefault(emptyList())
+                        if (pageRes.isNotEmpty() || page == 1) pageRes
+                        else runCatching { biliApi.searchMusicCandidates(query, page = 1) }.getOrDefault(emptyList())
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+
+        val aiCandidates = aiJob.await()
+        val relatedCandidates = relatedJob.await()
+        val searchCandidates = searchJob.await()
+
+        val heartNormalizedTitles = seeds.mapNotNull { t ->
+            heartbeatEngine.qualityFilter.identify(MusicCandidate(track = t)).canonicalTitle.takeIf { it.length >= 2 }
+        }.toSet()
+        val heartCanonicals = seeds.map { heartbeatEngine.qualityFilter.canonicalKeyForTrack(it) }.toSet()
+
+        var ranked = heartbeatEngine.rankNewRecommendations(
+            plan = plan,
+            aiCandidates = aiCandidates,
+            relatedCandidates = relatedCandidates,
+            searchCandidates = searchCandidates,
+            excludeBvids = excludeBvids + seeds.map { it.bvid },
+            excludeCanonicalKeys = excludeCanonicalKeys + heartCanonicals,
+            excludeNormalizedTitles = heartNormalizedTitles,
+            desiredCount = desiredCount,
+        )
+
+        // Channel 4 (guaranteed non-search rescue): if user has a large Red-Heart library or search rate-limited,
+        // supplement from official music toplist & zone ranking strictly excluding ALL favorited songs!
+        if (ranked.size < desiredCount) {
+            val backupPool = coroutineScope {
+                val topJob = async { runCatching { biliApi.getOfficialMusicToplistCandidates() }.getOrDefault(emptyList()) }
+                val rankJob = async { runCatching { biliApi.getMusicZoneRankingCandidates() }.getOrDefault(emptyList()) }
+                topJob.await() + rankJob.await()
+            }
+            if (backupPool.isNotEmpty()) {
+                val alreadyPickedBvids = ranked.map { it.bvid }.toSet()
+                val alreadyPickedCanon = ranked.map { heartbeatEngine.qualityFilter.canonicalKeyForTrack(it) }.toSet()
+                val extra = heartbeatEngine.rankNewRecommendations(
+                    plan = plan,
+                    aiCandidates = emptyList(),
+                    relatedCandidates = emptyList(),
+                    searchCandidates = backupPool,
+                    excludeBvids = excludeBvids + seeds.map { it.bvid } + alreadyPickedBvids,
+                    excludeCanonicalKeys = excludeCanonicalKeys + heartCanonicals + alreadyPickedCanon,
+                    excludeNormalizedTitles = heartNormalizedTitles,
+                    desiredCount = desiredCount - ranked.size,
+                )
+                ranked = (ranked + extra).distinctBy { it.bvid }.take(desiredCount)
+            }
+        }
+        ranked
     }
 
     /**
@@ -1469,7 +1747,7 @@ class BiliAiMusicService(
                 }.joinToString("\n")
 
                 val systemPrompt = """
-                    你是 Lite Music 专精「${vault.officialName}（UID ${vault.mid}）」曲库的顶级锁源专家。
+                    你是 MikuMiku 专精「${vault.officialName}（UID ${vault.mid}）」曲库的顶级锁源专家。
                     ${vault.officialName}拥有海量高质量官方正版 MV、Official Audio、官方歌词版与 Live 完整音源。
                     请严格按照以下优先级从候选中锁定唯一最佳音源：
                     1. 最高优先级：标记为【${vault.officialName}官方库✓】且为「完整单曲」（时长通常 ≥ 110 秒，涵盖官方 MV / Official Audio / 歌词版 / 完整 Live）。
@@ -1626,20 +1904,27 @@ class BiliAiMusicService(
         excludeIds: Set<Long> = emptySet(),
         activeFeedIds: Set<Long> = emptySet(),
         dynamicOffset: String = "",
-        targetCount: Int = 15,
+        targetCount: Int = COLUMN_PAGE_SIZE,
         isAppend: Boolean = false,
         isBackgroundPrefetch: Boolean = false,
     ): ArticleCurationResult = coroutineScope {
-        val isGuestRandomMode = !biliApi.isBiliLoggedIn()
+        recommendationEngine.ensureInitialized()
+
+        val isGuestMode = !biliApi.isBiliLoggedIn()
         val hiddenIds = feedbackProfile.hiddenArticleIds.toSet()
-        val strictBlockedIds = hiddenIds + activeFeedIds
-        val softExcludeIds = strictBlockedIds + excludeIds
+        val extraBlockedIdStrings = buildSet {
+            hiddenIds.forEach { add(it.toString()) }
+            activeFeedIds.forEach { add(it.toString()) }
+            excludeIds.forEach { add(it.toString()) }
+        }
         val blockedAuthors = feedbackProfile.dislikedAuthors.map { it.lowercase() }.toSet()
         val mutedWords = feedbackProfile.mutedKeywords.map { it.lowercase() }.filter { it.isNotBlank() }
+        val interestKeywords = recommendationEngine.getTopInterestKeywords(limit = 8)
+        val interestAuthorMids = recommendationEngine.getTopInterestAuthorMids(limit = 8)
 
         fun passesUserFilters(item: BiliArticleItem): Boolean {
             if (isLowQualityArticle(item)) return false
-            if (item.id in strictBlockedIds) return false
+            if (item.id in hiddenIds || item.id in activeFeedIds) return false
             if (item.authorName.lowercase() in blockedAuthors) return false
             if (mutedWords.isNotEmpty()) {
                 val hay = "${item.title} ${item.summary} ${item.categoryName} ${item.fullBodyText}".lowercase()
@@ -1648,444 +1933,361 @@ class BiliAiMusicService(
             return true
         }
 
-        // Dedicated Bilibili Space Dynamics (空间动态) recall pipeline with true cursor pagination
+        fun toRankable(a: BiliArticleItem, channelBoost: Double): RecommendationEngine.RankableCandidate<BiliArticleItem> =
+            RecommendationEngine.RankableCandidate(
+                item = a,
+                contentType = RecContentType.ARTICLE,
+                contentId = a.canonicalRecId,
+                secondaryId = a.secondaryRecId,
+                title = a.title,
+                authorMid = a.authorMid,
+                authorName = a.authorName,
+                category = a.categoryName.ifBlank { topic.label },
+                coverUrl = a.coverUrl,
+                publishTimeSec = a.publishTimeSec,
+                viewCount = a.viewCount,
+                likeCount = a.likeCount,
+                replyCount = a.replyCount,
+                imageCount = a.imageUrls.size,
+                tags = a.tags,
+                channelBoost = channelBoost,
+            )
+
+        // Dedicated Bilibili Space Dynamics (空间动态) recall pipeline with true cursor pagination & ZERO duplicate backfill
         if (topic == ArticleTopicTab.DYNAMICS) {
             val creatorBatch = if (isBackgroundPrefetch) 3 else 5
-            val (pass1Raw, nextOffset1) = runCatching {
-                biliApi.getSpaceDynamicsFeed(
-                    seedMids = seedDynamicMids,
-                    page = page,
-                    dynamicOffset = dynamicOffset,
-                    spaceCreatorBatchSize = creatorBatch,
-                )
-            }.getOrDefault(emptyList<BiliArticleItem>() to "")
+            val mergedMids = (interestAuthorMids + seedDynamicMids).distinct().take(16)
+            var nextOff = dynamicOffset
+            val accumulatedDyn = ArrayList<RecommendationEngine.RankableCandidate<BiliArticleItem>>()
+            var rankedDyn = emptyList<BiliArticleItem>()
+            val maxWaves = if (isBackgroundPrefetch) 2 else RecommendationConfig.MAX_FALLBACK_WAVES
 
-            var nextOff = nextOffset1
-            val combinedDyn = mutableListOf<BiliArticleItem>()
-            combinedDyn += pass1Raw.filter { passesUserFilters(it) }
-
-            val freshPass1 = deduplicateAndDiversify(
-                items = combinedDyn.filterNot { it.id in softExcludeIds },
-                maxPerAuthor = 2,
-            )
-            if (freshPass1.size < targetCount && !biliApi.isRiskControlActive()) {
-                // Auto-dig 1 page deeper to fill a crisp 15-post fresh batch!
-                val (pass2Raw, nextOffset2) = runCatching {
+            for (wave in 0 until maxWaves) {
+                if (wave > 0 && biliApi.isRiskControlActive()) break
+                val (waveRaw, waveNextOff) = runCatching {
                     biliApi.getSpaceDynamicsFeed(
-                        seedMids = seedDynamicMids,
-                        page = page + 1,
-                        dynamicOffset = nextOffset1,
+                        seedMids = mergedMids,
+                        page = page + wave,
+                        dynamicOffset = nextOff,
                         spaceCreatorBatchSize = creatorBatch,
                     )
                 }.getOrDefault(emptyList<BiliArticleItem>() to "")
-                if (nextOffset2.isNotBlank()) nextOff = nextOffset2
-                combinedDyn += pass2Raw.filter { passesUserFilters(it) }
-            }
-
-            val unseenDyn = deduplicateAndDiversify(
-                items = combinedDyn.filterNot { it.id in softExcludeIds },
-                maxPerAuthor = 2,
-            )
-            // Last-resort fallback only if genuinely exhausted: never repeat anything already in activeFeedIds
-            val poolDyn = if (unseenDyn.size >= (targetCount / 2).coerceAtLeast(6)) {
-                unseenDyn
-            } else {
-                deduplicateAndDiversify(
-                    items = unseenDyn + combinedDyn.filterNot { it.id in strictBlockedIds },
-                    maxPerAuthor = 2,
+                if (waveNextOff.isNotBlank()) nextOff = waveNextOff
+                waveRaw.filter { passesUserFilters(it) }.forEach { accumulatedDyn += toRankable(it, 0.03) }
+                rankedDyn = recommendationEngine.rankAndDiversify(
+                    candidates = accumulatedDyn,
+                    targetCount = targetCount,
+                    isComprehensiveHome = false,
+                    extraBlockedIds = extraBlockedIdStrings,
                 )
+                if (rankedDyn.size >= targetCount) break
             }
 
-            if (poolDyn.isEmpty()) {
+            if (rankedDyn.isEmpty()) {
                 return@coroutineScope ArticleCurationResult(
                     articles = emptyList(),
-                    summaryHint = if (isAppend) "" else "暂时没有拉取到新的空间动态，请稍后刷新重试",
+                    summaryHint = if (isAppend) "" else "暂时没有更多全新空间动态，稍后再来看看",
                     usedAi = false,
                     nextDynamicOffset = nextOff,
                     hasMore = false,
                 )
             }
 
-            if (isGuestRandomMode) {
-                val randomDyn = poolDyn.shuffled().take(targetCount).map { item ->
-                    item.copy(
-                        aiTag = item.aiTag.ifBlank { item.categoryName.ifBlank { "随机漫游" } },
-                        aiReason = item.aiReason.ifBlank { buildLocalArticleReason(item) },
-                    )
-                }
-                return@coroutineScope ArticleCurationResult(
-                    articles = randomDyn,
-                    summaryHint = "游客随机推送 · 已为你随机精选 ${randomDyn.size} 条 B 站图文动态",
-                    usedAi = false,
-                    nextDynamicOffset = nextOff,
-                    hasMore = true,
-                )
-            }
-
-            val sortedDynamics = poolDyn
-                .sortedByDescending { scoreArticleLocally(it, topic, feedbackProfile) }
-                .take(30)
-
-            if (!deepSeek.isConfigured()) {
-                val plain = sortedDynamics.take(targetCount).map { item ->
-                    item.copy(
-                        aiTag = item.aiTag.ifBlank { item.categoryName.ifBlank { "空间动态" } },
-                        aiReason = item.aiReason.ifBlank { buildLocalArticleReason(item) },
-                    )
-                }
-                return@coroutineScope ArticleCurationResult(
-                    articles = plain,
-                    summaryHint = "已为你拉取 ${plain.size} 条最新 B 站图文空间动态",
-                    usedAi = false,
-                    nextDynamicOffset = nextOff,
-                    hasMore = true,
-                )
-            }
-
-            val dynLines = sortedDynamics.mapIndexed { idx, a ->
-                val imgFlag = if (a.imageUrls.size >= 3) "多图" else if (a.coverUrl.isNotBlank()) "有图" else "纯文"
-                val brief = a.fullBodyText.ifBlank { a.summary }.replace("\n", " ").take(72)
-                "${idx + 1}. id=${a.id} | [${a.categoryName}][$imgFlag] ${a.title} | UP:${a.authorName} | 赞:${a.likeCount} 评:${a.replyCount} | 内容:$brief"
-            }.joinToString("\n")
-
-            val dynPrompt = """
-你是 B 站空间动态精选推荐官。剔除抽奖转发、广告软文和水帖，从候选中选出恰好 $targetCount 条（不足则全选优质项）最有意思、有图有故事、题材不重复的动态并按精彩度排序。
-要求：只能选候选已有 id，不能编造或重复。严格输出极简 JSON（不要多余文字）：
-{"h":"10~20字导语","p":[[id,"2~4字标签"],[id,"2~4字标签"]]}
-            """.trimIndent()
-
-            val dynUserPrompt = buildString {
-                if (feedbackProfile.hasAnyPreference) {
-                    if (feedbackProfile.likedTags.isNotEmpty()) appendLine("用户喜欢：${feedbackProfile.likedTags.take(8).joinToString("、")}")
-                    if (feedbackProfile.dislikedTags.isNotEmpty()) appendLine("用户不喜欢：${feedbackProfile.dislikedTags.take(8).joinToString("、")}")
-                    if (feedbackProfile.mutedKeywords.isNotEmpty()) appendLine("屏蔽词：${feedbackProfile.mutedKeywords.take(8).joinToString("、")}")
-                }
-                appendLine("候选 B 站空间动态：")
-                append(dynLines)
-            }
-
-            val aiDynObj = withTimeoutOrNull(3800L) {
-                runCatching { deepSeek.chatJson(dynPrompt, dynUserPrompt, maxTokens = 320) }.getOrNull()
-            }
-            if (aiDynObj != null) {
-                val byId = sortedDynamics.associateBy { it.id }
-                val (hintText, aiPicks) = parseCompactAiPicks(aiDynObj, byId, "空间动态")
-                if (aiPicks.isNotEmpty()) {
-                    val finalPicks = padToTargetCount(aiPicks, sortedDynamics, targetCount, topic.label)
-                    return@coroutineScope ArticleCurationResult(
-                        articles = finalPicks,
-                        summaryHint = hintText.ifBlank { "DeepSeek 已为你精选 ${finalPicks.size} 条 B 站空间动态" },
-                        usedAi = true,
-                        nextDynamicOffset = nextOff,
-                        hasMore = true,
-                    )
-                }
-            }
-
-            val fallbackDyn = sortedDynamics.take(targetCount).map { item ->
+            val finalDyn = rankedDyn.map { item ->
                 item.copy(
                     aiTag = item.aiTag.ifBlank { item.categoryName.ifBlank { "空间动态" } },
                     aiReason = item.aiReason.ifBlank { buildLocalArticleReason(item) },
                 )
             }
+            if (!isBackgroundPrefetch) {
+                recommendationEngine.markDispatchedBatch(
+                    RecContentType.ARTICLE,
+                    finalDyn.map { it.canonicalRecId to it.secondaryRecId },
+                )
+            }
             return@coroutineScope ArticleCurationResult(
-                articles = fallbackDyn,
-                summaryHint = "已为你整理 ${fallbackDyn.size} 条 B 站用户空间动态",
+                articles = finalDyn,
+                summaryHint = if (isGuestMode) "游客探索 · 已为你精选 ${finalDyn.size} 条全新图文动态"
+                else "已为你整理 ${finalDyn.size} 条全新 B 站图文动态",
                 usedAi = false,
                 nextDynamicOffset = nextOff,
-                hasMore = true,
+                hasMore = finalDyn.size >= (targetCount / 3).coerceAtLeast(3),
             )
         }
 
-        // Helper to recall 1 wave of Bilibili columns across recommends + fresh sorts + rotated search pages
-        suspend fun recallColumnWave(wavePage: Int): List<BiliArticleItem> = coroutineScope {
-            val safePage = if (isGuestRandomMode) {
-                (1..12).random()
-            } else {
-                wavePage.coerceAtLeast(1)
-            }
-            val seedPool = topic.seedQueries
-            val rotatedQueries = buildList {
-                if (seedPool.isNotEmpty()) {
-                    if (isGuestRandomMode) {
-                        val picked = seedPool.shuffled()
-                        add(picked[0])
-                        if (!isBackgroundPrefetch && picked.size > 1) {
-                            add(picked[1])
+        // Helper to recall 1 wave of Bilibili columns across multi-channel sources with deep pagination (1..60)
+        suspend fun recallColumnWave(wavePage: Int, waveIdx: Int): List<RecommendationEngine.RankableCandidate<BiliArticleItem>> =
+            coroutineScope {
+                val safePage = ((wavePage - 1).coerceAtLeast(0) % RecommendationConfig.MAX_COLUMN_RECALL_PAGE) + 1
+                val seedPool = topic.seedQueries
+                val explorePool = listOf("影评", "美食探店", "摄影", "历史科普", "独立游戏", "书评", "数码评测", "动漫杂谈")
+                val rotatedQueries = buildList {
+                    if (topic == ArticleTopicTab.ALL) {
+                        // Home multi-channel: mix local interest keywords + feedback tags + topic seeds + exploration
+                        val localPool = (interestKeywords + feedbackProfile.likedTags + feedbackProfile.likedAuthors).distinct()
+                        if (localPool.isNotEmpty()) {
+                            add(localPool[(safePage + waveIdx - 1) % localPool.size] to (0.08 * RecommendationConfig.CHANNEL_LOCAL_INTEREST))
                         }
-                    } else {
-                        val offset = ((safePage - 1) * 2) % seedPool.size
-                        add(seedPool[offset % seedPool.size])
-                        // In background refill mode, send only 1 sensitive search query (cuts WBI search load by 60%+!)
+                        if (seedPool.isNotEmpty()) {
+                            add(seedPool[(safePage + waveIdx) % seedPool.size] to (0.05 * RecommendationConfig.CHANNEL_PERSONALIZED))
+                        }
                         if (!isBackgroundPrefetch) {
-                            add(seedPool[(offset + 1) % seedPool.size])
+                            add(explorePool[(safePage + waveIdx) % explorePool.size] to (0.05 * RecommendationConfig.CHANNEL_EXPLORATION))
+                        }
+                    } else if (seedPool.isNotEmpty()) {
+                        // Dedicated category: strictly use topic's own seed keywords to preserve theme purity!
+                        val offset = ((safePage + waveIdx - 1) * 2) % seedPool.size
+                        add(seedPool[offset % seedPool.size] to 0.03)
+                        if (!isBackgroundPrefetch && seedPool.size > 1) {
+                            add(seedPool[(offset + 1) % seedPool.size] to 0.02)
                         }
                     }
-                }
-                if (topic == ArticleTopicTab.ALL && !isBackgroundPrefetch && !isGuestRandomMode) {
-                    val prefPool = (feedbackProfile.likedTags + feedbackProfile.likedAuthors).distinct()
-                    if (prefPool.isNotEmpty()) {
-                        add(prefPool[(safePage - 1) % prefPool.size])
-                    }
-                }
-            }.distinct()
+                }.distinctBy { it.first }
 
-            // Rotate Bilibili sort modes across pages so we keep surfacing fresh columns instead of the same top 20!
-            val primarySort = when {
-                isGuestRandomMode -> listOf(0, 1, 2).random()
-                topic == ArticleTopicTab.DAILY -> if (safePage % 2 == 1) 2 else 0
-                topic == ArticleTopicTab.GAME_ZONE -> if (safePage % 2 == 1) 1 else 2
-                safePage % 3 == 0 -> 2 // newest
-                safePage % 3 == 2 -> 1 // hot likes
-                else -> 0              // default recommends
-            }
-            val recDeferred = async {
-                withTimeoutOrNull(2500L) {
-                    runCatching {
-                        biliApi.getArticleRecommends(
-                            cid = topic.biliCid,
-                            page = safePage,
-                            pageSize = 30,
-                            sort = primarySort,
-                        )
-                    }.getOrDefault(emptyList())
-                }.orEmpty()
-            }
-            val extraChannelDeferred = async {
-                withTimeoutOrNull(2500L) {
-                    when {
-                        // Only pull fixed rank list on very first wave of page 1 (never on subsequent refreshes/load-more!)
-                        safePage == 1 && !isAppend && topic == ArticleTopicTab.GAME_ZONE -> {
-                            runCatching { biliApi.getArticleRankList(cid = 1) }.getOrDefault(emptyList())
-                        }
-                        safePage == 1 && !isAppend && topic == ArticleTopicTab.ALL -> {
-                            runCatching { biliApi.getArticleRankList(cid = 3) }.getOrDefault(emptyList())
-                        }
-                        else -> {
-                            // On deeper waves, pull fresh newest-sorted stream from the next page for zero stagnation!
-                            runCatching {
-                                biliApi.getArticleRecommends(
-                                    cid = topic.biliCid,
-                                    page = safePage + 1,
-                                    pageSize = 25,
-                                    sort = if (primarySort == 2) 0 else 2,
-                                )
-                            }.getOrDefault(emptyList())
-                        }
-                    }
-                }.orEmpty()
-            }
-            val searchOrders = listOf("pubdate", "totalrank", "click", "attention")
-            val searchPageNum = ((safePage - 1) % 15) + 1
-            val searchDeferreds = rotatedQueries.mapIndexed { idx, q ->
-                async {
-                    withTimeoutOrNull(2500L) {
+                val primarySort = when {
+                    waveIdx >= 1 -> 2 // Deeper fallback waves prioritize newest fresh articles (`sort = 2`)
+                    topic == ArticleTopicTab.DAILY -> if (safePage % 2 == 1) 2 else 0
+                    topic == ArticleTopicTab.GAME_ZONE -> if (safePage % 2 == 1) 1 else 2
+                    safePage % 3 == 0 -> 2
+                    safePage % 3 == 2 -> 1
+                    else -> 0
+                }
+                val recDeferred = async {
+                    withTimeoutOrNull(5_500L) {
                         runCatching {
-                            biliApi.searchArticles(
-                                keyword = q,
-                                page = searchPageNum,
-                                order = searchOrders[(safePage + idx) % searchOrders.size],
-                                categoryId = if (topic == ArticleTopicTab.DAILY) 3 else if (topic == ArticleTopicTab.GAME || topic == ArticleTopicTab.GAME_ZONE) 1 else 0,
+                            biliApi.getArticleRecommends(
+                                cid = topic.biliCid,
+                                page = safePage,
+                                pageSize = 30,
+                                sort = primarySort,
                             )
                         }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
-            }
+                val extraChannelDeferred = async {
+                    withTimeoutOrNull(5_500L) {
+                        when {
+                            // On Home (ALL), mix similar UP / space dynamics channel on alternate waves
+                            topic == ArticleTopicTab.ALL && !isBackgroundPrefetch && (interestAuthorMids.isNotEmpty() || seedDynamicMids.isNotEmpty()) && waveIdx == 0 -> {
+                                val mids = (interestAuthorMids + seedDynamicMids).distinct().take(6)
+                                runCatching {
+                                    biliApi.getSpaceDynamicsFeed(
+                                        seedMids = mids,
+                                        page = ((safePage - 1) % 10) + 1,
+                                        dynamicOffset = "",
+                                        spaceCreatorBatchSize = 3,
+                                    ).first
+                                }.getOrDefault(emptyList())
+                            }
+                            waveIdx >= 1 || (safePage == 1 && !isAppend && topic == ArticleTopicTab.GAME_ZONE) -> {
+                                val rankCid = if (topic == ArticleTopicTab.GAME_ZONE || topic == ArticleTopicTab.GAME) 1 else topic.biliCid.coerceAtLeast(0)
+                                runCatching { biliApi.getArticleRankList(cid = rankCid) }.getOrDefault(emptyList())
+                            }
+                            else -> {
+                                runCatching {
+                                    biliApi.getArticleRecommends(
+                                        cid = topic.biliCid,
+                                        page = safePage + 1,
+                                        pageSize = 25,
+                                        sort = if (primarySort == 2) 0 else 2,
+                                    )
+                                }.getOrDefault(emptyList())
+                            }
+                        }
+                    }.orEmpty()
+                }
 
-            buildList {
-                when (topic) {
-                    ArticleTopicTab.DAILY -> {
-                        addAll(recDeferred.await())
-                        addAll(extraChannelDeferred.await())
-                        searchDeferreds.forEach { addAll(it.await()) }
-                    }
-                    ArticleTopicTab.GAME_ZONE -> {
-                        searchDeferreds.forEach { addAll(it.await()) }
-                        addAll(recDeferred.await())
-                        addAll(extraChannelDeferred.await())
-                    }
-                    else -> {
-                        addAll(recDeferred.await())
-                        searchDeferreds.forEach { addAll(it.await()) }
-                        addAll(extraChannelDeferred.await())
+                val searchOrders = listOf("pubdate", "totalrank", "click", "attention")
+                val searchPageNum = ((safePage + waveIdx - 1) % 35) + 1
+                val searchDeferreds = rotatedQueries.mapIndexed { idx, (q, boost) ->
+                    async {
+                        val order = if (waveIdx >= 1) "pubdate" else searchOrders[(safePage + idx) % searchOrders.size]
+                        val list = withTimeoutOrNull(5_500L) {
+                            runCatching {
+                                biliApi.searchArticles(
+                                    keyword = q,
+                                    page = searchPageNum,
+                                    order = order,
+                                    categoryId = if (topic == ArticleTopicTab.DAILY) 3 else if (topic == ArticleTopicTab.GAME || topic == ArticleTopicTab.GAME_ZONE) 1 else 0,
+                                )
+                            }.getOrDefault(emptyList())
+                        }.orEmpty()
+                        list to boost
                     }
                 }
-            }.filter { passesUserFilters(it) }
-        }
 
-        // Wave 1 recall
-        val wavePool = mutableListOf<BiliArticleItem>()
-        wavePool += recallColumnWave(page)
+                val combined = ArrayList<RecommendationEngine.RankableCandidate<BiliArticleItem>>()
+                recDeferred.await().filter { passesUserFilters(it) }.forEach {
+                    combined += toRankable(it, 0.06 * RecommendationConfig.CHANNEL_PERSONALIZED)
+                }
+                extraChannelDeferred.await().filter { passesUserFilters(it) }.forEach {
+                    combined += toRankable(it, 0.05 * RecommendationConfig.CHANNEL_RECENT_FRESH)
+                }
+                searchDeferreds.forEach { def ->
+                    val (items, boost) = def.await()
+                    items.filter { passesUserFilters(it) }.forEach {
+                        combined += toRankable(it, boost)
+                    }
+                }
+                combined
+            }
 
-        // Strict unseen dedup + normalized title dedup + author diversity cap (<= 2 per author)
-        var freshCandidates = deduplicateAndDiversify(
-            items = wavePool.filterNot { it.id in softExcludeIds },
-            maxPerAuthor = 2,
-        )
+        // Bounded multi-wave recall (NEVER backfills seen/blocked posts just to pad targetCount!)
+        val accumulated = ArrayList<RecommendationEngine.RankableCandidate<BiliArticleItem>>()
+        var rankedFresh = emptyList<BiliArticleItem>()
+        val maxWaves = if (isBackgroundPrefetch) 2 else RecommendationConfig.MAX_FALLBACK_WAVES
 
-        // Auto-dig at most 1 fast extra wave only if Wave 1 didn't yield enough brand-new unseen articles
-        if (freshCandidates.size < targetCount) {
-            wavePool += recallColumnWave(page + 2)
-            freshCandidates = deduplicateAndDiversify(
-                items = wavePool.filterNot { it.id in softExcludeIds },
-                maxPerAuthor = 2,
+        for (wave in 0 until maxWaves) {
+            if (wave > 0 && biliApi.isRiskControlActive()) break
+            accumulated += recallColumnWave(page + wave * 2, wave)
+            rankedFresh = recommendationEngine.rankAndDiversify(
+                candidates = accumulated,
+                targetCount = targetCount,
+                isComprehensiveHome = (topic == ArticleTopicTab.ALL),
+                extraBlockedIds = extraBlockedIdStrings,
             )
+            if (rankedFresh.size >= targetCount) break
         }
 
-        // Only if a niche category genuinely runs out of unseen posts, allow older posts NOT currently on screen
-        val finalCandidatePool = if (freshCandidates.size >= (targetCount / 2).coerceAtLeast(6)) {
-            freshCandidates
-        } else {
-            deduplicateAndDiversify(
-                items = freshCandidates + wavePool.filterNot { it.id in strictBlockedIds },
-                maxPerAuthor = 2,
-            )
+        // Extra deep-page + rank-list rescue wave when normal waves got empty or all-seen
+        if (rankedFresh.isEmpty() && !isBackgroundPrefetch && !biliApi.isRiskControlActive()) {
+            val rescueItems = coroutineScope {
+                val randomDeepPage = (5..24).random()
+                val d1 = async {
+                    withTimeoutOrNull(5_500L) {
+                        runCatching {
+                            biliApi.getArticleRecommends(cid = topic.biliCid, page = randomDeepPage, pageSize = 30, sort = 2)
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val d2 = async {
+                    withTimeoutOrNull(5_500L) {
+                        runCatching {
+                            biliApi.getArticleRankList(cid = topic.biliCid.coerceAtLeast(0))
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                val d3 = async {
+                    withTimeoutOrNull(5_500L) {
+                        runCatching {
+                            biliApi.getArticleRecommends(cid = 0, page = (1..12).random(), pageSize = 30, sort = 1)
+                        }.getOrDefault(emptyList())
+                    }.orEmpty()
+                }
+                (d1.await() + d2.await() + d3.await())
+                    .filter { passesUserFilters(it) }
+                    .map { toRankable(it, 0.04) }
+            }
+            if (rescueItems.isNotEmpty()) {
+                accumulated += rescueItems
+                rankedFresh = recommendationEngine.rankAndDiversify(
+                    candidates = accumulated,
+                    targetCount = targetCount,
+                    isComprehensiveHome = (topic == ArticleTopicTab.ALL),
+                    extraBlockedIds = extraBlockedIdStrings,
+                )
+            }
         }
 
-        if (finalCandidatePool.isEmpty()) {
+        // Anti-blank safeguard ONLY on initial load / pull-to-refresh (!isAppend):
+        // if Bilibili DID return valid articles but every single one fell inside the 3-day exposure window,
+        // gracefully surface the oldest-seen non-disliked articles so the user NEVER stares at a dead empty screen!
+        var usedCooldownRelaxation = false
+        if (rankedFresh.isEmpty() && !isAppend && !isBackgroundPrefetch && accumulated.isNotEmpty()) {
+            val relaxed = accumulated
+                .asSequence()
+                .map { it.item }
+                .distinctBy { it.canonicalRecId }
+                .filter { art ->
+                    art.canonicalRecId !in extraBlockedIdStrings &&
+                        !recommendationEngine.isPermanentlyDisliked(RecContentType.ARTICLE, art.canonicalRecId, art.secondaryRecId)
+                }
+                .sortedBy { art ->
+                    recommendationEngine.getLastExposedAtMs(RecContentType.ARTICLE, art.canonicalRecId, art.secondaryRecId)
+                }
+                .take(targetCount)
+                .toList()
+            if (relaxed.isNotEmpty()) {
+                rankedFresh = relaxed
+                usedCooldownRelaxation = true
+            }
+        }
+
+        if (rankedFresh.isEmpty()) {
             return@coroutineScope ArticleCurationResult(
                 articles = emptyList(),
-                summaryHint = if (isAppend) "" else "暂时没有拉取到新的图文专栏，请稍后刷新重试",
+                summaryHint = when {
+                    isAppend -> ""
+                    biliApi.isRiskControlActive() -> "请求暂时受限，请稍后重试"
+                    accumulated.isEmpty() -> "暂未获取到图文，请稍后重试"
+                    else -> "暂时没有更多全新图文内容，稍后再来看看"
+                },
                 usedAi = false,
                 hasMore = false,
             )
         }
 
-        if (isGuestRandomMode) {
-            val randomized = finalCandidatePool
-                .shuffled()
-                .take(targetCount)
-                .map { item ->
-                    item.copy(
-                        aiTag = item.aiTag.ifBlank { item.categoryName.ifBlank { topic.label } },
-                        aiReason = item.aiReason.ifBlank { buildLocalArticleReason(item) },
-                    )
-                }
-            return@coroutineScope ArticleCurationResult(
-                articles = randomized,
-                summaryHint = "游客随机推送 · 已为你随机发现 ${randomized.size} 篇 B 站高质图文",
-                usedAi = false,
-                hasMore = true,
-            )
-        }
-
-        val rankedCandidates = finalCandidatePool
-            .sortedByDescending { scoreArticleLocally(it, topic, feedbackProfile) }
-            .take(32)
-
-        if (!deepSeek.isConfigured()) {
-            val fallback = rankedCandidates.take(targetCount).map { item ->
-                item.copy(
-                    aiTag = item.aiTag.ifBlank { item.categoryName.ifBlank { topic.label } },
-                    aiReason = item.aiReason.ifBlank { buildLocalArticleReason(item) },
-                )
-            }
-            return@coroutineScope ArticleCurationResult(
-                articles = fallback,
-                summaryHint = "已为你精选 ${fallback.size} 篇全新 B 站高质图文（配置 DeepSeek 可开启智能导读）",
-                usedAi = false,
-                hasMore = true,
-            )
-        }
-
-        val tasteLine = tasteHints.filter { it.isNotBlank() }.distinct().take(6).joinToString("、")
-        val candidateLines = rankedCandidates.mapIndexed { idx, a ->
-            val imgFlag = if (a.imageUrls.size >= 3) "多图" else if (a.coverUrl.isNotBlank()) "有图" else "纯文"
-            val brief = a.summary.replace("\n", " ").take(68)
-            "${idx + 1}. id=${a.id} | [${a.categoryName.ifBlank { "专栏" }}][$imgFlag] ${a.title} | UP:${a.authorName} | 阅:${a.viewCount} 赞:${a.likeCount} | 摘要:$brief"
-        }.joinToString("\n")
-
-        val topicRule = when (topic) {
-            ArticleTopicTab.DAILY -> "当前为【用户日常】社区流：像小黑盒日常区一样，重点挑选真实鲜活的用户生活分享、校园趣事、美食萌宠随拍、旅行见闻、打工人/学生党日常记录与幽默吐槽；严格剔除营销号软文和生硬新闻通稿，优先评论互动高、有生活气息和共鸣感的图文。"
-            ArticleTopicTab.DYNAMICS -> "当前为【空间动态】流：挑选 B 站用户真实发布的有趣图文动态与生活分享。"
-            ArticleTopicTab.GAME -> "当前为【游戏攻略】栏目：重点挑选实用干货攻略、保姆级入门教程、一图流、配队配装、BOSS打法与全收集路线指南。"
-            ArticleTopicTab.GAME_ZONE -> "当前为【游戏专区】综合社区流：重点挑选玩家社区热议的新游/独立游戏评测安利、Steam/Switch/PS5/单机大作体验感想、剧情世界观深度解析与游戏文化杂谈；刻意避开枯燥的纯数值教程，与「游戏攻略」形成差异化。"
-            ArticleTopicTab.ACG -> "当前为【二次元】栏目：重点挑选新番漫评、动画深度解析、漫画推荐与设定美术赏析。"
-            ArticleTopicTab.TECH -> "当前为【科技数码】栏目：重点挑选 AI 工具实战评测、数码体验分享、效率软件与深度科技解读。"
-            ArticleTopicTab.MOVIES -> "当前为【影视影评】栏目：重点挑选高分电影、剧集、纪录片的深度影评、拉片解析与冷门佳片推荐。"
-            ArticleTopicTab.FOOD -> "当前为【美食探店】栏目：重点挑选色香味俱全的美食探店、真实食谱教程、城市宝藏小店与宵夜甜品测评。"
-            ArticleTopicTab.PETS -> "当前为【萌宠日常】栏目：重点挑选治愈可爱的猫咪/狗狗/萌宠多图随拍、有趣日常故事与实用养宠经验。"
-            ArticleTopicTab.HISTORY -> "当前为【人文历史】栏目：重点挑选扎实耐读的历史科普、人文故事、冷知识与博物馆文化长文。"
-            ArticleTopicTab.PHOTOGRAPHY -> "当前为【摄影美学】栏目：重点挑选构图惊艳的扫街/风光摄影作品、旅行图文游记、相机评测与调色心得。"
-            ArticleTopicTab.ILLUSTRATION -> "当前为【画师二创】栏目：重点挑选高质量插画、同人二创、原创 OC 设定集与画师作品赏析。"
-            ArticleTopicTab.NOVEL -> "当前为【小说文学】栏目：重点挑选引人入胜的短篇小说、轻小说书评、优质同人文与精选书单。"
-            ArticleTopicTab.STUDY -> "当前为【学习笔记】栏目：重点挑选条理清晰的干货学习笔记、英语/考试经验分享与实用效率方法论。"
-            ArticleTopicTab.AUTO_SPORTS -> "当前为【汽车运动】栏目：重点挑选真实的汽车/新能源试驾体验、骑行/健身训练笔记与户外运动装备评测。"
-            ArticleTopicTab.ALL -> "当前为【精选推荐】综合流：兼顾高赞用户日常、优质游戏评测/攻略、二次元与科技数码，保证题材多元耐看。"
-        }
-
-        val systemPrompt = """
-你是 B 站图文专栏主编（DeepSeek 精选官）。
-任务：从候选中剔除广告软文、搬运水帖、标题党和纯代码堆砌，挑出恰好 $targetCount 篇（不足则全选优质项）图文并茂、题材多样且互不雷同的优质专栏并按精彩度排序。
-栏目定向规则：$topicRule
-要求：
-1. 只能从候选已有 id 中选择，不得编造或重复 id。
-2. 优先挑选有配图（多图/有图）、讨论度高、内容鲜活且严格契合用户偏好的图文。
-3. 严格输出极简 JSON（不要多余文字）：
-{"h":"10~20字主编导语","p":[[id,"2~4字标签"],[id,"2~4字标签"]]}
-        """.trimIndent()
-
-        val userPrompt = buildString {
-            appendLine("当前栏目：${topic.label}（${topic.enLabel}）")
-            if (tasteLine.isNotBlank()) {
-                appendLine("用户近期常听/常看兴趣参考（仅作轻度加权，仍保持综合泛兴趣多样性）：$tasteLine")
-            }
-            if (feedbackProfile.hasAnyPreference) {
-                appendLine("【用户主动反馈的 AI 偏好画像 — 请严格遵循】")
-                if (feedbackProfile.likedTags.isNotEmpty()) {
-                    appendLine("- 用户明确喜欢此类话题（优先多推荐相关内容）：${feedbackProfile.likedTags.take(10).joinToString("、")}")
-                }
-                if (feedbackProfile.likedAuthors.isNotEmpty()) {
-                    appendLine("- 用户喜欢的作者：${feedbackProfile.likedAuthors.take(8).joinToString("、")}")
-                }
-                if (feedbackProfile.dislikedTags.isNotEmpty()) {
-                    appendLine("- 用户不感兴趣的话题/分区（尽量大幅减少推荐）：${feedbackProfile.dislikedTags.take(10).joinToString("、")}")
-                }
-                if (feedbackProfile.dislikedReasons.isNotEmpty()) {
-                    appendLine("- 用户反感的内容问题（请重点过滤排除）：${feedbackProfile.dislikedReasons.take(8).joinToString("、")}")
-                }
-                if (feedbackProfile.mutedKeywords.isNotEmpty()) {
-                    appendLine("- 用户屏蔽的关键词（严禁推荐）：${feedbackProfile.mutedKeywords.take(10).joinToString("、")}")
-                }
-            }
-            appendLine("候选 B 站图文专栏（共 ${rankedCandidates.size} 篇）：")
-            append(candidateLines)
-        }
-
-        val aiObj = withTimeoutOrNull(3800L) {
-            runCatching {
-                deepSeek.chatJson(systemPrompt, userPrompt, maxTokens = 320)
-            }.getOrNull()
-        }
-
-        if (aiObj != null) {
-            val byId = rankedCandidates.associateBy { it.id }
-            val (hintText, aiPicks) = parseCompactAiPicks(aiObj, byId, topic.label)
-            if (aiPicks.isNotEmpty()) {
-                val finalPicks = padToTargetCount(aiPicks, rankedCandidates, targetCount, topic.label)
-                val hint = hintText.ifBlank {
-                    "DeepSeek 已为你精选 ${finalPicks.size} 篇全新高质图文专栏"
-                }
-                return@coroutineScope ArticleCurationResult(
-                    articles = finalPicks,
-                    summaryHint = hint,
-                    usedAi = true,
-                    hasMore = true,
-                )
-            }
-        }
-
-        val fallback = rankedCandidates.take(targetCount).map { item ->
+        var finalArticles = rankedFresh.map { item ->
             item.copy(
                 aiTag = item.aiTag.ifBlank { item.categoryName.ifBlank { topic.label } },
                 aiReason = item.aiReason.ifBlank { buildLocalArticleReason(item) },
             )
         }
+        var usedAi = false
+        var summaryHint = if (isGuestMode) {
+            "游客探索模式 · 已为你精选 ${finalArticles.size} 篇全新图文"
+        } else {
+            "已为你精选 ${finalArticles.size} 篇全新 B 站高质图文"
+        }
+
+        // Optional lightweight DeepSeek curation enhancement (strictly throttled, never runs on routine refresh or prefetch!)
+        val nowMs = System.currentTimeMillis()
+        val allowOptionalAi = !isBackgroundPrefetch &&
+            !isGuestMode &&
+            deepSeek.isConfigured() &&
+            finalArticles.size >= 8 &&
+            (nowMs - lastArticleAiEnhanceMs >= RecommendationConfig.OPTIONAL_AI_COOLDOWN_MS)
+
+        if (allowOptionalAi) {
+            lastArticleAiEnhanceMs = nowMs
+            val candidateLines = finalArticles.take(18).mapIndexed { idx, a ->
+                val imgFlag = if (a.imageUrls.size >= 3) "多图" else if (a.coverUrl.isNotBlank()) "有图" else "纯文"
+                "${idx + 1}. id=${a.id} | [${a.categoryName.ifBlank { "专栏" }}][$imgFlag] ${a.title.take(42)}"
+            }.joinToString("\n")
+            val systemPrompt = """
+你是 B 站图文专栏编辑。请为下方已筛选好的候选图文生成精简看点标签并可微调顺序。只能选择已有 id，不得编造或重复。
+严格输出极简 JSON：{"h":"10~18字导语","p":[[id,"2~4字标签"]]}
+            """.trimIndent()
+            val aiObj = withTimeoutOrNull(3_200L) {
+                runCatching {
+                    deepSeek.chatJson(systemPrompt, "栏目：${topic.label}\n$candidateLines", maxTokens = 280)
+                }.getOrNull()
+            }
+            if (aiObj != null) {
+                val byId = finalArticles.associateBy { it.id }
+                val (hintText, aiPicks) = parseCompactAiPicks(aiObj, byId, topic.label)
+                if (aiPicks.isNotEmpty()) {
+                    val pickedIds = aiPicks.map { it.id }.toHashSet()
+                    finalArticles = (aiPicks + finalArticles.filterNot { it.id in pickedIds }).take(targetCount)
+                    if (hintText.isNotBlank()) summaryHint = hintText
+                    usedAi = true
+                }
+            }
+        }
+
+        // Foreground delivery marks State 2 (dispatched in this session), NOT persistent exposure!
+        if (!isBackgroundPrefetch) {
+            recommendationEngine.markDispatchedBatch(
+                RecContentType.ARTICLE,
+                finalArticles.map { it.canonicalRecId to it.secondaryRecId },
+            )
+        }
+
         ArticleCurationResult(
-            articles = fallback,
-            summaryHint = "已为你整理 ${fallback.size} 篇全新 B 站高质图文专栏",
-            usedAi = false,
-            hasMore = true,
+            articles = finalArticles,
+            summaryHint = summaryHint,
+            usedAi = usedAi,
+            hasMore = finalArticles.size >= (targetCount / 3).coerceAtLeast(3),
         )
     }
 
@@ -2459,6 +2661,134 @@ class BiliAiMusicService(
         return score
     }
 
+    // =========================================================================
+    // DeepSeek Video Intelligence — Starter Questions & Multi-Turn Video Q&A
+    // =========================================================================
+
+    /**
+     * Generates 3 sharp, content-specific starter questions for the video AI sheet
+     * (like YouTube Ask AI), grounded in the video's real transcript/chapters/title.
+     */
+    suspend fun generateVideoStarterQuestions(ctx: BiliVideoAiContext): List<String> {
+        val fallback = buildFallbackVideoQuestions(ctx)
+        if (!deepSeek.isConfigured()) return fallback
+
+        val sysPrompt = """
+你是 B 站视频智能助手。请根据下方视频的真实信息，生成 3 个观众最想立刻追问的具体、有吸引力的简短中文问题（每个 8~18 字，以问号结尾，直击视频核心内容，不要空泛）。
+严格输出 JSON：{"q":["问题1？","问题2？","问题3？"]}
+        """.trimIndent()
+        val compactInfo = ctx.buildPromptContext().take(2400)
+        val obj = withTimeoutOrNull(6_500L) {
+            runCatching { deepSeek.chatJson(sysPrompt, compactInfo, maxTokens = 260) }.getOrNull()
+        } ?: return fallback
+
+        val parsed = obj["q"].asArr().orEmpty()
+            .mapNotNull { it.asPrim()?.contentOrNull?.trim()?.takeIf { q -> q.length in 5..30 } }
+            .distinct()
+            .take(3)
+        return if (parsed.size >= 3) parsed else (parsed + fallback).distinct().take(3)
+    }
+
+    private fun buildFallbackVideoQuestions(ctx: BiliVideoAiContext): List<String> {
+        val out = mutableListOf<String>()
+        ctx.chapters.take(2).forEach { ch ->
+            val clean = ch.title.trim().take(14)
+            if (clean.length >= 3) out += "「$clean」这部分讲了什么？"
+        }
+        val defaults = listOf(
+            "这个视频的核心观点和结论是什么？",
+            "视频里提到了哪些关键细节或案例？",
+            "这个视频最值得关注的核心看点是什么？",
+        )
+        return (out + defaults).distinct().take(3)
+    }
+
+    /**
+     * Multi-turn DeepSeek video Q&A grounded in real Bilibili subtitles, official chapters/summary,
+     * description, sampled danmaku, and top comments.
+     * Routes directly to the user-selected DeepSeek model (`V4-flash` / `V4-pro` / `R1` / `V3`)
+     * and thinking depth (`LOW` / `MEDIUM` / `HIGH`) without inserting inline timestamp jumps.
+     */
+    suspend fun askAboutVideo(
+        ctx: BiliVideoAiContext,
+        history: List<VideoAiChatMessage>,
+        question: String,
+        isSummaryRequest: Boolean = false,
+        model: DeepSeekModel = DeepSeekModel.V4_FLASH,
+        thinkingDepth: VideoAiThinkingDepth = VideoAiThinkingDepth.MEDIUM,
+    ): String {
+        val promptCtx = ctx.buildPromptContext()
+        val sysPrompt = buildString {
+            appendLine("你是 MikuMiku 内置的 DeepSeek 视频智能分析助手。用户正在观看 B 站视频，并向你提问。")
+            appendLine("核心原则：")
+            appendLine("1. 严格基于下方提供的视频真实资料（标题、简介、官方概要、章节、字幕逐字稿、弹幕、热评）准确作答，不得编造视频里没有出现过的细节；如果资料中未提及某点，请坦诚说明。")
+            appendLine("2. 语言自然、清晰、有条理，适合手机小屏阅读。避免输出冗长复杂的 Markdown 表格或多余符号。")
+            appendLine("3. 不要在正文、要点或结论中插入任何 [MM:SS]、(MM:SS)、【MM:SS】 等时间戳或时间跳转标记，直接输出干净连贯的纯文字分析内容。")
+            when (thinkingDepth) {
+                VideoAiThinkingDepth.LOW -> {
+                    appendLine("4. 【当前思考深度：低】请用最精炼、直击重点的表达作答，控制在 3~4 条简短要点内，快速给出明确结论。")
+                }
+                VideoAiThinkingDepth.MEDIUM -> {
+                    appendLine("4. 【当前思考深度：中】保持结构清晰、信息准确且篇幅适中，兼顾核心观点、关键论据与代表性细节。")
+                }
+                VideoAiThinkingDepth.HIGH -> {
+                    appendLine("4. 【当前思考深度：高】请进行深入、系统的逻辑拆解：不仅提炼表层结论，还要结合字幕上下文、关键数据/案例、弹幕与评论区观点，剖析背后逻辑、隐含细节与值得延伸思考的角度。")
+                }
+            }
+            if (isSummaryRequest) {
+                appendLine("5. 本次为「总结视频」请求，请按如下清晰结构输出（全文不附带时间戳）：")
+                appendLine("   • 核心结论（2~3 句话提炼全片精华）")
+                appendLine("   • 内容要点（3~6 条精炼概括，条理清晰）")
+                appendLine("   • 一句话看点 / 适合人群")
+            }
+            appendLine()
+            appendLine("=== 以下是本视频的真实上下文资料 ===")
+            append(promptCtx)
+        }
+
+        val turns = mutableListOf<Pair<String, String>>()
+        // Keep last 8 non-error messages for multi-turn conversational memory
+        history.filterNot { it.isError }.takeLast(8).forEach { msg ->
+            turns += (if (msg.isUser) "user" else "assistant") to msg.text
+        }
+        turns += "user" to question
+
+        val rawReply = deepSeek.chatConversation(
+            systemPrompt = sysPrompt,
+            turns = turns,
+            maxTokens = thinkingDepth.maxTokens,
+            overrideModel = model,
+            thinkingDepth = thinkingDepth,
+            temperature = when (thinkingDepth) {
+                VideoAiThinkingDepth.LOW -> 0.35
+                VideoAiThinkingDepth.MEDIUM -> 0.45
+                VideoAiThinkingDepth.HIGH -> 0.55
+            },
+        )
+        return stripInlineTimestamps(
+            rawReply
+                .replace(Regex("""(?m)^#{1,4}\s*"""), "")
+                .replace("**", "")
+                .trim()
+        )
+    }
+
+    /**
+     * Strips any residual `[MM:SS]` / `【MM:SS】` / `(MM:SS)` inline time-jump markers that
+     * the model might echo from raw transcript context so conclusions read cleanly.
+     */
+    private fun stripInlineTimestamps(text: String): String {
+        val bracketedTimeRegex = Regex(
+            """\s*(?:\[|【|\(|（)\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*[-~—至到]\s*\d{1,2}:\d{2}(?::\d{2})?)?\s*(?:\]|】|\)|）)\s*"""
+        )
+        return text
+            .replace(bracketedTimeRegex, " ")
+            .replace(Regex("""[ \t]{2,}"""), " ")
+            .replace(Regex("""(?m)^\s*([•·\-*]\s*)[：:]\s*"""), "$1")
+            .replace(Regex("""(?m)[ \t]+$"""), "")
+            .trim()
+    }
+
     private fun buildLocalArticleReason(item: BiliArticleItem): String {
         return when {
             item.likeCount >= 1000L && item.imageUrls.size >= 3 -> "高赞多图长文 · 社区口碑精选"
@@ -2470,10 +2800,10 @@ class BiliAiMusicService(
     }
 
     companion object {
-        const val COLUMN_PAGE_SIZE = 15
-        const val COLUMN_RESERVOIR_TARGET = 90
-        const val VIDEO_PAGE_SIZE = 10
-        const val VIDEO_RESERVOIR_TARGET = 15
+        const val COLUMN_PAGE_SIZE = RecommendationConfig.COLUMN_PAGE_SIZE
+        const val COLUMN_RESERVOIR_TARGET = RecommendationConfig.COLUMN_RESERVOIR_TARGET
+        const val VIDEO_PAGE_SIZE = RecommendationConfig.VIDEO_PAGE_SIZE
+        const val VIDEO_RESERVOIR_TARGET = RecommendationConfig.VIDEO_RESERVOIR_TARGET
         const val SONY_MUSIC_CHINA_MID: Long = 486906719L
         const val UNIVERSAL_MUSIC_CHINA_MID: Long = 669334488L
 

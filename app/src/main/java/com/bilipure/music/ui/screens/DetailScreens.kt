@@ -3,6 +3,7 @@ package com.bilipure.music.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,6 +76,7 @@ import com.bilipure.music.ui.components.CreatePlaylistDialog
 import com.bilipure.music.ui.components.FrostedCard
 import com.bilipure.music.ui.components.TrackRow
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
+import com.bilipure.music.ui.theme.pressableScale
 import com.bilipure.music.ui.theme.tr
 
 @Composable
@@ -239,6 +242,7 @@ fun CollectionDetailScreen(
 @Composable
 fun ArtistDetailScreen(
     artist: ArtistProfile?,
+    targetMid: Long = 0L,
     isLoading: Boolean,
     playbackState: PlaybackUiState,
     cleanTitleEnabled: Boolean,
@@ -246,9 +250,14 @@ fun ArtistDetailScreen(
     bottomContentPadding: PaddingValues,
     onBack: () -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
+    onOpenVideo: ((Track) -> Unit)? = null,
     onTrackMore: (Track) -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val biliPink = palette.brandAccent
+    val resolvedMid = artist?.mid?.takeIf { it > 0L } ?: targetMid
     val tracks = artist?.tracks.orEmpty()
 
     LazyColumn(
@@ -266,9 +275,45 @@ fun ArtistDetailScreen(
                     .padding(16.dp),
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         IconButton(onClick = onBack) {
                             Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = palette.textPrimary)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .pressableScale(0.95f)
+                                .clip(RoundedCornerShape(50))
+                                .background(biliPink.copy(alpha = if (palette.isDark) 0.18f else 0.11f))
+                                .border(
+                                    width = 0.8.dp,
+                                    color = biliPink.copy(alpha = if (palette.isDark) 0.42f else 0.28f),
+                                    shape = RoundedCornerShape(50),
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    openBilibiliAppExternal(context, resolvedMid)
+                                }
+                                .padding(horizontal = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            BiliPinkLittleTvIcon(
+                                size = 20.dp,
+                                pinkColor = biliPink,
+                            )
+                            Text(
+                                text = "小电视",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = biliPink,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
                         }
                     }
                     CoverArtwork(
@@ -322,7 +367,13 @@ fun ArtistDetailScreen(
                     isCurrent = playbackState.currentTrack?.uniqueKey == track.uniqueKey,
                     isPlaying = playbackState.isPlaying,
                     isCached = track.uniqueKey in offlineKeys,
-                    onClick = { onPlayTrack(track, tracks) },
+                    onClick = {
+                        if (onOpenVideo != null) {
+                            onOpenVideo(track)
+                        } else {
+                            onPlayTrack(track, tracks)
+                        }
+                    },
                     onMoreClick = { onTrackMore(track) },
                     modifier = Modifier.padding(horizontal = 12.dp),
                 )
@@ -768,6 +819,10 @@ fun FollowingsScreen(
     isLoading: Boolean,
     hasMore: Boolean,
     bottomContentPadding: PaddingValues,
+    title: String = tr("我的关注", "Following"),
+    subtitle: String = tr("点击 UP 主浏览其主页投稿", "Tap any creator to browse uploads"),
+    emptyText: String = tr("暂无关注的 UP 主或需要重新登录 B 站", "No followed creators yet, or sign in again."),
+    loadMoreLabel: String = tr("加载更多关注", "Load More"),
     onBack: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenArtist: (Long) -> Unit,
@@ -795,8 +850,8 @@ fun FollowingsScreen(
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "返回", tint = palette.textPrimary)
                 }
                 Column {
-                    Text(tr("我的关注", "Following"), style = MaterialTheme.typography.headlineMedium, color = palette.textPrimary)
-                    Text(tr("点击 UP 主浏览其音乐投稿", "Tap any creator to browse music uploads"), style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
+                    Text(title, style = MaterialTheme.typography.headlineMedium, color = palette.textPrimary)
+                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.textMuted)
                 }
             }
         }
@@ -810,7 +865,7 @@ fun FollowingsScreen(
         } else if (followings.isEmpty()) {
             item {
                 Box(modifier = Modifier.fillMaxWidth().padding(48.dp), contentAlignment = Alignment.Center) {
-                    Text(tr("暂无关注的 UP 主或需要重新登录 B 站", "No followed creators yet, or sign in again."), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+                    Text(emptyText, style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
                 }
             }
         } else {
@@ -867,7 +922,7 @@ fun FollowingsScreen(
                             WhiteCardRefreshLoader(badgeSize = 32.dp, iconSize = 18.dp, tint = palette.accent)
                         } else {
                             TextButton(onClick = onLoadMore) {
-                                Text(tr("加载更多关注", "Load More"), color = palette.accent)
+                                Text(loadMoreLabel, color = palette.accent)
                             }
                         }
                     }

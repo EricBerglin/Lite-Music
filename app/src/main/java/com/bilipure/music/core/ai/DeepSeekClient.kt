@@ -1,11 +1,17 @@
 package com.bilipure.music.core.ai
 
+import com.bilipure.music.core.network.SmartDualStackDns
 import com.bilipure.music.core.network.asArr
 import com.bilipure.music.core.network.asObj
 import com.bilipure.music.core.network.str
 import com.bilipure.music.core.storage.AppPreferences
 import com.bilipure.music.domain.model.DeepSeekModel
+import com.bilipure.music.domain.model.VideoAiThinkingDepth
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -18,6 +24,13 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+
+data class AiUsageStats(
+    val totalNetworkCalls: Int = 0,
+    val cacheHits: Int = 0,
+    val estimatedPromptChars: Long = 0L,
+    val estimatedCompletionChars: Long = 0L,
+)
 
 /**
  * Unified OpenAI-compatible AI API client.
@@ -34,10 +47,21 @@ class DeepSeekClient(
     }
 
     private val client = OkHttpClient.Builder()
+        .dns(SmartDualStackDns())
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .build()
+
+    private data class CachedJsonReply(
+        val obj: JsonObject,
+        val cachedAtMs: Long,
+    )
+    private val jsonCacheLock = Any()
+    private val jsonReplyCache = LinkedHashMap<String, CachedJsonReply>(32, 0.75f, true)
+    private val _usageStats = MutableStateFlow(AiUsageStats())
+    val usageStats: StateFlow<AiUsageStats> = _usageStats.asStateFlow()
 
     fun isConfigured(): Boolean = prefs.hasDeepSeekKey()
 
@@ -133,15 +157,247 @@ class DeepSeekClient(
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int = 1800,
+        useCache: Boolean = true,
     ): JsonObject = withContext(Dispatchers.IO) {
+        val modelKey = prefs.effectiveDeepSeekModelId().trim()
+        val cacheKey = "$modelKey|${systemPrompt.hashCode()}|${userPrompt.hashCode()}|${userPrompt.length}"
+        val nowMs = System.currentTimeMillis()
+        if (useCache) {
+            synchronized(jsonCacheLock) {
+                val hit = jsonReplyCache[cacheKey]
+                if (hit != null && (nowMs - hit.cachedAtMs) <= 15L * 60_000L) {
+                    _usageStats.update { it.copy(cacheHits = it.cacheHits + 1) }
+                    return@withContext hit.obj
+                }
+            }
+        }
         val raw = chatRaw(
             systemPrompt = systemPrompt,
             userPrompt = userPrompt,
             expectJson = true,
             maxTokens = maxTokens,
         )
-        extractJsonObject(raw)
-            ?: throw IOException("DeepSeek 返回内容不是有效 JSON：${raw.take(120)}")
+        _usageStats.update {
+            it.copy(
+                totalNetworkCalls = it.totalNetworkCalls + 1,
+                estimatedPromptChars = it.estimatedPromptChars + systemPrompt.length + userPrompt.length,
+                estimatedCompletionChars = it.estimatedCompletionChars + raw.length,
+            )
+        }
+        val parsed = extractJsonObject(raw)
+            ?: throw IOException("AI 返回内容不是有效 JSON：${raw.take(120)}")
+        if (useCache) {
+            synchronized(jsonCacheLock) {
+                jsonReplyCache[cacheKey] = CachedJsonReply(parsed, nowMs)
+                while (jsonReplyCache.size > 48) {
+                    val oldest = jsonReplyCache.keys.firstOrNull() ?: break
+                    jsonReplyCache.remove(oldest)
+                }
+            }
+        }
+        parsed
+    }
+
+    suspend fun chatConversation(
+        systemPrompt: String,
+        turns: List<Pair<String, String>>,
+        maxTokens: Int = 2400,
+        overrideModel: DeepSeekModel? = null,
+        thinkingDepth: VideoAiThinkingDepth = VideoAiThinkingDepth.MEDIUM,
+        temperature: Double = 0.45,
+    ): String = withContext(Dispatchers.IO) {
+        val apiKey = prefs.deepSeekApiKey.value.trim()
+        if (apiKey.isBlank()) {
+            throw IOException("请先在「我的 → AI 配置」填写 DeepSeek 或其他平台 API Key")
+        }
+        val baseUrl = prefs.deepSeekBaseUrl.value.trim().trimEnd('/')
+            .ifBlank { AppPreferences.DEFAULT_DEEPSEEK_BASE_URL }
+        val configuredModelId = prefs.effectiveDeepSeekModelId().trim()
+            .ifBlank { DeepSeekModel.V4_FLASH.id }
+        val requestedModelId = overrideModel?.id?.trim()?.takeIf { it.isNotBlank() } ?: configuredModelId
+        val providerLabel = detectProviderLabel(baseUrl)
+        val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
+        val isOfficialDeepSeek = baseUrl.contains("deepseek.com", ignoreCase = true)
+        val isSiliconFlow = baseUrl.contains("siliconflow", ignoreCase = true)
+
+        fun executeForModel(
+            targetModelId: String,
+            includeThinkingParams: Boolean,
+        ): Pair<Int, String> {
+            val lowerModel = targetModelId.lowercase()
+            val isOpenAiReasoning = lowerModel.startsWith("o1") ||
+                lowerModel.startsWith("o3") ||
+                lowerModel.startsWith("o4")
+            val isReasonerOnly = isOpenAiReasoning ||
+                lowerModel.contains("reasoner") ||
+                lowerModel.contains("-r1") ||
+                lowerModel.endsWith("r1")
+            val isV4Model = lowerModel == "deepseek-flash" ||
+                lowerModel.contains("v4-flash") ||
+                lowerModel.contains("v4-pro") ||
+                lowerModel.contains("v4")
+            val effectiveMaxTokens = maxOf(
+                maxTokens,
+                when {
+                    thinkingDepth == VideoAiThinkingDepth.HIGH -> 4800
+                    isReasonerOnly || lowerModel.contains("pro") -> 3200
+                    else -> thinkingDepth.maxTokens
+                }
+            )
+
+            // Determine whether active Thinking Mode applies so we omit temperature per DeepSeek API spec
+            val enableThinkingOnDeepSeek = isOfficialDeepSeek && includeThinkingParams && (
+                isV4Model || isReasonerOnly || thinkingDepth != VideoAiThinkingDepth.LOW
+            )
+
+            val payload = buildJsonObject {
+                put("model", targetModelId)
+                if (isOpenAiReasoning) {
+                    put("max_completion_tokens", effectiveMaxTokens)
+                } else {
+                    put("max_tokens", effectiveMaxTokens)
+                }
+
+                if (includeThinkingParams) {
+                    if (isOfficialDeepSeek) {
+                        when {
+                            isV4Model -> {
+                                put("thinking", buildJsonObject { put("type", "enabled") })
+                                put("reasoning_effort", thinkingDepth.deepSeekEffort)
+                            }
+                            isReasonerOnly -> {
+                                put("reasoning_effort", thinkingDepth.deepSeekEffort)
+                            }
+                            else -> {
+                                // DeepSeek-V3 (deepseek-chat): LOW = non-thinking fast reply; MEDIUM/HIGH = thinking mode
+                                if (thinkingDepth == VideoAiThinkingDepth.LOW) {
+                                    put("thinking", buildJsonObject { put("type", "disabled") })
+                                } else {
+                                    put("thinking", buildJsonObject { put("type", "enabled") })
+                                    put("reasoning_effort", thinkingDepth.deepSeekEffort)
+                                }
+                            }
+                        }
+                    } else if (isOpenAiReasoning || isReasonerOnly || isV4Model || thinkingDepth != VideoAiThinkingDepth.LOW) {
+                        put("reasoning_effort", thinkingDepth.standardEffort)
+                    }
+                }
+
+                // DeepSeek Thinking Mode & OpenAI o-series ignore or reject `temperature`
+                if (!isReasonerOnly && !enableThinkingOnDeepSeek) {
+                    put("temperature", temperature)
+                }
+
+                put(
+                    "messages",
+                    buildJsonArray {
+                        add(buildJsonObject {
+                            put("role", "system")
+                            put("content", systemPrompt)
+                        })
+                        turns.forEach { (role, content) ->
+                            if (content.isNotBlank()) {
+                                add(buildJsonObject {
+                                    put("role", role)
+                                    put("content", content)
+                                })
+                            }
+                        }
+                    },
+                )
+            }.toString()
+
+            val req = Request.Builder()
+                .url(endpoint)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Content-Type", "application/json")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            return client.newCall(req).execute().use { resp ->
+                resp.code to resp.body?.string().orEmpty()
+            }
+        }
+
+        // Map known model aliases for a given model choice without silently swapping to a different model tier
+        val candidateModels = buildList {
+            if (isSiliconFlow && overrideModel != null) {
+                when (overrideModel) {
+                    DeepSeekModel.REASONER_R1 -> {
+                        add("deepseek-ai/DeepSeek-R1")
+                        add(requestedModelId)
+                    }
+                    DeepSeekModel.CHAT_V3 -> {
+                        add("deepseek-ai/DeepSeek-V3")
+                        add(requestedModelId)
+                    }
+                    else -> add(requestedModelId)
+                }
+            } else {
+                add(requestedModelId)
+                if (requestedModelId == "deepseek-flash") add("deepseek-v4-flash")
+            }
+        }.distinct()
+
+        var httpCode = 0
+        var bodyStr = ""
+        var activeModelId = candidateModels.first()
+        for (modelCandidate in candidateModels) {
+            activeModelId = modelCandidate
+            val firstTry = executeForModel(modelCandidate, includeThinkingParams = true)
+            httpCode = firstTry.first
+            bodyStr = firstTry.second
+            if (httpCode in 200..299) break
+
+            val lowerErr = bodyStr.lowercase()
+            val isParamRejected = httpCode == 400 && (
+                lowerErr.contains("reasoning_effort") ||
+                    lowerErr.contains("thinking") ||
+                    lowerErr.contains("unknown") ||
+                    lowerErr.contains("extra_forbidden") ||
+                    lowerErr.contains("unrecognized")
+                ) && !lowerErr.contains("model not exist") && !lowerErr.contains("model_not_found")
+            if (isParamRejected) {
+                val retryNoParams = executeForModel(modelCandidate, includeThinkingParams = false)
+                httpCode = retryNoParams.first
+                bodyStr = retryNoParams.second
+                if (httpCode in 200..299) break
+            }
+
+            val isModelMissing = (httpCode == 400 || httpCode == 404) && (
+                bodyStr.contains("model", ignoreCase = true) ||
+                    bodyStr.contains("not exist", ignoreCase = true) ||
+                    bodyStr.contains("not found", ignoreCase = true)
+                )
+            if (!isModelMissing) break
+        }
+
+        if (httpCode !in 200..299) {
+            val errMsg = runCatching {
+                json.parseToJsonElement(bodyStr).asObj()?.get("error").asObj()?.str("message")
+            }.getOrNull().orEmpty()
+            val friendly = when {
+                httpCode == 401 -> "$providerLabel API Key 无效或已过期（401）"
+                httpCode == 402 -> "$providerLabel 账户余额不足（402），请前往对应平台充值"
+                httpCode == 429 -> "$providerLabel 请求过于频繁或额度超限（429），请稍后再试"
+                (httpCode == 400 || httpCode == 404) &&
+                    (errMsg.contains("model", ignoreCase = true) || bodyStr.contains("Model Not Exist", ignoreCase = true)) ->
+                    "$providerLabel 当前接口暂不支持模型「$activeModelId」，请切换其他模型或核对接口地址"
+                else -> "$providerLabel 接口错误 ($httpCode) ${errMsg.take(80)}"
+            }
+            throw IOException(friendly)
+        }
+        val root = json.parseToJsonElement(bodyStr).asObj()
+            ?: throw IOException("$providerLabel 响应解析失败")
+        val rawContent = root["choices"].asArr()
+            ?.firstOrNull().asObj()
+            ?.get("message").asObj()
+            ?.str("content")
+            .orEmpty()
+        val content = rawContent
+            .replace(Regex("""<think>[\s\S]*?</think>"""), "")
+            .trim()
+        if (content.isBlank()) throw IOException("$providerLabel 返回空内容")
+        content
     }
 
     suspend fun chatRaw(

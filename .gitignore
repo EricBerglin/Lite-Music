@@ -13,6 +13,7 @@ serviceAccount*.json
 # Gradle, Kotlin and Android build output
 .gradle/
 .kotlin/
+.kazumi_cache/
 build/
 out/
 captures/

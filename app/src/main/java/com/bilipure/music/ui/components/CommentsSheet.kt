@@ -1,6 +1,12 @@
 package com.bilipure.music.ui.components
 
+import android.content.ContentValues
+import android.content.Context
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -48,6 +54,7 @@ import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
@@ -110,6 +117,10 @@ import com.bilipure.music.ui.theme.tr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.util.concurrent.TimeUnit
 
 private val timestampJumpRegex = Regex("""(?<!\d)(\d{1,2})[:：](\d{2})(?!\d)""")
 
@@ -121,6 +132,14 @@ internal data class SubReplyExpansionState(
     val nextPage: Int = 1,
     val hasMoreFromServer: Boolean = true,
 )
+
+internal data class CommentReplyTarget(
+    val rootComment: BiliComment,
+    val parentComment: BiliComment,
+) {
+    val isSubReply: Boolean
+        get() = parentComment.rpid != rootComment.rpid
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -150,7 +169,7 @@ fun VideoCommentsSheet(
 
     // Real Bilibili comment / reply composer state
     var showComposer by remember { mutableStateOf(false) }
-    var replyTarget by remember { mutableStateOf<BiliComment?>(null) }
+    var replyTarget by remember { mutableStateOf<CommentReplyTarget?>(null) }
     var commentDraft by remember { mutableStateOf("") }
     var isPosting by remember { mutableStateOf(false) }
     var biliEmotes by remember { mutableStateOf<List<BiliEmote>>(emptyList()) }
@@ -210,13 +229,23 @@ fun VideoCommentsSheet(
         if ((cleanText.isBlank() && uploadedImages.isEmpty()) || isPosting || resolvedAid <= 0L) return
         isPosting = true
         val targetReply = replyTarget
+        val finalMessage = if (
+            targetReply != null &&
+            targetReply.isSubReply &&
+            cleanText.isNotBlank() &&
+            !cleanText.startsWith("回复 @")
+        ) {
+            "回复 @${targetReply.parentComment.userName} :$cleanText"
+        } else {
+            cleanText
+        }
         scope.launch {
             api.postComment(
                 oid = resolvedAid,
-                message = cleanText,
+                message = finalMessage,
                 replyType = 1,
-                rootRpid = targetReply?.rpid ?: 0L,
-                parentRpid = targetReply?.rpid ?: 0L,
+                rootRpid = targetReply?.rootComment?.rpid ?: 0L,
+                parentRpid = targetReply?.parentComment?.rpid ?: 0L,
                 pictures = uploadedImages,
             ).onSuccess { posted ->
                 commentDraft = ""
@@ -231,16 +260,17 @@ fun VideoCommentsSheet(
                         loadFirstPage(CommentSortMode.LATEST)
                     }
                 } else if (posted != null) {
-                    val existing = expandedSubs[targetReply.rpid]
-                    val merged = listOf(posted) + (existing?.fetched ?: targetReply.subReplies)
-                    expandedSubs[targetReply.rpid] = SubReplyExpansionState(
+                    val root = targetReply.rootComment
+                    val existing = expandedSubs[root.rpid]
+                    val merged = listOf(posted) + (existing?.fetched ?: root.subReplies)
+                    expandedSubs[root.rpid] = SubReplyExpansionState(
                         fetched = merged.distinctBy { it.rpid },
-                        visibleCount = (existing?.visibleCount ?: targetReply.subReplies.size) + 1,
+                        visibleCount = (existing?.visibleCount ?: root.subReplies.size) + 1,
                         nextPage = existing?.nextPage ?: 1,
-                        hasMoreFromServer = existing?.hasMoreFromServer ?: (targetReply.replyCount > targetReply.subReplies.size),
+                        hasMoreFromServer = existing?.hasMoreFromServer ?: (root.replyCount > root.subReplies.size),
                     )
                     comments = comments.map {
-                        if (it.rpid == targetReply.rpid) it.copy(replyCount = it.replyCount + 1) else it
+                        if (it.rpid == root.rpid) it.copy(replyCount = it.replyCount + 1) else it
                     }
                 }
                 Toast.makeText(context, "评论已发布并同步至 B 站", Toast.LENGTH_SHORT).show()
@@ -268,20 +298,12 @@ fun VideoCommentsSheet(
                 .fillMaxWidth()
                 .fillMaxHeight(0.86f),
         ) {
-            // Heybox-style clean Comments Header
+            // Heybox-style clean Comments Header (top video title removed for cleaner space)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 18.dp),
             ) {
-                Text(
-                    text = track.effectiveTitle(cleanTitleEnabled),
-                    fontSize = 12.5.sp,
-                    color = palette.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(6.dp))
                 HeyboxCommentsHeaderRow(
                     totalCount = totalCount,
                     sortMode = sortMode,
@@ -303,17 +325,17 @@ fun VideoCommentsSheet(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             WhiteCardRefreshLoader(badgeSize = 38.dp, iconSize = 20.dp, tint = palette.accent)
                             Spacer(Modifier.height(10.dp))
-                            Text(tr("正在加载 B 站评论…", "Loading comments…"), fontSize = 13.sp, color = palette.textSecondary)
+                            Text(tr("正在加载 B 站评论…", "Loading comments…"), fontSize = 11.5.sp, color = palette.textSecondary)
                         }
                     }
                 }
                 !errorMsg.isNullOrBlank() && comments.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(24.dp)) {
-                            Text(errorMsg.orEmpty(), fontSize = 13.sp, color = palette.danger)
+                            Text(errorMsg.orEmpty(), fontSize = 11.5.sp, color = palette.danger)
                             Spacer(Modifier.height(8.dp))
                             TextButton(onClick = { loadFirstPage(sortMode) }) {
-                                Text(tr("点击重试", "Tap to retry"), color = palette.accent)
+                                Text(tr("点击重试", "Tap to retry"), fontSize = 12.sp, color = palette.accent)
                             }
                         }
                     }
@@ -323,7 +345,7 @@ fun VideoCommentsSheet(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Rounded.ChatBubbleOutline, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(34.dp))
                             Spacer(Modifier.height(8.dp))
-                            Text(tr("暂无评论，来做第一个发言的人吧", "No comments yet"), fontSize = 13.sp, color = palette.textMuted)
+                            Text(tr("暂无评论，来做第一个发言的人吧", "No comments yet"), fontSize = 11.5.sp, color = palette.textMuted)
                         }
                     }
                 }
@@ -422,7 +444,7 @@ fun VideoCommentsSheet(
                                                 }
                                             },
                                         ) {
-                                            Text(tr("加载更多评论", "Load more comments"), color = palette.accent, fontWeight = FontWeight.SemiBold)
+                                            Text(tr("加载更多评论", "Load more comments"), fontSize = 12.sp, color = palette.accent, fontWeight = FontWeight.SemiBold)
                                         }
                                     }
                                 }
@@ -433,7 +455,7 @@ fun VideoCommentsSheet(
                                     modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Text("暂无更多内容", fontSize = 12.sp, color = palette.textMuted.copy(alpha = 0.75f))
+                                    Text("暂无更多内容", fontSize = 11.sp, color = palette.textMuted.copy(alpha = 0.75f))
                                 }
                             }
                         }
@@ -467,7 +489,7 @@ fun VideoCommentsSheet(
                 ) {
                     Text(
                         text = if (commentDraft.isNotBlank()) commentDraft else "来说点什么吧!",
-                        fontSize = 13.5.sp,
+                        fontSize = 12.5.sp,
                         color = if (commentDraft.isNotBlank()) palette.textPrimary else palette.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -480,7 +502,7 @@ fun VideoCommentsSheet(
     if (showComposer) {
         BiliCommentComposerSheet(
             api = api,
-            placeholder = if (replyTarget != null) "回复 @${replyTarget!!.userName}..." else "来说点什么吧!",
+            placeholder = if (replyTarget != null) "回复 @${replyTarget!!.parentComment.userName}..." else "来说点什么吧!",
             draft = commentDraft,
             isPosting = isPosting,
             onDraftChange = { commentDraft = it },
@@ -519,8 +541,12 @@ fun ImageGalleryLightboxDialog(
     onDismiss: () -> Unit,
 ) {
     if (urls.isEmpty()) return
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
     val safeInitial = initialIndex.coerceIn(0, urls.lastIndex)
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { urls.size })
+    var isSavingImage by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -600,7 +626,7 @@ fun ImageGalleryLightboxDialog(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(bottom = 22.dp),
+                        .padding(bottom = 26.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -615,7 +641,145 @@ fun ImageGalleryLightboxDialog(
                     }
                 }
             }
+
+            // Save current image to local system gallery
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(bottom = 18.dp, end = 16.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0x9916181E))
+                    .border(0.75.dp, Color(0x44FFFFFF), RoundedCornerShape(50))
+                    .clickable(enabled = !isSavingImage) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val targetUrl = urls.getOrNull(pagerState.currentPage).orEmpty()
+                        if (targetUrl.isBlank()) return@clickable
+                        isSavingImage = true
+                        scope.launch {
+                            val result = saveImageUrlToGallery(context, targetUrl)
+                            isSavingImage = false
+                            result.onSuccess {
+                                Toast.makeText(context, "已保存到本地相册", Toast.LENGTH_SHORT).show()
+                            }.onFailure { err ->
+                                Toast.makeText(context, err.message ?: "保存图片失败", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    .padding(horizontal = 13.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (isSavingImage) {
+                    SpinningRefreshArrow(
+                        spinning = true,
+                        iconSize = 15.dp,
+                        tint = Color.White,
+                    )
+                    Text(
+                        text = "保存中…",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.Download,
+                        contentDescription = "保存到相册",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = "保存",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            }
         }
+    }
+}
+
+private val galleryDownloadClient: OkHttpClient by lazy {
+    OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+}
+
+private suspend fun saveImageUrlToGallery(
+    context: Context,
+    rawUrl: String,
+): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+        val normalizedUrl = when {
+            rawUrl.startsWith("//") -> "https:$rawUrl"
+            rawUrl.startsWith("http://") -> "https://${rawUrl.removePrefix("http://")}"
+            else -> rawUrl
+        }
+        val req = Request.Builder()
+            .url(normalizedUrl)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+            .header("Referer", "https://www.bilibili.com/")
+            .build()
+
+        val (bytes, contentType) = galleryDownloadClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("下载失败 (HTTP ${resp.code})")
+            }
+            val bodyBytes = resp.body?.bytes()
+            if (bodyBytes == null || bodyBytes.isEmpty()) {
+                throw IllegalStateException("图片内容为空")
+            }
+            bodyBytes to (resp.header("Content-Type") ?: "")
+        }
+
+        val lowerUrl = normalizedUrl.substringBefore('?').lowercase()
+        val (mimeType, ext) = when {
+            contentType.contains("png", ignoreCase = true) || lowerUrl.endsWith(".png") -> "image/png" to "png"
+            contentType.contains("webp", ignoreCase = true) || lowerUrl.endsWith(".webp") -> "image/webp" to "webp"
+            contentType.contains("gif", ignoreCase = true) || lowerUrl.endsWith(".gif") -> "image/gif" to "gif"
+            else -> "image/jpeg" to "jpg"
+        }
+        val fileName = "MikuMiku_${System.currentTimeMillis()}.$ext"
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/MikuMiku")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("无法创建相册文件")
+            try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: throw IllegalStateException("无法写入相册文件")
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, doneValues, null, null)
+            } catch (t: Throwable) {
+                resolver.delete(uri, null, null)
+                throw t
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+                "MikuMiku",
+            )
+            if (!dir.exists()) dir.mkdirs()
+            val outFile = File(dir, fileName)
+            outFile.writeBytes(bytes)
+            MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf(mimeType), null)
+        }
+        Unit
     }
 }
 
@@ -692,14 +856,14 @@ internal fun HeyboxCommentsHeaderRow(
             ) {
                 Text(
                     text = "评论",
-                    fontSize = 15.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.textPrimary,
                 )
                 if (totalCount > 0L) {
                     Text(
                         text = Formatters.formatPlayCount(totalCount).ifBlank { totalCount.toString() },
-                        fontSize = 14.5.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = palette.textPrimary,
                     )
@@ -707,8 +871,8 @@ internal fun HeyboxCommentsHeaderRow(
             }
             Box(
                 modifier = Modifier
-                    .width(26.dp)
-                    .height(2.5.dp)
+                    .width(24.dp)
+                    .height(2.2.dp)
                     .clip(RoundedCornerShape(2.dp))
                     .background(palette.textPrimary),
             )
@@ -727,11 +891,11 @@ internal fun HeyboxCommentsHeaderRow(
                 imageVector = Icons.Rounded.SwapVert,
                 contentDescription = "切换排序",
                 tint = palette.textMuted,
-                modifier = Modifier.size(15.dp),
+                modifier = Modifier.size(14.dp),
             )
             Text(
                 text = if (sortMode == CommentSortMode.HOT) "热门" else "最新",
-                fontSize = 13.sp,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = palette.textMuted,
             )
@@ -1027,7 +1191,7 @@ internal fun BiliCommentComposerSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(255.dp)
-                        .background(if (palette.isDark) Color(0xFF141519) else Color(0xFFF7F8FA)),
+                        .background(if (palette.isDark) palette.bgElevated else Color(0xFFF7F8FA)),
                 ) {
                     if (emotes.isEmpty()) {
                         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1161,7 +1325,7 @@ internal fun CommentCard(
     likedOverrides: Map<Long, Pair<Boolean, Long>> = emptyMap(),
     emoteMap: Map<String, String> = emptyMap(),
     onToggleCommentLike: ((BiliComment) -> Unit)? = null,
-    onReplyClick: ((BiliComment) -> Unit)? = null,
+    onReplyClick: ((CommentReplyTarget) -> Unit)? = null,
     onPreviewImage: ((urls: List<String>, initialIndex: Int) -> Unit)? = null,
     onSeekToMs: (Long) -> Unit,
     onExpandMoreReplies: () -> Unit,
@@ -1219,8 +1383,12 @@ internal fun CommentCard(
                     ) {
                         Text(
                             text = comment.userName,
-                            fontSize = 13.8.sp,
+                            fontSize = 11.5.sp,
+                            lineHeight = 13.5.sp,
                             fontWeight = FontWeight.Medium,
+                            style = androidx.compose.ui.text.TextStyle(
+                                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                            ),
                             color = palette.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1232,25 +1400,49 @@ internal fun CommentCard(
                         if (comment.isUpAuthor) {
                             Box(
                                 modifier = Modifier
+                                    .height(14.5.dp)
                                     .clip(RoundedCornerShape(3.5.dp))
                                     .background(palette.accentFill)
-                                    .padding(horizontal = 4.5.dp, vertical = 1.dp),
+                                    .padding(horizontal = 3.5.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = "UP",
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.onAccentFill,
+                                    style = TextStyle(
+                                        fontFamily = FontFamily.SansSerif,
+                                        fontSize = 8.5.sp,
+                                        lineHeight = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.onAccentFill,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
                         if (comment.isPinned) {
-                            Icon(
-                                imageVector = Icons.Rounded.PushPin,
-                                contentDescription = "置顶",
-                                tint = palette.accent,
-                                modifier = Modifier.size(12.dp),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .height(14.5.dp)
+                                    .clip(RoundedCornerShape(3.5.dp))
+                                    .background(palette.accentSoft)
+                                    .padding(horizontal = 4.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "置顶",
+                                    style = TextStyle(
+                                        fontSize = 8.5.sp,
+                                        lineHeight = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.accent,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                    ),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
                         }
                     }
 
@@ -1262,10 +1454,13 @@ internal fun CommentCard(
                         }
                     }
                     if (meta.isNotBlank()) {
-                        Spacer(Modifier.height(1.dp))
                         Text(
                             text = meta,
-                            fontSize = 11.5.sp,
+                            fontSize = 9.2.sp,
+                            lineHeight = 10.8.sp,
+                            style = androidx.compose.ui.text.TextStyle(
+                                platformStyle = androidx.compose.ui.text.PlatformTextStyle(includeFontPadding = false),
+                            ),
                             color = palette.textMuted,
                         )
                     }
@@ -1308,7 +1503,7 @@ internal fun CommentCard(
                         } else {
                             "0"
                         },
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = if (rootLiked) FontWeight.SemiBold else FontWeight.Normal,
                         color = if (rootLiked) palette.accent else palette.textMuted,
                     )
@@ -1316,20 +1511,20 @@ internal fun CommentCard(
             }
 
             // Crisp comment body text with inline Bilibili default yellow-face emote stickers!
-            Spacer(Modifier.height(7.dp))
+            Spacer(Modifier.height(3.dp))
             val (annotatedBody, inlineEmotes) = remember(comment.message, emoteMap) {
                 buildEmoteAnnotatedText(comment.message, emoteMap)
             }
             Text(
                 text = annotatedBody,
                 inlineContent = inlineEmotes,
-                fontSize = 14.8.sp,
-                lineHeight = 22.5.sp,
+                fontSize = 12.5.sp,
+                lineHeight = 18.sp,
                 color = palette.textPrimary,
                 modifier = if (onReplyClick != null) {
                     Modifier.clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onReplyClick(comment)
+                        onReplyClick(CommentReplyTarget(rootComment = comment, parentComment = comment))
                     }
                 } else {
                     Modifier
@@ -1404,7 +1599,7 @@ internal fun CommentCard(
                             )
                             Text(
                                 text = tr("空降 $label", "Jump $label"),
-                                fontSize = 11.5.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.accent,
                             )
@@ -1447,7 +1642,20 @@ internal fun CommentCard(
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(
+                                        if (onReplyClick != null) {
+                                            Modifier.clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onReplyClick(CommentReplyTarget(rootComment = comment, parentComment = sub))
+                                            }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            ) {
                                 Text(
                                     text = buildAnnotatedString {
                                         withStyle(
@@ -1464,8 +1672,8 @@ internal fun CommentCard(
                                             append(sub.message)
                                         }
                                     },
-                                    fontSize = 13.sp,
-                                    lineHeight = 19.5.sp,
+                                    fontSize = 11.2.sp,
+                                    lineHeight = 16.sp,
                                     maxLines = if (isExpanded) 8 else 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1536,7 +1744,7 @@ internal fun CommentCard(
                                         AnimatedLikeCountText(
                                             count = subLikeCount,
                                             displayText = Formatters.formatPlayCount(subLikeCount).ifBlank { subLikeCount.toString() },
-                                            fontSize = 11.sp,
+                                            fontSize = 10.sp,
                                             fontWeight = if (subLiked) FontWeight.SemiBold else FontWeight.Normal,
                                             color = if (subLiked) palette.accent else palette.textMuted,
                                         )
@@ -1577,7 +1785,7 @@ internal fun CommentCard(
                                     }
                                     Text(
                                         text = expandLabel,
-                                        fontSize = 12.sp,
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.accent,
                                     )
@@ -1589,7 +1797,7 @@ internal fun CommentCard(
                             if (isExpanded) {
                                 Text(
                                     text = tr("收起", "Collapse"),
-                                    fontSize = 12.sp,
+                                    fontSize = 11.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = palette.textMuted,
                                     modifier = Modifier

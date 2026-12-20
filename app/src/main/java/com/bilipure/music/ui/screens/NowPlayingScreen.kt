@@ -117,8 +117,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.LocalDensity
 import com.bilipure.music.core.lyrics.LyricSourceOption
 import com.bilipure.music.core.lyrics.LyricsDocument
+import com.bilipure.music.core.lyrics.LyricsTimeline
 import com.bilipure.music.core.util.Formatters
 import com.bilipure.music.domain.model.AudioQuality
 import com.bilipure.music.domain.model.PlayMode
@@ -128,7 +132,12 @@ import com.bilipure.music.player.PlaybackUiState
 import com.bilipure.music.ui.components.AudioWaveIndicator
 import com.bilipure.music.ui.components.BiliLikeBurstIcon
 import com.bilipure.music.ui.components.CoverArtwork
+import com.bilipure.music.ui.components.LyricCalibrationDialog
 import com.bilipure.music.ui.components.SpinningRefreshArrow
+import com.bilipure.music.ui.components.UnifiedLyricCenterScrollEffect
+import com.bilipure.music.ui.components.formatLyricOffsetSeconds
+import com.bilipure.music.ui.components.rememberActiveLyricIndex
+import com.bilipure.music.ui.components.rememberLyricAutoScrollPaused
 import com.bilipure.music.ui.theme.BiliPureMotion
 import com.bilipure.music.ui.theme.DynamicCoverColors
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
@@ -184,6 +193,9 @@ fun NowPlayingScreen(
     onSearchManualLyrics: (String) -> Unit,
     onSelectLyricSource: (LyricSourceOption) -> Unit,
     onAdjustLyricOffset: (Long) -> Unit,
+    onResetLyricOffset: () -> Unit = {},
+    onCalibrateLyricToLine: (Int) -> Unit = {},
+    onResetLyricsToAutoMatch: () -> Unit = {},
     onToggleLyricTranslation: () -> Unit,
     onAiRecognizeLyrics: () -> Unit,
 ) {
@@ -198,6 +210,7 @@ fun NowPlayingScreen(
     var showQueueSheet by remember { mutableStateOf(false) }
     var showLyricSourceSheet by remember { mutableStateOf(false) }
     var showManualLyricSearch by remember { mutableStateOf(false) }
+    var showLyricCalibrationDialog by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
 
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -213,8 +226,10 @@ fun NowPlayingScreen(
     val deepCoverTop = remember(coverColors.primary, playerStyle, backdrop) {
         when (playerStyle) {
             PlayerStyle.PURE_WHITE_CARD -> backdrop.bgCanvas
-            PlayerStyle.WHITE_VINYL -> if (palette.isDark) backdrop.ambientTop else Color(0xFFF5F6F8)
-            PlayerStyle.VINYL_DISC -> if (palette.isDark) {
+            PlayerStyle.WHITE_VINYL -> if (palette.isDark || palette.isComicCard) backdrop.ambientTop else Color(0xFFF5F6F8)
+            PlayerStyle.VINYL_DISC -> if (palette.isPureBlack) {
+                Color(0xFF000000)
+            } else if (palette.isDark) {
                 lerp(coverColors.primary, if (backdrop.isAccentVariant) lerp(backdrop.bgCanvas, backdrop.accentFill, 0.27f) else Color(0xFF161021), 0.84f)
             } else {
                 lerp(coverColors.primary, Color(0xFF102A42), 0.65f)
@@ -224,7 +239,7 @@ fun NowPlayingScreen(
     val deepCoverMid = remember(coverColors.secondary, playerStyle, backdrop) {
         when (playerStyle) {
             PlayerStyle.PURE_WHITE_CARD -> backdrop.bgCanvas
-            PlayerStyle.WHITE_VINYL -> if (palette.isDark) backdrop.bgCanvas else Color(0xFFECEEF1)
+            PlayerStyle.WHITE_VINYL -> if (palette.isDark || palette.isComicCard) backdrop.bgCanvas else Color(0xFFECEEF1)
             PlayerStyle.VINYL_DISC -> if (palette.isDark) {
                 lerp(coverColors.secondary, backdrop.bgCanvas, 0.90f)
             } else {
@@ -235,7 +250,7 @@ fun NowPlayingScreen(
     val deepCoverBottom = remember(coverColors.deepBase, playerStyle, backdrop) {
         when (playerStyle) {
             PlayerStyle.PURE_WHITE_CARD -> backdrop.bgCanvas
-            PlayerStyle.WHITE_VINYL -> if (palette.isDark) backdrop.bgCanvas else Color(0xFFE6E9ED)
+            PlayerStyle.WHITE_VINYL -> if (palette.isDark || palette.isComicCard) backdrop.bgCanvas else Color(0xFFE6E9ED)
             PlayerStyle.VINYL_DISC -> if (palette.isDark) backdrop.bgCanvas else lerp(coverColors.deepBase, Color(0xFF091928), 0.82f)
         }
     }
@@ -326,6 +341,9 @@ fun NowPlayingScreen(
                 onToggleLyricTranslation = onToggleLyricTranslation,
                 onAiRecognizeLyrics = onAiRecognizeLyrics,
                 onOpenManualLyricSearch = { showManualLyricSearch = true },
+                onOpenLyricCalibration = { showLyricCalibrationDialog = true },
+                onCalibrateLyricToLine = onCalibrateLyricToLine,
+                onOpenLyricSources = { showLyricSourceSheet = true },
             )
         } else {
             // === STYLE 2 & 3: Classic Dark Vinyl & Pure-White Belt-Drive Vinyl Turntable ===
@@ -533,6 +551,8 @@ fun NowPlayingScreen(
                             onToggleTranslation = onToggleLyricTranslation,
                             onRefresh = onRefreshLyrics,
                             onAdjustOffset = onAdjustLyricOffset,
+                            onOpenCalibration = { showLyricCalibrationDialog = true },
+                            onCalibrateToLine = onCalibrateLyricToLine,
                             onAiRecognize = onAiRecognizeLyrics,
                             onBackToCover = { showLyrics = false },
                         )
@@ -872,6 +892,16 @@ fun NowPlayingScreen(
                 }
             }
         }
+    }
+
+    if (showLyricCalibrationDialog) {
+        LyricCalibrationDialog(
+            document = state.lyricsDocument,
+            onDismiss = { showLyricCalibrationDialog = false },
+            onAdjustOffset = onAdjustLyricOffset,
+            onResetOffset = onResetLyricOffset,
+            onResetToAutoMatch = onResetLyricsToAutoMatch,
+        )
     }
 
     if (showManualLyricSearch) {
@@ -1424,13 +1454,9 @@ private fun LiveLyricPreviewLeaf(
     showTranslation: Boolean,
     onOpenLyrics: () -> Unit,
 ) {
-    if (document == null || document.lines.isEmpty()) return
-    val posMs by positionFlow.collectAsState()
-    val previewLine = remember(document, posMs) {
-        val pos = posMs + document.offsetMs
-        val idx = document.lines.indexOfLast { it.timeMs <= pos }.coerceAtLeast(0)
-        document.lines.getOrNull(idx)
-    } ?: return
+    if (document == null || document.lines.isEmpty() || !document.isSynced) return
+    val activeIdx by rememberActiveLyricIndex(document, positionFlow)
+    val previewLine = if (activeIdx in document.lines.indices) document.lines[activeIdx] else return
 
     Spacer(Modifier.height(6.dp))
     Column(modifier = Modifier.clickable(onClick = onOpenLyrics)) {
@@ -1524,16 +1550,12 @@ private fun LyricsPanelWithPosition(
     onToggleTranslation: () -> Unit,
     onRefresh: () -> Unit,
     onAdjustOffset: (Long) -> Unit,
+    onOpenCalibration: () -> Unit = {},
+    onCalibrateToLine: (Int) -> Unit = {},
     onAiRecognize: () -> Unit,
     onBackToCover: () -> Unit,
 ) {
-    val posMs by positionFlow.collectAsState()
-    val activeIndex = remember(document, posMs) {
-        val doc = document ?: return@remember -1
-        if (doc.lines.isEmpty()) return@remember -1
-        val pos = posMs + doc.offsetMs
-        doc.lines.indexOfLast { it.timeMs <= pos }.coerceAtLeast(0)
-    }
+    val activeIndex by rememberActiveLyricIndex(document, positionFlow)
     LyricsPanel(
         track = track,
         cleanTitleEnabled = cleanTitleEnabled,
@@ -1552,6 +1574,8 @@ private fun LyricsPanelWithPosition(
         onToggleTranslation = onToggleTranslation,
         onRefresh = onRefresh,
         onAdjustOffset = onAdjustOffset,
+        onOpenCalibration = onOpenCalibration,
+        onCalibrateToLine = onCalibrateToLine,
         onAiRecognize = onAiRecognize,
         onBackToCover = onBackToCover,
     )
@@ -1718,6 +1742,7 @@ private fun SleekProgressBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun LyricsPanel(
     track: Track,
@@ -1737,64 +1762,36 @@ private fun LyricsPanel(
     onToggleTranslation: () -> Unit,
     onRefresh: () -> Unit,
     onAdjustOffset: (Long) -> Unit,
+    onOpenCalibration: () -> Unit = {},
+    onCalibrateToLine: (Int) -> Unit = {},
     onAiRecognize: () -> Unit,
     onBackToCover: () -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     val listState = rememberLazyListState()
     val lines = document?.lines.orEmpty()
     val isSynced = document?.isSynced == true
-    val offsetMs = document?.offsetMs ?: 0L
+    val offsetMs = document?.effectiveOffsetMs ?: 0L
     val lyricInk = if (isLightSurface) Color(0xFF23262D) else Color.White
     val chipBg = if (isLightSurface) Color(0xFFDFE3E9) else Color.White.copy(alpha = 0.14f)
 
     var viewportHeightPx by remember { mutableStateOf(0) }
-    val isUserDragged by listState.interactionSource.collectIsDraggedAsState()
-    var pauseAutoScroll by remember { mutableStateOf(false) }
+    val (pauseAutoScroll, resumeAutoScroll) = rememberLyricAutoScrollPaused(listState)
 
-    // Only pause auto-scroll on REAL finger drags (never triggered by programmatic auto-scroll!)
-    LaunchedEffect(isUserDragged) {
-        if (isUserDragged) {
-            pauseAutoScroll = true
-        } else if (pauseAutoScroll) {
-            delay(3000L)
-            pauseAutoScroll = false
-        }
-    }
-
-    // Silky smooth, exact dead-center auto-scroll tracking activeIndex
-    LaunchedEffect(activeIndex, pauseAutoScroll, viewportHeightPx, document?.sourceId) {
-        if (pauseAutoScroll || activeIndex !in lines.indices || !isSynced || viewportHeightPx <= 0) return@LaunchedEffect
-        val layout = listState.layoutInfo
-        val visibleTarget = layout.visibleItemsInfo.firstOrNull { it.index == activeIndex }
-        if (visibleTarget != null) {
-            val viewportMid = (layout.viewportStartOffset + layout.viewportEndOffset) / 2f
-            val itemMid = visibleTarget.offset + visibleTarget.size / 2f
-            val delta = itemMid - viewportMid
-            if (abs(delta) > 3f) {
-                listState.animateScrollBy(
-                    value = delta,
-                    animationSpec = BiliPureMotion.lyricScrollSpring(),
-                )
-            }
-        } else {
-            // Bring far-away target into view near center, then fine-center cleanly
-            listState.animateScrollToItem(activeIndex, scrollOffset = -(viewportHeightPx / 4))
-            val afterLayout = listState.layoutInfo
-            val afterTarget = afterLayout.visibleItemsInfo.firstOrNull { it.index == activeIndex }
-            if (afterTarget != null) {
-                val viewportMid = (afterLayout.viewportStartOffset + afterLayout.viewportEndOffset) / 2f
-                val delta = (afterTarget.offset + afterTarget.size / 2f) - viewportMid
-                if (abs(delta) > 3f) {
-                    listState.animateScrollBy(
-                        value = delta,
-                        animationSpec = BiliPureMotion.lyricScrollSpring(),
-                    )
-                }
-            }
-        }
-    }
+    // Unified dead-center auto-scroll (~49% vertical center using actual measured item heights)
+    UnifiedLyricCenterScrollEffect(
+        listState = listState,
+        lines = lines,
+        activeIndex = activeIndex,
+        isSynced = isSynced,
+        viewportHeightPx = viewportHeightPx,
+        pauseAutoScroll = pauseAutoScroll,
+        documentKey = "${track.uniqueKey}_${document?.sourceId.orEmpty()}",
+        headerItemCount = 0,
+        centerFraction = 0.49f,
+    )
 
     Column(modifier = Modifier.fillMaxSize()) {
         Box(
@@ -1847,10 +1844,11 @@ private fun LyricsPanel(
                     }
                 }
                 else -> {
-                    // Pure Apple Music floating typography with smooth top & bottom alpha feathering
+                    // Pure Apple Music floating typography with smooth top & bottom alpha feathering & dynamic center padding
+                    val dynamicVerticalPad = with(density) { (viewportHeightPx * 0.45f).toDp() }.coerceAtLeast(130.dp)
                     LazyColumn(
                         state = listState,
-                        contentPadding = PaddingValues(vertical = 150.dp),
+                        contentPadding = PaddingValues(vertical = dynamicVerticalPad),
                         verticalArrangement = Arrangement.spacedBy(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
@@ -1902,16 +1900,29 @@ private fun LyricsPanel(
                                         scaleY = animScale
                                         alpha = animAlpha
                                     }
-                                    .clickable(
+                                    .combinedClickable(
                                         interactionSource = null,
                                         indication = null,
-                                    ) {
-                                        if (isSynced) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSeekTo((line.timeMs - offsetMs).coerceAtLeast(0L))
-                                            pauseAutoScroll = false
-                                        }
-                                    }
+                                        onClick = {
+                                            if (isSynced && line.timeMs >= 0L) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                val seekMs = LyricsTimeline.mapLyricTimeToPlaybackMs(
+                                                    lyricTimeMs = line.timeMs,
+                                                    offsetMs = offsetMs,
+                                                    timeScale = document?.timeScale ?: 1.0,
+                                                )
+                                                onSeekTo(seekMs)
+                                                resumeAutoScroll()
+                                            }
+                                        },
+                                        onLongClick = {
+                                            if (isSynced && line.timeMs >= 0L) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                onCalibrateToLine(index)
+                                                resumeAutoScroll()
+                                            }
+                                        },
+                                    )
                                     .padding(horizontal = 24.dp, vertical = 2.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
@@ -2002,6 +2013,13 @@ private fun LyricsPanel(
                     )
                 }
                 SmallGlassChip(tr("搜歌词", "Search"), bgColor = chipBg, textColor = lyricInk.copy(alpha = 0.9f)) { onOpenManualSearch() }
+                if (isSynced) {
+                    SmallGlassChip(
+                        text = if (offsetMs != 0L) formatLyricOffsetSeconds(offsetMs) else tr("校准", "Sync"),
+                        bgColor = if (offsetMs != 0L) palette.accent.copy(alpha = 0.85f) else chipBg,
+                        textColor = if (offsetMs != 0L) Color.White else lyricInk.copy(alpha = 0.9f),
+                    ) { onOpenCalibration() }
+                }
                 if (hasCandidates) {
                     SmallGlassChip(tr("换源", "Source"), bgColor = chipBg, textColor = lyricInk.copy(alpha = 0.9f)) { onOpenSources() }
                 }

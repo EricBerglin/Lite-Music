@@ -77,6 +77,8 @@ import com.bilipure.music.ui.components.WhiteCardRefreshLoader
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import com.bilipure.music.ui.theme.pressableScale
 import com.bilipure.music.ui.theme.tr
+import com.bilipure.music.core.search.SearchRankingEngine
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -112,21 +114,27 @@ fun SearchScreen(
     var isLoadingMore by remember { mutableStateOf(false) }
     var hasSearched by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var activeSearchJob by remember { mutableStateOf<Job?>(null) }
 
     fun executeSearch(term: String) {
         val clean = term.trim()
         if (clean.isBlank()) return
+        val expanded = SearchRankingEngine.expandAliasQuery(clean)
         query = clean
         suggestions = emptyList()
         keyboard?.hide()
         onSaveHistory(clean)
-        scope.launch {
+        // Cancel previous in-flight search job so stale responses can never overwrite newer searches
+        activeSearchJob?.cancel()
+        activeSearchJob = scope.launch {
             isLoading = true
             errorMsg = null
             hasSearched = true
             currentPage = 1
-            runCatching { api.searchTracks(clean, page = 1) }
-                .onSuccess { results = it }
+            runCatching { api.searchTracks(expanded, page = 1) }
+                .onSuccess { raw ->
+                    results = SearchRankingEngine.rankAndDeduplicate(clean, raw)
+                }
                 .onFailure { errorMsg = it.message ?: "搜索失败，请稍后重试" }
             isLoading = false
         }
@@ -144,8 +152,13 @@ fun SearchScreen(
             suggestions = emptyList()
             return@LaunchedEffect
         }
-        delay(280L)
-        suggestions = api.getSearchSuggestions(query)
+        val localAliases = SearchRankingEngine.localAliasSuggestions(query)
+        if (localAliases.isNotEmpty()) {
+            suggestions = localAliases
+        }
+        delay(260L)
+        val remote = runCatching { api.getSearchSuggestions(query) }.getOrDefault(emptyList())
+        suggestions = (localAliases + remote).distinct().take(10)
     }
 
     val detectedDirectLink = remember(query) {
@@ -662,11 +675,13 @@ fun SearchScreen(
                                         scope.launch {
                                             isLoadingMore = true
                                             val nextPage = currentPage + 1
-                                            runCatching { api.searchTracks(query, page = nextPage) }
+                                            val expanded = SearchRankingEngine.expandAliasQuery(query)
+                                            runCatching { api.searchTracks(expanded, page = nextPage) }
                                                 .onSuccess { more ->
                                                     if (more.isNotEmpty()) {
                                                         currentPage = nextPage
-                                                        results = (results + more).distinctBy { it.uniqueKey }
+                                                        val rankedMore = SearchRankingEngine.rankAndDeduplicate(query, more)
+                                                        results = (results + rankedMore).distinctBy { it.uniqueKey }
                                                     }
                                                 }
                                             isLoadingMore = false
@@ -707,11 +722,13 @@ fun SearchScreen(
                                         scope.launch {
                                             isLoadingMore = true
                                             val nextPage = currentPage + 1
-                                            runCatching { api.searchTracks(query, page = nextPage) }
+                                            val expanded = SearchRankingEngine.expandAliasQuery(query)
+                                            runCatching { api.searchTracks(expanded, page = nextPage) }
                                                 .onSuccess { more ->
                                                     if (more.isNotEmpty()) {
                                                         currentPage = nextPage
-                                                        results = (results + more).distinctBy { it.uniqueKey }
+                                                        val rankedMore = SearchRankingEngine.rankAndDeduplicate(query, more)
+                                                        results = (results + rankedMore).distinctBy { it.uniqueKey }
                                                     }
                                                 }
                                             isLoadingMore = false

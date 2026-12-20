@@ -80,6 +80,7 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.bilipure.music.core.lyrics.LyricsTimeline
 import com.bilipure.music.core.util.Formatters
 import com.bilipure.music.domain.model.PlayerStyle
 import com.bilipure.music.domain.model.Track
@@ -87,6 +88,9 @@ import com.bilipure.music.player.PlaybackUiState
 import com.bilipure.music.ui.components.BiliLikeBurstIcon
 import com.bilipure.music.ui.components.CoverArtwork
 import com.bilipure.music.ui.components.SpinningRefreshArrow
+import com.bilipure.music.ui.components.UnifiedLyricCenterScrollEffect
+import com.bilipure.music.ui.components.rememberActiveLyricIndex
+import com.bilipure.music.ui.components.rememberLyricAutoScrollPaused
 import com.bilipure.music.ui.theme.BiliPureMotion
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import com.bilipure.music.ui.theme.LocalPlayerHapticConfig
@@ -244,21 +248,15 @@ fun LandscapeNowPlayingContent(
         label = "landArtScale",
     )
 
-    // Lyrics synchronization
+    // Unified Lyrics synchronization (O(log N) binary search, -1 before first line, no fake scroll on plain text)
     val doc = state.lyricsDocument
     val lines = doc?.lines.orEmpty()
-    val effectivePos = positionMs + (doc?.offsetMs ?: 0L)
-    val activeIdx = remember(lines, effectivePos) {
-        lines.indexOfLast { effectivePos >= it.timeMs }
-    }
+    val isSynced = doc?.isSynced == true
+    val activeIdx by rememberActiveLyricIndex(doc, positionFlow)
     val lyricsLoading = state.isLyricsLoading || state.isAiRecognizingLyrics
     val showTimedLyrics = !lyricsLoading && lines.isNotEmpty()
-    val targetIndex = if (showTimedLyrics && activeIdx >= 0 && (positionMs >= 4_000L || activeIdx > 0)) {
-        activeIdx + 1 // The first list item contains the title and artist.
-    } else {
-        0
-    }
     val lyricListState = remember(track.uniqueKey) { LazyListState() }
+    val (pauseAutoScroll, resumeAutoScroll) = rememberLyricAutoScrollPaused(lyricListState)
 
     BoxWithConstraints(
         modifier = Modifier
@@ -361,16 +359,19 @@ fun LandscapeNowPlayingContent(
                         .weight(1f)
                         .padding(bottom = 4.dp),
                 ) {
-                    // Anchor active lyric higher in the upper-middle reading zone (~22% from top)
-                    // so previous context stays minimal and upcoming lines remain clearly visible.
-                    val lyricAnchor = if (targetIndex > 0) {
-                        with(LocalDensity.current) { -(maxHeight * 0.22f).roundToPx() }
-                    } else {
-                        0
-                    }
-                    LaunchedEffect(lyricListState, targetIndex, lyricAnchor) {
-                        lyricListState.animateScrollToItem(index = targetIndex, scrollOffset = lyricAnchor)
-                    }
+                    // Unified centered scrolling (~49% vertical center using actual measured lyric heights)
+                    val viewportHeightPx = with(LocalDensity.current) { maxHeight.roundToPx() }
+                    UnifiedLyricCenterScrollEffect(
+                        listState = lyricListState,
+                        lines = lines,
+                        activeIndex = activeIdx,
+                        isSynced = isSynced,
+                        viewportHeightPx = viewportHeightPx,
+                        pauseAutoScroll = pauseAutoScroll,
+                        documentKey = "${track.uniqueKey}_${doc?.sourceId.orEmpty()}",
+                        headerItemCount = 1,
+                        centerFraction = 0.49f,
+                    )
 
                     LazyColumn(
                         state = lyricListState,
@@ -400,8 +401,8 @@ fun LandscapeNowPlayingContent(
                                 }
                             },
                         contentPadding = PaddingValues(
-                            top = 4.dp,
-                            bottom = if (showTimedLyrics) (maxHeight - 30.dp).coerceAtLeast(0.dp) else 0.dp,
+                            top = if (showTimedLyrics) (maxHeight * 0.14f).coerceAtLeast(8.dp) else 4.dp,
+                            bottom = if (showTimedLyrics) (maxHeight * 0.48f).coerceAtLeast(48.dp) else 0.dp,
                         ),
                         verticalArrangement = Arrangement.spacedBy(if (compact) 7.dp else 10.dp),
                     ) {
@@ -467,13 +468,19 @@ fun LandscapeNowPlayingContent(
                             }
                             else -> {
                                 itemsIndexed(lines) { idx, line ->
-                                    val isCurrent = idx == activeIdx
+                                    val isCurrent = idx == activeIdx && isSynced
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable {
+                                            .clickable(enabled = isSynced && line.timeMs >= 0L) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onSeekTo(line.timeMs)
+                                                val seekMs = LyricsTimeline.mapLyricTimeToPlaybackMs(
+                                                    lyricTimeMs = line.timeMs,
+                                                    offsetMs = doc?.effectiveOffsetMs ?: 0L,
+                                                    timeScale = doc?.timeScale ?: 1.0,
+                                                )
+                                                onSeekTo(seekMs)
+                                                resumeAutoScroll()
                                             }
                                             .padding(vertical = 1.dp),
                                     ) {

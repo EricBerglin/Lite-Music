@@ -91,6 +91,7 @@ import com.bilipure.music.domain.model.Track
 import com.bilipure.music.player.PlaybackUiState
 import com.bilipure.music.ui.theme.BiliPureMotion
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
+import com.bilipure.music.ui.theme.comicHardShadow
 import com.bilipure.music.ui.theme.localizedLabel
 import com.bilipure.music.ui.theme.pressableScale
 import com.bilipure.music.ui.theme.tr
@@ -121,27 +122,35 @@ fun FrostedCard(
     val palette = LocalBiliPurePalette.current
     val bg = containerColor ?: palette.glassSurface
     val border = borderColor ?: palette.glassBorder
-    val cardMod = if (palette.isPureWhiteCard) {
-        modifier
+    val effectiveShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else shape
+    val cardMod = when {
+        palette.isComicCard -> modifier
+            .comicHardShadow(palette, offsetX = 4.dp, offsetY = 4.dp, cornerRadius = 3.dp)
+            .clip(effectiveShape)
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+        palette.isPureWhiteCard -> modifier
             .shadow(
                 elevation = 8.dp,
-                shape = shape,
+                shape = effectiveShape,
                 ambientColor = Color(0x14111216),
                 spotColor = Color(0x12111216),
             )
-            .clip(shape)
+            .clip(effectiveShape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-    } else {
-        modifier
-            .clip(shape)
+        else -> modifier
+            .clip(effectiveShape)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
     }
 
     Surface(
         modifier = cardMod,
-        shape = shape,
+        shape = effectiveShape,
         color = bg,
-        border = if (palette.isPureWhiteCard && borderColor == null) null else BorderStroke(0.8.dp, border),
+        border = when {
+            palette.isComicCard -> BorderStroke(2.dp, palette.comicBorder)
+            palette.isPureWhiteCard && borderColor == null -> null
+            else -> BorderStroke(0.8.dp, border)
+        },
     ) {
         content()
     }
@@ -154,7 +163,7 @@ fun CoverArtwork(
     cornerRadius: Dp = 12.dp,
 ) {
     val palette = LocalBiliPurePalette.current
-    val shape = RoundedCornerShape(cornerRadius)
+    val shape = if (palette.isComicCard) RoundedCornerShape(2.dp) else RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
             .clip(shape)
@@ -162,6 +171,9 @@ fun CoverArtwork(
                 Brush.linearGradient(
                     listOf(palette.bgElevated, palette.accentSoft)
                 )
+            )
+            .then(
+                if (palette.isComicCard) Modifier.border(1.4.dp, palette.comicBorder, shape) else Modifier
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -849,7 +861,9 @@ fun DeepSeekAnimeBadge(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(if (palette.isDark) Color(0xFFDCDCE1) else Color.White)
+            .background(
+                if (palette.isDark) palette.bgElevated else Color.White
+            )
             .border(0.7.dp, palette.glassBorder, shape),
     )
 }
@@ -877,8 +891,9 @@ fun WhiteCardFloatingDock(
     val haptic = LocalHapticFeedback.current
     val homeSelected = selectedTab == MainTab.HOME
     val mineSelected = selectedTab == MainTab.MINE
-    val dockTintedBg = if (palette.isDark) palette.glassSurface else Color(0xFFF3F5FA)
-    val dockBorderColor = if (palette.isDark) palette.glassBorder else Color(0x26111216)
+    val dockTintedBg = if (palette.isDark || palette.isComicCard) palette.glassSurface else Color(0xFFF3F5FA)
+    val dockBorderColor = if (palette.isDark || palette.isComicCard) palette.glassBorder else Color(0x26111216)
+    val navButtonShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else CircleShape
 
     Row(
         modifier = modifier
@@ -887,23 +902,29 @@ fun WhiteCardFloatingDock(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Left: Circular Home Button
+        // Left: Home Button (Square comic box in Comic Card, circular otherwise)
         Box(
             modifier = Modifier
                 .size(54.dp)
                 .pressableScale()
-                .shadow(
-                    elevation = 16.dp,
-                    shape = CircleShape,
-                    ambientColor = if (homeSelected) palette.accent.copy(alpha = 0.44f) else Color(0x3D111216),
-                    spotColor = if (homeSelected) palette.accent.copy(alpha = 0.42f) else Color(0x36111216),
+                .then(
+                    if (palette.isComicCard) {
+                        Modifier.comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
+                    } else {
+                        Modifier.shadow(
+                            elevation = 16.dp,
+                            shape = navButtonShape,
+                            ambientColor = if (homeSelected) palette.accent.copy(alpha = 0.44f) else Color(0x3D111216),
+                            spotColor = if (homeSelected) palette.accent.copy(alpha = 0.42f) else Color(0x36111216),
+                        )
+                    }
                 )
-                .clip(CircleShape)
+                .clip(navButtonShape)
                 .background(if (homeSelected) palette.accentFill else dockTintedBg)
                 .border(
-                    width = if (homeSelected) 0.dp else 1.dp,
-                    color = if (homeSelected) Color.Transparent else dockBorderColor,
-                    shape = CircleShape,
+                    width = if (palette.isComicCard) 2.dp else if (homeSelected) 0.dp else 1.dp,
+                    color = if (palette.isComicCard) palette.comicBorder else if (homeSelected) Color.Transparent else dockBorderColor,
+                    shape = navButtonShape,
                 )
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -963,14 +984,14 @@ fun WhiteCardFloatingDock(
                     Image(
                         painter = painterResource(id = R.drawable.ic_major_splash_logo),
                         colorFilter = if (palette.isDark || palette.isAccentVariant) ColorFilter.tint(palette.accent) else null,
-                        contentDescription = "Lite Music",
+                        contentDescription = "MikuMiku",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.size(26.dp),
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Lite Music",
+                        text = "MikuMiku",
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
@@ -995,23 +1016,29 @@ fun WhiteCardFloatingDock(
             }
         }
 
-        // Right: Circular Mine Button
+        // Right: Mine Button
         Box(
             modifier = Modifier
                 .size(54.dp)
                 .pressableScale()
-                .shadow(
-                    elevation = 16.dp,
-                    shape = CircleShape,
-                    ambientColor = if (mineSelected) palette.accent.copy(alpha = 0.44f) else Color(0x3D111216),
-                    spotColor = if (mineSelected) palette.accent.copy(alpha = 0.42f) else Color(0x36111216),
+                .then(
+                    if (palette.isComicCard) {
+                        Modifier.comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
+                    } else {
+                        Modifier.shadow(
+                            elevation = 16.dp,
+                            shape = navButtonShape,
+                            ambientColor = if (mineSelected) palette.accent.copy(alpha = 0.44f) else Color(0x3D111216),
+                            spotColor = if (mineSelected) palette.accent.copy(alpha = 0.42f) else Color(0x36111216),
+                        )
+                    }
                 )
-                .clip(CircleShape)
+                .clip(navButtonShape)
                 .background(if (mineSelected) palette.accentFill else dockTintedBg)
                 .border(
-                    width = if (mineSelected) 0.dp else 1.dp,
-                    color = if (mineSelected) Color.Transparent else dockBorderColor,
-                    shape = CircleShape,
+                    width = if (palette.isComicCard) 2.dp else if (mineSelected) 0.dp else 1.dp,
+                    color = if (palette.isComicCard) palette.comicBorder else if (mineSelected) Color.Transparent else dockBorderColor,
+                    shape = navButtonShape,
                 )
                 .clickable {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1044,7 +1071,7 @@ fun WhiteCardCompactMiniPlayerPill(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBiliPurePalette.current
-    val pillShape = RoundedCornerShape(28.dp)
+    val pillShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(28.dp)
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val pillWidth = 182.dp
@@ -1081,15 +1108,25 @@ fun WhiteCardCompactMiniPlayerPill(
             .height(54.dp)
             .width(pillWidth)
             .pressableScale()
-            .shadow(
-                elevation = 16.dp,
-                shape = pillShape,
-                ambientColor = Color(0x3D111216),
-                spotColor = Color(0x36111216),
+            .then(
+                if (palette.isComicCard) {
+                    Modifier.comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
+                } else {
+                    Modifier.shadow(
+                        elevation = 16.dp,
+                        shape = pillShape,
+                        ambientColor = Color(0x3D111216),
+                        spotColor = Color(0x36111216),
+                    )
+                }
             )
             .clip(pillShape)
-            .background(if (palette.isDark) palette.glassSurface else Color(0xFFF3F5FA))
-            .border(1.dp, if (palette.isDark) palette.glassBorder else Color(0x26111216), pillShape)
+            .background(if (palette.isDark || palette.isComicCard) palette.glassSurface else Color(0xFFF3F5FA))
+            .border(
+                width = if (palette.isComicCard) 2.dp else 1.dp,
+                color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark) palette.glassBorder else Color(0x26111216),
+                shape = pillShape,
+            )
             .clickable(onClick = onClick)
             .then(
                 if (canSwipeTracks) {

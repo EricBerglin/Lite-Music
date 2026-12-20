@@ -15,6 +15,14 @@ import com.bilipure.music.core.ai.BiliAiMusicService
 import com.bilipure.music.core.lyrics.LyricSourceOption
 import com.bilipure.music.core.lyrics.LyricsDocument
 import com.bilipure.music.core.lyrics.LyricsRepository
+import com.bilipure.music.core.lyrics.LyricsTimeline
+import com.bilipure.music.core.music.HeartbeatRecommendationEngine
+import com.bilipure.music.core.music.MusicBehaviorTracker
+import com.bilipure.music.core.music.MusicBehaviorType
+import com.bilipure.music.core.preload.ContentReserveConfig
+import com.bilipure.music.core.preload.ContentReserveManager
+import com.bilipure.music.core.preload.PreloadPriority
+import com.bilipure.music.core.music.SkipInterruptReason
 import com.bilipure.music.core.network.BiliApiService
 import com.bilipure.music.core.storage.AppPreferences
 import com.bilipure.music.core.storage.LibraryRepository
@@ -79,6 +87,9 @@ class PlayerController(
     private val aiService: BiliAiMusicService,
     private val prefs: AppPreferences,
     private val streamCache: StreamCacheManager,
+    private val heartbeatEngine: HeartbeatRecommendationEngine = HeartbeatRecommendationEngine(),
+    private val behaviorTracker: MusicBehaviorTracker = MusicBehaviorTracker(),
+    private val reserveManager: ContentReserveManager? = null,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -109,8 +120,21 @@ class PlayerController(
     private var progressTickerJob: Job? = null
     private var roamPrefetchJob: Job? = null
     private var heartbeatJob: Job? = null
+    private var heartbeatReplacingQueue = false
+
+    private fun sameQueue(a: List<Track>, b: List<Track>): Boolean =
+        a === b || (a.size == b.size && a.indices.all { a[it].uniqueKey == b[it].uniqueKey })
     private var nextTrackPrefetchJob: Job? = null
     private var errorRecoveryJob: Job? = null
+    private var fadeJob: Job? = null
+
+    private data class PreResolvedStreamEntry(
+        val cid: Long,
+        val stream: com.bilipure.music.domain.model.AudioStreamResult,
+        val preferredQualityCode: Int,
+        val resolvedAtMs: Long,
+    )
+    private val preResolvedStreams = java.util.concurrent.ConcurrentHashMap<String, PreResolvedStreamEntry>()
 
     private var backupUrlsForCurrent: List<String> = emptyList()
     private var backupAttemptIndex: Int = 0
@@ -207,16 +231,39 @@ class PlayerController(
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             when (playbackState) {
-                Player.STATE_BUFFERING -> _state.update { it.copy(isBuffering = true) }
+                Player.STATE_BUFFERING -> {
+                    reserveManager?.scheduler?.setAudioPlaybackBusy(true)
+                    _state.update { it.copy(isBuffering = true) }
+                }
                 Player.STATE_READY -> {
+                    reserveManager?.scheduler?.setAudioPlaybackBusy(false)
                     val dur = mediaController?.duration?.takeIf { it > 0L } ?: _state.value.durationMs
                     _state.update { it.copy(isBuffering = false, durationMs = dur, errorMessage = null) }
+                    // Music is playing smoothly: quietly schedule low-stock P3 Heartbeat/Daily24 checks
+                    if (mediaController?.isPlaying == true) {
+                        scope.launch(Dispatchers.IO) {
+                            reserveManager?.maybeScheduleHeartbeatRefill(
+                                priority = PreloadPriority.P3_CORE_MUSIC,
+                                isBackgroundWork = false,
+                                allowAi = false,
+                                favoritesProvider = { library.favorites.value },
+                            )
+                            reserveManager?.maybeScheduleDaily24Refill(
+                                priority = PreloadPriority.P3_CORE_MUSIC,
+                                isBackgroundWork = false,
+                            )
+                        }
+                    }
                 }
                 Player.STATE_ENDED -> {
+                    reserveManager?.scheduler?.setAudioPlaybackBusy(false)
                     _state.update { it.copy(isPlaying = false, isBuffering = false) }
                     scope.launch { onTrackEnded() }
                 }
-                Player.STATE_IDLE -> _state.update { it.copy(isBuffering = false) }
+                Player.STATE_IDLE -> {
+                    reserveManager?.scheduler?.setAudioPlaybackBusy(false)
+                    _state.update { it.copy(isBuffering = false) }
+                }
             }
         }
 
@@ -329,6 +376,15 @@ class PlayerController(
     }
 
     fun playTrack(track: Track, newQueue: List<Track>? = null, enableRoam: Boolean = false) {
+        val prevTrack = _state.value.currentTrack
+        if (prevTrack != null && prevTrack.uniqueKey == track.uniqueKey && _playbackPositionMs.value > 15_000L) {
+            scope.launch(Dispatchers.IO) {
+                behaviorTracker.recordBehavior(
+                    track = track,
+                    behavior = MusicBehaviorType.MANUAL_REPLAY,
+                )
+            }
+        }
         val queue = when {
             newQueue != null && newQueue.isNotEmpty() -> newQueue
             _state.value.queue.any { it.uniqueKey == track.uniqueKey } -> _state.value.queue
@@ -490,8 +546,12 @@ class PlayerController(
         loadLyrics(rawTrack)
 
         playJob = scope.launch {
+            reserveManager?.scheduler?.setAudioPlaybackBusy(true)
             val wakeLock = acquireTransitionWakeLock()
             try {
+                if (_state.value.playMode == PlayMode.HEARTBEAT) {
+                    launch(Dispatchers.IO) { reserveManager?.onHeartbeatTrackPlayed(rawTrack) }
+                }
                 runCatching {
                     // 1. Permanent offline download takes instant priority!
                     val cachedFile = library.getOfflineFile(rawTrack)
@@ -529,23 +589,33 @@ class PlayerController(
                         return@launch
                     }
 
-                    // 3. Ensure CID is resolved
-                    val effectiveTrack = if (rawTrack.cid <= 0L) {
-                        val detail = api.getVideoDetail(rawTrack.bvid)
-                        val updated = rawTrack.copy(
-                            cid = detail.cid,
-                            aid = detail.aid,
-                            durationSec = detail.durationSec.takeIf { it > 0 } ?: rawTrack.durationSec,
-                            totalPages = detail.pages.size.coerceAtLeast(1),
-                        )
-                        updateTrackInQueue(index, updated)
-                        updated
-                    } else {
-                        rawTrack
+                    // 3. Check pre-resolved next-track stream cache first (0ms API wait on manual skip / auto-next!)
+                    val nowMs = System.currentTimeMillis()
+                    val preEntry = preResolvedStreams[rawTrack.uniqueKey]?.takeIf {
+                        it.preferredQualityCode == preferredCode && (nowMs - it.resolvedAtMs) < 20L * 60_000L
+                    }
+                    val effectiveTrack = when {
+                        preEntry != null && rawTrack.cid <= 0L && preEntry.cid > 0L -> {
+                            val updated = rawTrack.copy(cid = preEntry.cid)
+                            updateTrackInQueue(index, updated)
+                            updated
+                        }
+                        rawTrack.cid <= 0L -> {
+                            val detail = api.getVideoDetail(rawTrack.bvid)
+                            val updated = rawTrack.copy(
+                                cid = detail.cid,
+                                aid = detail.aid,
+                                durationSec = detail.durationSec.takeIf { it > 0 } ?: rawTrack.durationSec,
+                                totalPages = detail.pages.size.coerceAtLeast(1),
+                            )
+                            updateTrackInQueue(index, updated)
+                            updated
+                        }
+                        else -> rawTrack
                     }
 
-                    // 4. Resolve DASH audio stream via Bilibili API (official UPOS CDN prioritized over PCDN)
-                    val stream = api.resolveAudioStream(
+                    // 4. Resolve DASH audio stream via Bilibili API (or instant pre-resolved hit!)
+                    val stream = preEntry?.stream ?: api.resolveAudioStream(
                         bvid = effectiveTrack.bvid,
                         cid = effectiveTrack.cid,
                         preferredQuality = prefs.audioQuality.value,
@@ -558,6 +628,16 @@ class PlayerController(
                             activeQualityLabel = stream.qualityLabel,
                             isLocalCachePlaying = false,
                         )
+                    }
+                    // If CID / duration just resolved and we haven't matched lyrics yet (or duration was unknown),
+                    // re-check lyrics so Bilibili CC subtitles and accurate duration scoring can participate!
+                    if (rawTrack.cid <= 0L && effectiveTrack.cid > 0L) {
+                        val curDoc = _state.value.lyricsDocument
+                        if (curDoc == null && !_state.value.isLyricsLoading) {
+                            loadLyrics(effectiveTrack)
+                        } else if (curDoc != null && !curDoc.isManualSelection && rawTrack.durationSec <= 0 && effectiveTrack.durationSec > 0) {
+                            loadLyrics(effectiveTrack, forceRefresh = true)
+                        }
                     }
                     library.recordPlay(effectiveTrack)
                     startMediaPlayback(effectiveTrack, stream.url)
@@ -572,6 +652,7 @@ class PlayerController(
                     maybePrefetchHeartbeat(index)
                     scheduleNextTrackPrefetch(index)
                 }.onFailure { err ->
+                    reserveManager?.scheduler?.setAudioPlaybackBusy(false)
                     _state.update {
                         it.copy(
                             isPlaying = false,
@@ -596,6 +677,7 @@ class PlayerController(
             delay(3_500L)
             val s = _state.value
             if (s.playMode == PlayMode.REPEAT_ONE || s.queue.size <= 1) return@launch
+            if (s.playMode == PlayMode.HEARTBEAT && currentIdx + 1 >= s.queue.size) return@launch
             val nextIdx = if (currentIdx + 1 < s.queue.size) currentIdx + 1 else 0
             val nextTrack = s.queue.getOrNull(nextIdx) ?: return@launch
             if (library.getOfflineFile(nextTrack) != null) return@launch
@@ -610,6 +692,16 @@ class PlayerController(
                     cid = cid,
                     preferredQuality = prefs.audioQuality.value,
                 )
+                preResolvedStreams[nextTrack.uniqueKey] = PreResolvedStreamEntry(
+                    cid = cid,
+                    stream = stream,
+                    preferredQualityCode = preferredCode,
+                    resolvedAtMs = System.currentTimeMillis(),
+                )
+                if (preResolvedStreams.size > 16) {
+                    val oldestKey = preResolvedStreams.entries.minByOrNull { it.value.resolvedAtMs }?.key
+                    if (oldestKey != null) preResolvedStreams.remove(oldestKey)
+                }
                 streamCache.cacheInBackground(
                     track = nextTrack.copy(cid = cid),
                     qualityId = stream.qualityId,
@@ -638,6 +730,13 @@ class PlayerController(
             .setMediaMetadata(metadata)
             .build()
 
+        fadeJob?.cancel()
+        val fadeSec = prefs.crossfadeSeconds.value
+        if (fadeSec > 0 && startPositionMs == 0L) {
+            controller.volume = 0.05f
+        } else {
+            controller.volume = 1.0f
+        }
         if (startPositionMs > 0L) {
             controller.setMediaItem(mediaItem, startPositionMs)
         } else {
@@ -645,10 +744,38 @@ class PlayerController(
         }
         controller.prepare()
         controller.play()
+        if (fadeSec > 0 && startPositionMs == 0L) {
+            val totalFadeMs = (fadeSec * 1000L).coerceIn(400L, 8_000L)
+            fadeJob = scope.launch {
+                val steps = 16
+                val stepMs = totalFadeMs / steps
+                try {
+                    for (i in 1..steps) {
+                        delay(stepMs)
+                        val frac = i.toFloat() / steps.toFloat()
+                        // Smooth ease-in-out curve avoids abrupt start
+                        controller.volume = (0.05f + 0.95f * frac).coerceIn(0.05f, 1.0f)
+                    }
+                } finally {
+                    controller.volume = 1.0f
+                }
+            }
+        }
+    }
+
+    fun setLoudnessNormalizationEnabled(enabled: Boolean) {
+        prefs.setLoudnessNormalizationEnabled(enabled)
+        PlaybackService.activeService?.setLoudnessNormalizationEnabled(enabled)
+    }
+
+    fun setCrossfadeSeconds(seconds: Int) {
+        prefs.setCrossfadeSeconds(seconds)
     }
 
     fun pause() {
+        fadeJob?.cancel()
         val ctrl = mediaController ?: return
+        ctrl.volume = 1.0f
         if (ctrl.isPlaying) {
             ctrl.pause()
         }
@@ -681,6 +808,53 @@ class PlayerController(
     fun skipNext(fromUser: Boolean = true) {
         val s = _state.value
         if (s.queue.isEmpty()) return
+        // Record listening behavior feedback ONLY on genuine manual user skips (never on network errors, auto-next, or sleep timer!)
+        if (fromUser && s.errorMessage == null && s.currentTrack != null) {
+            val curTrack = s.currentTrack
+            val posMs = _playbackPositionMs.value
+            val durMs = s.durationMs.takeIf { it > 0L } ?: (curTrack.durationSec * 1000L)
+            val sessionKey = "${curTrack.bvid}_${s.currentIndex}"
+            if (posMs in 1L..9_999L && durMs >= 30_000L) {
+                scope.launch(Dispatchers.IO) {
+                    behaviorTracker.recordBehavior(
+                        track = curTrack,
+                        behavior = MusicBehaviorType.EARLY_SKIP_UNDER_10S,
+                        reason = SkipInterruptReason.USER_MANUAL_SKIP,
+                        sessionKey = sessionKey,
+                    )
+                }
+            } else if (durMs >= 30_000L && posMs.toDouble() / durMs.toDouble() >= 0.80) {
+                scope.launch(Dispatchers.IO) {
+                    behaviorTracker.recordBehavior(
+                        track = curTrack,
+                        behavior = MusicBehaviorType.PLAY_OVER_80_PCT,
+                        sessionKey = sessionKey,
+                    )
+                }
+            }
+        }
+        if (s.playMode == PlayMode.HEARTBEAT) {
+            val liked = library.favorites.value.mapTo(hashSetOf()) { it.bvid }
+            val next = if (s.isHeartbeatLoading && heartbeatReplacingQueue) null
+                else (s.currentIndex + 1 until s.queue.size).firstOrNull { s.queue[it].bvid !in liked }
+            if (next != null) {
+                playIndex(next)
+            } else {
+                maybePrefetchHeartbeat(s.currentIndex, force = true)
+                val pending = heartbeatJob
+                scope.launch {
+                    pending?.join()
+                    val now = _state.value
+                    if (now.playMode != PlayMode.HEARTBEAT || now.currentIndex != s.currentIndex ||
+                        now.currentTrack?.uniqueKey != s.currentTrack?.uniqueKey) return@launch
+                    val blocked = library.favorites.value.mapTo(hashSetOf()) { it.bvid }
+                    val index = (now.currentIndex + 1 until now.queue.size).firstOrNull { now.queue[it].bvid !in blocked }
+                    if (index != null) playIndex(index)
+                    else if (fromUser) Toast.makeText(context, "暂时没有新的心动推荐，请稍后重试", Toast.LENGTH_SHORT).show()
+                }
+            }
+            return
+        }
         val nextIndex = when {
             !fromUser && s.playMode == PlayMode.REPEAT_ONE -> s.currentIndex
             s.playMode == PlayMode.SHUFFLE && s.queue.size > 1 -> {
@@ -706,7 +880,20 @@ class PlayerController(
     }
 
     private fun onTrackEnded() {
-        if (prefs.autoPlayNext.value || _state.value.playMode == PlayMode.REPEAT_ONE) {
+        val s = _state.value
+        s.currentTrack?.let { finished ->
+            if (s.errorMessage == null) {
+                val sessionKey = "${finished.bvid}_${s.currentIndex}"
+                scope.launch(Dispatchers.IO) {
+                    behaviorTracker.recordBehavior(
+                        track = finished,
+                        behavior = MusicBehaviorType.COMPLETE_PLAY,
+                        sessionKey = sessionKey,
+                    )
+                }
+            }
+        }
+        if (prefs.autoPlayNext.value || s.playMode == PlayMode.REPEAT_ONE) {
             skipNext(fromUser = false)
         }
     }
@@ -714,9 +901,20 @@ class PlayerController(
     fun cyclePlayMode() {
         val next = _state.value.playMode.next()
         prefs.setPlayMode(next)
+        if (next == PlayMode.REPEAT_ONE) {
+            _state.value.currentTrack?.let { cur ->
+                scope.launch(Dispatchers.IO) {
+                    behaviorTracker.recordBehavior(
+                        track = cur,
+                        behavior = MusicBehaviorType.MANUAL_REPEAT_ONE,
+                    )
+                }
+            }
+        }
         if (next == PlayMode.HEARTBEAT) {
             PlayerHaptics.triggerHeartbeatEntrance(context)
-            _state.update { it.copy(playMode = next) }
+            roamPrefetchJob?.cancel()
+            _state.update { it.copy(playMode = next, isRoaming = false) }
             activateHeartbeatMode()
         } else {
             heartbeatJob?.cancel()
@@ -732,42 +930,78 @@ class PlayerController(
         val hasAiKey = prefs.deepSeekApiKey.value.isNotBlank()
         val toastText = when {
             redHeartTracks.isEmpty() -> "心动模式 · 红心歌单暂无歌曲，结合当前曲目为你推荐"
-            hasAiKey -> "已开启心动模式 · DeepSeek 正在根据红心歌单定制推荐"
-            else -> "已开启心动模式 · 已按红心歌单生成心动歌单"
+            hasAiKey -> "已开启心动模式 · 结合完整红心画像与 AI 定制推荐"
+            else -> "已开启心动模式 · 已按完整红心画像生成心动歌单"
         }
         Toast.makeText(context, toastText, Toast.LENGTH_SHORT).show()
 
+        heartbeatReplacingQueue = true
         _state.update { it.copy(isHeartbeatLoading = true) }
         heartbeatJob = scope.launch {
             val currentBvidSet = cur?.bvid?.takeIf { it.isNotBlank() }?.let { setOf(it) } ?: emptySet()
+            val currentCanonicalSet = cur?.let { setOf(heartbeatEngine.qualityFilter.canonicalKeyForTrack(it)) } ?: emptySet()
             val heartBvidSet = redHeartTracks.map { it.bvid }.toSet()
-            val aiPicks = runCatching {
-                aiService.recommendHeartbeatTracks(
+
+            // Layer 1: Instant pure-discovery pop from persistent SQLite Heartbeat reserve (60-song bank)
+            val reserveHit = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                reserveManager?.recordPoolVisit(ContentReserveConfig.HEARTBEAT_POOL_KEY)
+                reserveManager?.popHeartbeatBatch(
+                    count = 10,
                     redHeartTracks = redHeartTracks,
-                    currentTrack = cur,
                     excludeBvids = currentBvidSet + heartBvidSet,
-                    desiredCount = 10,
+                    excludeCanonicals = currentCanonicalSet,
                 )
-            }.getOrDefault(emptyList())
+            }
+            val aiPicks = if (reserveHit != null && reserveHit.items.size >= 4) {
+                if (reserveHit.needsRefill) {
+                    scope.launch(Dispatchers.IO) {
+                        reserveManager?.maybeScheduleHeartbeatRefill(
+                            priority = PreloadPriority.P3_CORE_MUSIC,
+                            isBackgroundWork = false,
+                            allowAi = false,
+                            favoritesProvider = { library.favorites.value },
+                        )
+                    }
+                }
+                reserveHit.items
+            } else {
+                // Layer 3: Online pure-discovery recall (fetching extra to top up SQLite reserve too!)
+                val fetched = runCatching {
+                    aiService.recommendHeartbeatTracks(
+                        redHeartTracks = redHeartTracks,
+                        currentTrack = cur,
+                        excludeBvids = currentBvidSet + heartBvidSet,
+                        excludeCanonicalKeys = currentCanonicalSet,
+                        desiredCount = 16,
+                        allowAi = true,
+                    )
+                }.getOrDefault(emptyList())
+                val merged = (reserveHit?.items.orEmpty() + fetched).distinctBy { it.bvid }
+                if (merged.size > 10) {
+                    scope.launch(Dispatchers.IO) {
+                        reserveManager?.ingestHeartbeatTracks(
+                            tracks = merged.drop(10),
+                            redHeartTracks = library.favorites.value,
+                            source = "heartbeat_online",
+                        )
+                    }
+                }
+                merged.take(10)
+            }
 
-            val shuffledHearts = redHeartTracks
-                .filterNot { it.bvid in currentBvidSet }
-                .shuffled()
-                .take(8)
-            val upcoming = interleaveHeartbeatTracks(
-                aiTracks = aiPicks,
-                heartTracks = shuffledHearts,
-                excludeBvids = currentBvidSet,
-            )
-
+            if (!isActive) return@launch
             val latest = _state.value
-            if (latest.playMode != PlayMode.HEARTBEAT) {
+            if (latest.playMode != PlayMode.HEARTBEAT) return@launch
+            val prefix = latest.queue.take((latest.currentIndex + 1).coerceIn(0, latest.queue.size))
+            val upcoming = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                heartbeatEngine.discoveryQueue(aiPicks, library.favorites.value, prefix)
+            }
+            if (!sameQueue(_state.value.queue, latest.queue) || _state.value.currentIndex != latest.currentIndex) {
                 _state.update { it.copy(isHeartbeatLoading = false) }
                 return@launch
             }
-
             if (upcoming.isEmpty()) {
-                _state.update { it.copy(isHeartbeatLoading = false) }
+                _state.update { it.copy(queue = prefix, isHeartbeatLoading = false) }
                 return@launch
             }
 
@@ -783,13 +1017,9 @@ class PlayerController(
                 }
                 playIndex(0)
             } else {
-                // Keep playback uninterrupted up through currentIndex, replace upcoming with Heartbeat mix
-                val prefix = latest.queue.take(latest.currentIndex + 1)
-                val prefixBvids = prefix.map { it.bvid }.toSet()
-                val dedupUpcoming = upcoming.filterNot { it.bvid in prefixBvids }
                 _state.update {
                     it.copy(
-                        queue = prefix + dedupUpcoming,
+                        queue = prefix + upcoming,
                         isHeartbeatLoading = false,
                     )
                 }
@@ -797,61 +1027,76 @@ class PlayerController(
         }
     }
 
-    private fun maybePrefetchHeartbeat(currentIdx: Int) {
+    private fun maybePrefetchHeartbeat(currentIdx: Int, force: Boolean = false) {
         val s = _state.value
         if (s.playMode != PlayMode.HEARTBEAT) return
-        if (s.queue.size - currentIdx > 3) return
+        if (!force && s.queue.size - currentIdx > 3) return
         if (heartbeatJob?.isActive == true) return
+        heartbeatReplacingQueue = false
 
         heartbeatJob = scope.launch {
             _state.update { it.copy(isHeartbeatLoading = true) }
             val redHeartTracks = library.favorites.value
             val cur = _state.value.currentTrack
-            val existingBvids = _state.value.queue.map { it.bvid }.toSet()
-            val aiMore = runCatching {
-                aiService.recommendHeartbeatTracks(
+            val existingQueue = _state.value.queue
+            val existingBvids = existingQueue.map { it.bvid }.toSet()
+            val existingCanonicals = existingQueue.map { heartbeatEngine.qualityFilter.canonicalKeyForTrack(it) }.toSet()
+
+            // Layer 1: Instant pure-discovery pop from persistent SQLite Heartbeat reserve
+            val reserveHit = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                reserveManager?.popHeartbeatBatch(
+                    count = 8,
                     redHeartTracks = redHeartTracks,
-                    currentTrack = cur,
                     excludeBvids = existingBvids + redHeartTracks.map { it.bvid },
-                    desiredCount = 8,
+                    excludeCanonicals = existingCanonicals,
                 )
-            }.getOrDefault(emptyList())
+            }
+            val aiMore = if (reserveHit != null && reserveHit.items.size >= 4) {
+                if (reserveHit.needsRefill) {
+                    scope.launch(Dispatchers.IO) {
+                        reserveManager?.maybeScheduleHeartbeatRefill(
+                            priority = PreloadPriority.P3_CORE_MUSIC,
+                            isBackgroundWork = false,
+                            allowAi = false,
+                            favoritesProvider = { library.favorites.value },
+                        )
+                    }
+                }
+                reserveHit.items
+            } else {
+                val fetched = runCatching {
+                    aiService.recommendHeartbeatTracks(
+                        redHeartTracks = redHeartTracks,
+                        currentTrack = cur,
+                        excludeBvids = existingBvids + redHeartTracks.map { it.bvid },
+                        excludeCanonicalKeys = existingCanonicals,
+                        desiredCount = 14,
+                        allowAi = true,
+                    )
+                }.getOrDefault(emptyList())
+                val merged = (reserveHit?.items.orEmpty() + fetched).distinctBy { it.bvid }
+                if (merged.size > 8) {
+                    scope.launch(Dispatchers.IO) {
+                        reserveManager?.ingestHeartbeatTracks(
+                            tracks = merged.drop(8),
+                            redHeartTracks = library.favorites.value,
+                            source = "heartbeat_online",
+                        )
+                    }
+                }
+                merged.take(8)
+            }
 
-            val unusedHearts = redHeartTracks
-                .filterNot { it.bvid in existingBvids }
-                .shuffled()
-                .take(4)
-
-            val blended = interleaveHeartbeatTracks(
-                aiTracks = aiMore,
-                heartTracks = unusedHearts,
-                excludeBvids = existingBvids,
-            )
-            if (_state.value.playMode == PlayMode.HEARTBEAT && blended.isNotEmpty()) {
+            if (!isActive) return@launch
+            val blended = kotlinx.coroutines.withContext(Dispatchers.Default) {
+                heartbeatEngine.discoveryQueue(aiMore, library.favorites.value, existingQueue)
+            }
+            if (_state.value.playMode == PlayMode.HEARTBEAT && sameQueue(_state.value.queue, existingQueue) && blended.isNotEmpty()) {
                 _state.update { it.copy(queue = it.queue + blended, isHeartbeatLoading = false) }
             } else {
                 _state.update { it.copy(isHeartbeatLoading = false) }
             }
         }
-    }
-
-    private fun interleaveHeartbeatTracks(
-        aiTracks: List<Track>,
-        heartTracks: List<Track>,
-        excludeBvids: Set<String>,
-    ): List<Track> {
-        val seen = excludeBvids.toMutableSet()
-        val cleanAi = aiTracks.filter { it.bvid.isNotBlank() && seen.add(it.bvid) }
-        val cleanHearts = heartTracks.filter { it.bvid.isNotBlank() && seen.add(it.bvid) }
-        val out = ArrayList<Track>(cleanAi.size + cleanHearts.size)
-        var i = 0
-        var j = 0
-        while (i < cleanAi.size || j < cleanHearts.size) {
-            if (i < cleanAi.size) out += cleanAi[i++]
-            if (j < cleanHearts.size) out += cleanHearts[j++]
-            if (i < cleanAi.size) out += cleanAi[i++]
-        }
-        return out
     }
 
     fun reloadCurrentStreamForQualityChange() {
@@ -940,6 +1185,7 @@ class PlayerController(
                     lyricsDocument = doc,
                     lyricCandidates = res?.candidates.orEmpty(),
                     isLyricsLoading = false,
+                    aiLyricHint = if (doc == null) res?.rejectedReason else it.aiLyricHint,
                 )
             }
             if (doc != null && _state.value.showLyricTranslation && LyricsRepository.needsChineseTranslation(doc)) {
@@ -990,7 +1236,7 @@ class PlayerController(
         _state.update {
             it.copy(aiLyricHint = "AI 识别为：$query")
         }
-        val res = runCatching { lyricsRepo.searchByManualKeyword(track, query) }.getOrNull()
+        val res = runCatching { lyricsRepo.searchByManualKeyword(track, query, isManualUserChoice = false) }.getOrNull()
         if (reqId != lyricsRequestSeq || !isSameSong(_state.value.currentTrack, track)) return
         val doc = res?.activeDocument
         _state.update {
@@ -1021,6 +1267,7 @@ class PlayerController(
                     lyricsDocument = doc,
                     lyricCandidates = res?.candidates.orEmpty(),
                     isLyricsLoading = false,
+                    aiLyricHint = if (doc == null) res?.rejectedReason else it.aiLyricHint,
                 )
             }
             if (doc != null && _state.value.showLyricTranslation && LyricsRepository.needsChineseTranslation(doc)) {
@@ -1066,9 +1313,19 @@ class PlayerController(
         translateJob = scope.launch {
             val translated = runCatching { lyricsRepo.translateDocument(track, doc) }.getOrNull()
             if (reqId != lyricsRequestSeq || !isSameSong(_state.value.currentTrack, track)) return@launch
-            _state.update {
-                it.copy(
-                    lyricsDocument = translated ?: it.lyricsDocument,
+            _state.update { cur ->
+                val curDoc = cur.lyricsDocument
+                val merged = if (translated != null && curDoc != null && curDoc.sourceId == translated.sourceId) {
+                    // Never overwrite a user offset that was adjusted while translation was in flight!
+                    translated.copy(
+                        offsetMs = curDoc.offsetMs,
+                        userOffsetMs = curDoc.userOffsetMs,
+                    )
+                } else {
+                    curDoc
+                }
+                cur.copy(
+                    lyricsDocument = merged,
                     isTranslatingLyrics = false,
                 )
             }
@@ -1077,11 +1334,73 @@ class PlayerController(
 
     fun adjustLyricOffset(deltaMs: Long) {
         val track = _state.value.currentTrack ?: return
-        val currentOffset = _state.value.lyricsDocument?.offsetMs ?: 0L
+        val currentOffset = _state.value.lyricsDocument?.effectiveOffsetMs ?: 0L
         scope.launch {
             val updated = lyricsRepo.updateOffset(track, currentOffset + deltaMs)
             if (updated != null && isSameSong(_state.value.currentTrack, track)) {
                 _state.update { it.copy(lyricsDocument = updated) }
+            }
+        }
+    }
+
+    fun resetLyricOffset() {
+        val track = _state.value.currentTrack ?: return
+        scope.launch {
+            val updated = lyricsRepo.resetOffset(track)
+            if (updated != null && isSameSong(_state.value.currentTrack, track)) {
+                _state.update { it.copy(lyricsDocument = updated) }
+            }
+        }
+    }
+
+    /**
+     * "当前唱到这一句": calibrates offset so [lineIndex] aligns to the exact current ExoPlayer position.
+     */
+    fun calibrateLyricToLine(lineIndex: Int) {
+        val track = _state.value.currentTrack ?: return
+        val doc = _state.value.lyricsDocument ?: return
+        if (!doc.isSynced) return
+        val posMs = _playbackPositionMs.value
+        val newOffset = LyricsTimeline.computeCalibrationOffsetMs(
+            lines = doc.lines,
+            lineIndex = lineIndex,
+            currentPlaybackMs = posMs,
+            timeScale = doc.timeScale,
+        ) ?: return
+        scope.launch {
+            val updated = lyricsRepo.updateOffset(track, newOffset)
+            if (updated != null && isSameSong(_state.value.currentTrack, track)) {
+                _state.update { it.copy(lyricsDocument = updated) }
+            }
+        }
+    }
+
+    fun resetLyricsToAutoMatch() {
+        val track = _state.value.currentTrack ?: return
+        lyricsJob?.cancel()
+        translateJob?.cancel()
+        val reqId = ++lyricsRequestSeq
+        _state.update {
+            it.copy(
+                isLyricsLoading = true,
+                isTranslatingLyrics = false,
+                aiLyricHint = null,
+            )
+        }
+        lyricsJob = scope.launch {
+            val res = runCatching { lyricsRepo.resetToAutoMatch(track) }.getOrNull()
+            if (reqId != lyricsRequestSeq || !isSameSong(_state.value.currentTrack, track)) return@launch
+            val doc = res?.activeDocument
+            _state.update {
+                it.copy(
+                    lyricsDocument = doc,
+                    lyricCandidates = res?.candidates.orEmpty(),
+                    isLyricsLoading = false,
+                    aiLyricHint = if (doc == null) res?.rejectedReason else null,
+                )
+            }
+            if (doc != null && _state.value.showLyricTranslation && LyricsRepository.needsChineseTranslation(doc)) {
+                triggerLyricsTranslation(track, doc, reqId)
             }
         }
     }

@@ -944,12 +944,12 @@ private fun saveQrBitmapToGallery(context: Context, bitmap: Bitmap, platformId: 
         val paint = Paint().apply { isFilterBitmap = false }
         canvas.drawBitmap(bitmap, null, Rect(pad, pad, outSize - pad, outSize - pad), paint)
 
-        val fileName = "LiteMusic_${platformId}_qr_${System.currentTimeMillis()}.png"
+        val fileName = "MikuMiku_${platformId}_qr_${System.currentTimeMillis()}.png"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
                 put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/LiteMusic")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/MikuMiku")
                 put(MediaStore.Images.Media.IS_PENDING, 1)
             }
             val resolver = context.contentResolver
@@ -962,7 +962,7 @@ private fun saveQrBitmapToGallery(context: Context, bitmap: Bitmap, platformId: 
             resolver.update(uri, values, null, null)
             true
         } else {
-            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "LiteMusic")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "MikuMiku")
             dir.mkdirs()
             val f = File(dir, fileName)
             FileOutputStream(f).use { out -> framed.compress(Bitmap.CompressFormat.PNG, 100, out) }

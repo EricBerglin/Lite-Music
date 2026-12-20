@@ -110,9 +110,11 @@ import com.bilipure.music.domain.model.BiliArticleItem
 import com.bilipure.music.ui.components.AnimatedLikeCountText
 import com.bilipure.music.ui.components.BiliLevelBadge
 import com.bilipure.music.ui.components.BiliLikeBurstIcon
+import com.bilipure.music.ui.components.LazyListExposureTracker
 import com.bilipure.music.ui.components.SpinningRefreshArrow
 import com.bilipure.music.ui.components.WhiteCardRefreshLoader
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
+import com.bilipure.music.ui.theme.comicPaperBackground
 import com.bilipure.music.ui.theme.pressableScale
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -148,12 +150,16 @@ fun BiliArticleColumnScreen(
     onSubmitSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
     onOpenSearch: () -> Unit = {},
+    onOpenMyProfile: () -> Unit = {},
     onSelectTopic: (ArticleTopicTab) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenArticle: (BiliArticleItem) -> Unit,
     onOpenArticleComments: (BiliArticleItem) -> Unit,
     onToggleArticleLike: (BiliArticleItem) -> Unit,
+    onArticleGenuineExposure: (BiliArticleItem) -> Unit = {},
+    onArticleDwell3s: (BiliArticleItem) -> Unit = {},
+    onArticleFastSwipe: (BiliArticleItem) -> Unit = {},
     onSubmitArticleFeedback: (
         article: BiliArticleItem,
         hideCard: Boolean,
@@ -180,9 +186,20 @@ fun BiliArticleColumnScreen(
     val scope = rememberCoroutineScope()
     val pullState = rememberPullToRefreshState()
     val listState = rememberLazyListState()
-    val feedBg = if (palette.isDark) palette.bgCanvas else Color.White
+    val feedBg = palette.feedPageBg
     var showMoreTopics by remember { mutableStateOf(false) }
     var feedbackTargetArticle by remember { mutableStateOf<BiliArticleItem?>(null) }
+
+    // Real viewport exposure tracking (>=50% visible >=1s) — disabled during search!
+    LazyListExposureTracker(
+        listState = listState,
+        enabled = activeSearchQuery.isBlank(),
+        items = articles,
+        itemKey = { it.id },
+        onGenuineExposure = onArticleGenuineExposure,
+        onDwell3s = onArticleDwell3s,
+        onFastSwipe = onArticleFastSwipe,
+    )
 
     // Continuous infinite-scroll auto-load when user scrolls near the bottom (no manual button needed!)
     val currentIsLoading by rememberUpdatedState(isLoading)
@@ -272,6 +289,7 @@ fun BiliArticleColumnScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(feedBg)
+            .comicPaperBackground(palette)
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -286,6 +304,7 @@ fun BiliArticleColumnScreen(
             Box(
                 modifier = Modifier
                     .height(32.dp)
+                    .pressableScale(0.95f)
                     .clip(RoundedCornerShape(50))
                     .background(palette.accentSoft)
                     .border(
@@ -293,6 +312,10 @@ fun BiliArticleColumnScreen(
                         color = palette.accent.copy(alpha = if (palette.isDark) 0.42f else 0.28f),
                         shape = RoundedCornerShape(50),
                     )
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenMyProfile()
+                    }
                     .padding(horizontal = 12.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -603,7 +626,7 @@ fun BiliArticleColumnScreen(
                             }
 
                             HorizontalDivider(
-                                color = if (palette.isDark) palette.divider else Color(0xFFF0F2F5),
+                                color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark) palette.divider else Color(0xFFF0F2F5),
                                 thickness = 0.7.dp,
                             )
                         }
@@ -720,8 +743,8 @@ fun BiliArticleColumnScreen(
                                 onMoreClick = { feedbackTargetArticle = article },
                             )
                             HorizontalDivider(
-                                color = if (palette.isDark) Color(0xFF161920) else Color(0xFFF5F7FA),
-                                thickness = 3.5.dp,
+                                color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark) palette.divider else Color(0xFFF5F7FA),
+                                thickness = if (palette.isComicCard) 1.6.dp else 3.5.dp,
                             )
                         }
 
@@ -820,11 +843,6 @@ internal fun HeyboxStyleArticleCard(
     val palette = LocalBiliPurePalette.current
     val haptic = LocalHapticFeedback.current
     val displayImages = rememberCleanArticleImages(article)
-    val excerpt = article.summary
-        .replace(Regex("(\\[图片\\]|【图片】|\\[图\\])"), " ")
-        .replace(Regex("\\s+"), " ")
-        .trim()
-        .ifBlank { article.aiReason }
 
     Column(
         modifier = Modifier
@@ -891,21 +909,7 @@ internal fun HeyboxStyleArticleCard(
             overflow = TextOverflow.Ellipsis,
         )
 
-        // Row 3: Clean Body Excerpt (compact size & softer light tone for crisp title hierarchy)
-        if (excerpt.isNotBlank()) {
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = excerpt,
-                fontSize = 12.sp,
-                lineHeight = 16.5.sp,
-                fontWeight = FontWeight.Normal,
-                color = if (palette.isDark) Color(0xFFA2AAB8) else Color(0xFF939AA6),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        // Row 4: Heybox-Style Compact Image Grid (smaller thumbnails to show more posts per screen)
+        // Row 3: Heybox-Style Image Grid (slightly enlarged for cleaner title-and-media cards)
         if (displayImages.isNotEmpty()) {
             Spacer(Modifier.height(7.dp))
             when (displayImages.size) {
@@ -915,7 +919,7 @@ internal fun HeyboxStyleArticleCard(
                         contentDescription = article.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(width = 118.dp, height = 118.dp)
+                            .size(width = 142.dp, height = 142.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(palette.bgElevated),
                     )
@@ -930,7 +934,7 @@ internal fun HeyboxStyleArticleCard(
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(width = 106.dp, height = 106.dp)
+                                    .size(width = 124.dp, height = 124.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(palette.bgElevated),
                             )
@@ -946,7 +950,7 @@ internal fun HeyboxStyleArticleCard(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(92.dp)
+                                    .height(108.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(palette.bgElevated),
                             ) {
@@ -998,7 +1002,7 @@ internal fun HeyboxStyleArticleCard(
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(4.dp))
-                        .background(if (palette.isDark) palette.bgElevated else Color(0xFFF3F5F8))
+                        .background(palette.softPillBg)
                         .padding(horizontal = 5.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.5.dp),
@@ -1032,7 +1036,7 @@ internal fun HeyboxStyleArticleCard(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(if (palette.isDark) palette.bgElevated else Color(0xFFF3F5F8))
+                            .background(palette.softPillBg)
                             .padding(horizontal = 5.dp, vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.5.dp),
@@ -1633,7 +1637,7 @@ internal fun BiliAuthorAvatarWithFrame(
 
         if (hasBadge) {
             val badgeBg = if (officialType == 0) Color(0xFFFFB800) else Color(0xFF28A9FF)
-            val borderCol = if (palette.isDark) palette.bgCanvas else Color.White
+            val borderCol = palette.feedPageBg
             val avatarHalf = avatarSize / 2f
             val cornerOffset = avatarHalf - badgeSize * 0.42f
             Box(

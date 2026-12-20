@@ -129,7 +129,9 @@ import com.bilipure.music.domain.model.EqualizerBandState
 import com.bilipure.music.domain.model.Playlist
 import com.bilipure.music.domain.model.Track
 import com.bilipure.music.player.LocalAudioFormat
+import com.bilipure.music.ui.theme.AppThemeFamily
 import com.bilipure.music.ui.theme.AppThemeId
+import com.bilipure.music.ui.theme.comicHardShadow
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import com.bilipure.music.ui.theme.localizedLabel
 import com.bilipure.music.ui.theme.localizedName
@@ -411,8 +413,8 @@ fun DownloadToPhoneSheet(
             ) {
                 Text(
                     text = tr(
-                        "保存路径：手机存储 / Music / LiteMusic（独立于应用内缓存）",
-                        "Saves to: Phone Storage / Music / LiteMusic (separate from app cache)",
+                        "保存路径：手机存储 / Music / MikuMiku（独立于应用内缓存）",
+                        "Saves to: Phone Storage / Music / MikuMiku (separate from app cache)",
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = palette.textSecondary,
@@ -912,10 +914,14 @@ fun EqualizerSheet(
     enabled: Boolean,
     activePreset: EqPreset,
     bands: List<EqualizerBandState>,
+    loudnessNormEnabled: Boolean = false,
+    crossfadeSeconds: Int = 0,
     onDismiss: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit,
     onSelectPreset: (EqPreset) -> Unit,
     onBandChange: (Int, Int) -> Unit,
+    onToggleLoudnessNorm: (Boolean) -> Unit = {},
+    onSelectCrossfadeSeconds: (Int) -> Unit = {},
 ) {
     val palette = LocalBiliPurePalette.current
     ModalBottomSheet(
@@ -1026,6 +1032,69 @@ fun EqualizerSheet(
                     )
                 }
             }
+
+            Spacer(Modifier.height(14.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(palette.bgElevated)
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = tr("自动响度均衡与防削波", "Adaptive Loudness & Limiter"),
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = palette.textPrimary,
+                    )
+                    Text(
+                        text = tr("减少不同歌曲音量突变 · 关闭时直出原音轨", "Balances track loudness · Off = bit-exact passthrough"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                    )
+                }
+                Switch(
+                    checked = loudnessNormEnabled,
+                    onCheckedChange = onToggleLoudnessNorm,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = palette.onAccent,
+                        checkedTrackColor = palette.accent,
+                    ),
+                )
+            }
+
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = tr("切歌平滑淡入过渡", "Smooth Track Fade-In"),
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = palette.textSecondary,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                listOf(0, 1, 2, 3, 5, 8).forEach { sec ->
+                    val selected = sec == crossfadeSeconds
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) palette.accent else palette.bgElevated)
+                            .clickable { onSelectCrossfadeSeconds(sec) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                    ) {
+                        Text(
+                            text = if (sec == 0) tr("关闭", "Off") else "${sec}s",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (selected) palette.onAccent else palette.textPrimary,
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1051,55 +1120,96 @@ fun ThemeSwitcherSheet(
                 .padding(bottom = 30.dp),
         ) {
             Text(tr("视觉主题切换", "Theme Switcher"), style = MaterialTheme.typography.titleLarge)
-            Text(tr("实时生效，打造你的专属听歌氛围", "Applies live for your listening atmosphere"), style = MaterialTheme.typography.bodyMedium, color = palette.textSecondary)
+            Text(
+                tr("每套主题均内置浅色 / 深色双模式，可在「我的」页右上角一键切换", "Each theme includes Light & Dark modes — switch anytime from Mine"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary,
+            )
             Spacer(Modifier.height(16.dp))
 
-            AppThemeId.entries.forEach { themeId ->
-                val p = paletteFor(themeId)
-                val selected = themeId == currentTheme
+            AppThemeFamily.entries.forEach { family ->
+                val lightP = paletteFor(family.lightTheme)
+                val darkP = paletteFor(family.darkTheme)
+                val activeP = if (currentTheme.isDark) darkP else lightP
+                val selected = family.contains(currentTheme)
+                val isComicFamily = family == AppThemeFamily.COMIC_CARD
+                val rowShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(16.dp)
+                val swatchShape = if (isComicFamily) RoundedCornerShape(4.dp) else CircleShape
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 5.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
+                        .clip(rowShape)
                         .background(if (selected) palette.accentSoft else palette.bgElevated)
                         .border(
-                            width = if (selected) 1.4.dp else 0.7.dp,
-                            color = if (selected) palette.accent else palette.divider,
-                            shape = RoundedCornerShape(16.dp),
+                            width = if (palette.isComicCard) 2.dp else if (selected) 1.4.dp else 0.7.dp,
+                            color = if (palette.isComicCard) palette.comicBorder else if (selected) palette.accent else palette.divider,
+                            shape = rowShape,
                         )
                         .clickable {
-                            onSelectTheme(themeId)
+                            onSelectTheme(family.resolveForMode(currentTheme.isDark))
                             onDismiss()
                         }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    // Mini visual swatch pill
+                    // Split Light / Dark dual-mode visual swatch pill (square ink-framed for Comic Card!)
                     Box(
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(Brush.linearGradient(listOf(p.bgCanvas, p.ambientTop)))
-                            .border(2.dp, p.accent, CircleShape),
+                            .size(42.dp)
+                            .clip(swatchShape)
+                            .background(
+                                Brush.horizontalGradient(
+                                    0.0f to lightP.bgCanvas,
+                                    0.49f to lightP.bgCanvas,
+                                    0.51f to darkP.bgCanvas,
+                                    1.0f to darkP.bgSurface,
+                                )
+                            )
+                            .border(2.dp, if (isComicFamily) lightP.comicBorder else activeP.accent, swatchShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(14.dp)
-                                .clip(CircleShape)
-                                .background(Brush.linearGradient(listOf(p.accent, p.accentSecondary)))
+                                .size(15.dp)
+                                .clip(if (isComicFamily) RoundedCornerShape(2.dp) else CircleShape)
+                                .background(Brush.linearGradient(listOf(lightP.accent, darkP.accent)))
+                                .border(1.2.dp, Color.White.copy(alpha = 0.85f), if (isComicFamily) RoundedCornerShape(2.dp) else CircleShape),
                         )
                     }
                     Spacer(Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = family.localizedName(),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = palette.textPrimary,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (selected) palette.accent.copy(alpha = 0.16f) else palette.bgSurface)
+                                    .border(0.6.dp, palette.glassBorder, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                            ) {
+                                Text(
+                                    text = if (selected) {
+                                        if (currentTheme.isDark) tr("当前深色", "Dark") else tr("当前浅色", "Light")
+                                    } else {
+                                        tr("浅 / 深", "Light / Dark")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = if (selected) palette.roseChipText else palette.textMuted,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(2.dp))
                         Text(
-                            text = themeId.localizedName(),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = palette.textPrimary,
-                        )
-                        Text(
-                            text = themeId.localizedSubtitle(),
+                            text = family.localizedSubtitle(),
                             style = MaterialTheme.typography.bodyMedium,
                             color = palette.textSecondary,
                         )
@@ -1500,6 +1610,7 @@ fun DeepSeekConfigDialog(
     initialBaseUrl: String,
     initialModel: DeepSeekModel,
     initialCustomModelId: String = "",
+    loadProviderApiKey: (providerSlot: String) -> String = { "" },
     deepSeekClient: DeepSeekClient,
     onDismiss: () -> Unit,
     onSave: (apiKey: String, baseUrl: String, model: DeepSeekModel, customModelId: String) -> Unit,
@@ -1509,6 +1620,12 @@ fun DeepSeekConfigDialog(
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
+    val initialPreset = remember(initialBaseUrl) { AiApiProviderPreset.detectFromUrl(initialBaseUrl) }
+    val providerKeyDrafts = remember(initialApiKey, initialBaseUrl) {
+        mutableMapOf<String, String>().apply {
+            this[initialPreset.name] = initialApiKey
+        }
+    }
     var apiKey by remember(initialApiKey) { mutableStateOf(initialApiKey) }
     var baseUrl by remember(initialBaseUrl) {
         mutableStateOf(initialBaseUrl.ifBlank { AppPreferences.DEFAULT_DEEPSEEK_BASE_URL })
@@ -1517,7 +1634,6 @@ fun DeepSeekConfigDialog(
     var customModelId by remember(initialCustomModelId) { mutableStateOf(initialCustomModelId) }
     var showKey by remember { mutableStateOf(false) }
 
-    val initialPreset = remember(initialBaseUrl) { AiApiProviderPreset.detectFromUrl(initialBaseUrl) }
     var useOtherProviders by remember(initialBaseUrl) {
         mutableStateOf(initialPreset != AiApiProviderPreset.DEEPSEEK)
     }
@@ -1688,6 +1804,8 @@ fun DeepSeekConfigDialog(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (isActive) palette.bgSurface else Color.Transparent)
                                 .clickable {
+                                    // Save current provider's draft key & load target provider's isolated key
+                                    providerKeyDrafts[activePreset.name] = apiKey
                                     useOtherProviders = isOther
                                     fetchedModels = emptyList()
                                     testMessage = null
@@ -1696,6 +1814,8 @@ fun DeepSeekConfigDialog(
                                         baseUrl = AppPreferences.DEFAULT_DEEPSEEK_BASE_URL
                                         customModelId = ""
                                         showAdvanced = false
+                                        val nextSlot = AiApiProviderPreset.DEEPSEEK.name
+                                        apiKey = providerKeyDrafts[nextSlot] ?: loadProviderApiKey(nextSlot)
                                     } else {
                                         val target = selectedOtherPreset
                                         baseUrl = target.defaultUrl
@@ -1703,6 +1823,8 @@ fun DeepSeekConfigDialog(
                                         if (target == AiApiProviderPreset.CUSTOM) {
                                             showAdvanced = true
                                         }
+                                        val nextSlot = target.name
+                                        apiKey = providerKeyDrafts[nextSlot] ?: loadProviderApiKey(nextSlot)
                                     }
                                 }
                                 .padding(vertical = 8.5.dp, horizontal = 6.dp),
@@ -1748,6 +1870,7 @@ fun DeepSeekConfigDialog(
                                             RoundedCornerShape(50),
                                         )
                                         .clickable {
+                                            providerKeyDrafts[activePreset.name] = apiKey
                                             selectedOtherPreset = preset
                                             baseUrl = preset.defaultUrl
                                             customModelId = preset.suggestedModels.firstOrNull().orEmpty()
@@ -1757,6 +1880,7 @@ fun DeepSeekConfigDialog(
                                             if (preset == AiApiProviderPreset.CUSTOM) {
                                                 showAdvanced = true
                                             }
+                                            apiKey = providerKeyDrafts[preset.name] ?: loadProviderApiKey(preset.name)
                                         }
                                         .padding(horizontal = 12.dp, vertical = 6.5.dp),
                                 ) {

@@ -50,9 +50,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bilipure.music.core.video.DanmakuProcessor
 import com.bilipure.music.domain.model.BiliDanmakuItem
 import com.bilipure.music.domain.model.DanmakuConfig
 import com.bilipure.music.domain.model.VideoAspectMode
+import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import kotlinx.coroutines.isActive
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -114,7 +116,8 @@ fun BiliDanmakuOverlay(
     if (!config.enabled) return
 
     val density = LocalDensity.current
-    val runtime = remember(danmakus) { DanmakuRuntimeState() }
+    val processedDanmakus = remember(danmakus) { DanmakuProcessor.optimize(danmakus) }
+    val runtime = remember(processedDanmakus) { DanmakuRuntimeState() }
     var frameTick by remember { mutableLongStateOf(0L) }
 
     val latestConfig by rememberUpdatedState(config)
@@ -138,7 +141,7 @@ fun BiliDanmakuOverlay(
     }
 
     // Trigger redraw on config/data/playstate changes & run smooth 60/120fps ticker while playing
-    LaunchedEffect(danmakus, isPlaying, config) {
+    LaunchedEffect(processedDanmakus, isPlaying, config) {
         frameTick++
         if (!isPlaying) return@LaunchedEffect
         while (isActive) {
@@ -163,14 +166,14 @@ fun BiliDanmakuOverlay(
 
         val canvasW = size.width
         val canvasH = size.height
-        if (canvasW <= 2f || canvasH <= 2f || danmakus.isEmpty()) return@Canvas
+        if (canvasW <= 2f || canvasH <= 2f || processedDanmakus.isEmpty()) return@Canvas
 
         val cfg = latestConfig
         val videoPosMs = latestPositionProvider().coerceAtLeast(0L)
 
         // Detect seek (jump backward or forward > 1200ms) -> cleanly reset active slots & cursor
         if (runtime.lastVideoPosMs < 0L || abs(videoPosMs - runtime.lastVideoPosMs) > 1_200L) {
-            runtime.reset(danmakus, videoPosMs)
+            runtime.reset(processedDanmakus, videoPosMs)
         }
         runtime.lastVideoPosMs = videoPosMs
 
@@ -215,15 +218,17 @@ fun BiliDanmakuOverlay(
         updateAndPrune(runtime.activeTop, isFixed = true)
         updateAndPrune(runtime.activeBottom, isFixed = true)
 
-        // 2. Spawn newly reached danmaku items up to current videoPosMs (only when actively advancing)
+        // 2. Spawn newly reached danmaku items up to current videoPosMs with adaptive active-slot density cap
+        val maxRollingSlots = if (isLandscape) 64 else 38
         if (latestIsPlaying || runtime.activeRolling.isEmpty()) {
             var spawnedThisFrame = 0
-            while (runtime.nextCursor < danmakus.size && spawnedThisFrame < 14) {
-                val item = danmakus[runtime.nextCursor]
+            while (runtime.nextCursor < processedDanmakus.size && spawnedThisFrame < 12) {
+                val item = processedDanmakus[runtime.nextCursor]
                 if (item.timeMs > videoPosMs) break
                 runtime.nextCursor++
-                // Skip stale items older than 900ms
+                // Skip stale items older than 900ms or shed excess rolling burst when screen is already dense
                 if (videoPosMs - item.timeMs > 900L) continue
+                if (item.mode !in setOf(4, 5) && runtime.activeRolling.size >= maxRollingSlots) continue
 
                 val scaleRatio = if (item.fontSizeSp <= 18) 0.86f else if (item.fontSizeSp >= 30) 1.12f else 1.0f
                 fillPaint.textSize = fontSizePx * scaleRatio
@@ -377,10 +382,11 @@ fun DanmakuSettingsContent(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
-    val biliPink = Color(0xFFFB7299)
-    val primaryText = if (darkOverlayStyle) Color.White else Color(0xFF14161A)
-    val secondaryText = if (darkOverlayStyle) Color(0xFFB6BCC8) else Color(0xFF6B7280)
-    val chipUnselectedBg = if (darkOverlayStyle) Color(0x26FFFFFF) else Color(0xFFF2F4F7)
+    val palette = LocalBiliPurePalette.current
+    val biliPink = palette.brandAccent
+    val primaryText = if (darkOverlayStyle) Color.White else palette.textPrimary
+    val secondaryText = if (darkOverlayStyle) Color(0xFFB6BCC8) else palette.textSecondary
+    val chipUnselectedBg = if (darkOverlayStyle) Color(0x26FFFFFF) else palette.softPillBg
     val chipSelectedBg = biliPink.copy(alpha = if (darkOverlayStyle) 0.24f else 0.14f)
     val trackInactive = if (darkOverlayStyle) Color(0x38FFFFFF) else Color(0xFFE5E7EB)
 
@@ -630,11 +636,12 @@ fun VideoAspectRatioContent(
     modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
-    val biliPink = Color(0xFFFB7299)
-    val primaryText = if (darkOverlayStyle) Color.White else Color(0xFF14161A)
-    val secondaryText = if (darkOverlayStyle) Color(0xFFB6BCC8) else Color(0xFF6B7280)
+    val palette = LocalBiliPurePalette.current
+    val biliPink = palette.brandAccent
+    val primaryText = if (darkOverlayStyle) Color.White else palette.textPrimary
+    val secondaryText = if (darkOverlayStyle) Color(0xFFB6BCC8) else palette.textSecondary
     val selectedBg = biliPink.copy(alpha = if (darkOverlayStyle) 0.22f else 0.13f)
-    val unselectedBg = if (darkOverlayStyle) Color(0x18FFFFFF) else Color(0xFFF4F5F7)
+    val unselectedBg = if (darkOverlayStyle) Color(0x18FFFFFF) else palette.softPillBg
 
     Column(
         modifier = modifier

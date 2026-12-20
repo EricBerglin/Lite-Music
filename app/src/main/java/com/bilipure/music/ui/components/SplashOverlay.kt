@@ -24,8 +24,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,9 +36,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -54,7 +54,6 @@ import com.bilipure.music.R
 import com.bilipure.music.ui.theme.AppLanguage
 import com.bilipure.music.ui.theme.BiliPureMotion
 import com.bilipure.music.ui.theme.LocalAppLanguage
-import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import com.bilipure.music.ui.theme.tr
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -62,11 +61,10 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
- * Customizable NetEase-Inspired Cold-Start Splash:
- * - Default mode: Pure deep OLED black (#07070B) + 512px transparent HD Major Music emblem
- * - Custom wallpaper mode: User's chosen gallery image full-bleed with gentle settle zoom + bottom readability scrim
- * - Customizable duration (default 1.5s, configurable 1.0s / 1.5s / 2.2s / 3.0s), custom slogan, logo & haptic toggles
- * - Punchy dual-stage X-axis linear motor haptics, tap anywhere to skip
+ * MikuMiku Cold-Start Splash:
+ * - Default mode: Full-bleed phone-adapted winter flute illustration (`miku_splash_poster.jpg`),
+ *   2.2s duration with gentle settle zoom, dual-stage X-axis linear motor haptics, tap anywhere to skip.
+ * - Custom wallpaper mode: User's chosen gallery image full-bleed with subtle bottom readability scrim & slogan.
  */
 @Composable
 fun MajorSplashOverlay(
@@ -79,7 +77,6 @@ fun MajorSplashOverlay(
     onFinished: () -> Unit,
 ) {
     val context = LocalContext.current
-    val palette = LocalBiliPurePalette.current
     val density = LocalDensity.current
     var skipping by remember { mutableStateOf(false) }
 
@@ -88,14 +85,11 @@ fun MajorSplashOverlay(
     }
     val hasCustomImage = customFile != null
 
-    val logoAlpha = remember { Animatable(0f) }
-    val logoScale = remember { Animatable(0.86f) }
-    val bgImageScale = remember { Animatable(1.06f) }
-
+    val bgImageScale = remember { Animatable(1.045f) }
     val sloganAlpha = remember { Animatable(0f) }
     val sloganOffsetY = remember { Animatable(with(density) { 8.dp.toPx() }) }
-
     val overlayAlpha = remember { Animatable(1f) }
+    var finishedDispatched by remember { mutableStateOf(false) }
 
     val reducedMotion = remember(context) {
         runCatching {
@@ -104,62 +98,62 @@ fun MajorSplashOverlay(
     }
 
     LaunchedEffect(skipping) {
-        if (skipping) {
+        if (skipping && !finishedDispatched) {
+            finishedDispatched = true
             overlayAlpha.animateTo(0f, tween(160, easing = BiliPureMotion.PageEasing))
             onFinished()
         }
     }
 
     LaunchedEffect(Unit) {
-        val totalMs = durationMs.coerceIn(900, 4000).toLong()
+        val totalMs = (if (hasCustomImage) durationMs.coerceIn(900, 4000) else 2200).toLong()
         val exitMs = 260L
 
         if (reducedMotion) {
             if (hapticEnabled) triggerSplashStrongHaptic(context, isPeakPulse = true)
             delay(220L)
-            onFinished()
+            if (!finishedDispatched) {
+                finishedDispatched = true
+                onFinished()
+            }
             return@LaunchedEffect
         }
 
-        // Phase 1: Emblem / custom wallpaper glides into focus
+        // Smooth subtle settle zoom across the splash hold
         launch {
-            logoAlpha.animateTo(1f, tween(260, easing = BiliPureMotion.SnapEasing))
-        }
-        launch {
-            logoScale.animateTo(1.0f, tween(480, easing = BiliPureMotion.SnapEasing))
-        }
-        if (hasCustomImage) {
-            launch {
-                bgImageScale.animateTo(1.0f, tween((totalMs - exitMs).toInt().coerceAtLeast(500), easing = BiliPureMotion.PageEasing))
-            }
+            bgImageScale.animateTo(
+                targetValue = 1.0f,
+                animationSpec = tween((totalMs - exitMs).toInt().coerceAtLeast(500), easing = BiliPureMotion.PageEasing),
+            )
         }
 
         // Haptic Pulse 1: strong deep linear-motor thump
         delay(85L)
         if (!skipping && hapticEnabled) triggerSplashStrongHaptic(context, isPeakPulse = false)
 
-        // Phase 2: Bottom slogan & micro-caption glide in
-        delay(65L)
-        launch {
-            sloganAlpha.animateTo(1f, tween(320, easing = BiliPureMotion.PageEasing))
-        }
-        launch {
-            sloganOffsetY.animateTo(0f, tween(340, easing = BiliPureMotion.SnapEasing))
+        if (hasCustomImage && showSlogan) {
+            delay(65L)
+            launch {
+                sloganAlpha.animateTo(1f, tween(320, easing = BiliPureMotion.PageEasing))
+            }
+            launch {
+                sloganOffsetY.animateTo(0f, tween(340, easing = BiliPureMotion.SnapEasing))
+            }
+            delay(150L)
+        } else {
+            delay(215L)
         }
 
-        // Haptic Pulse 2: punchy full-strength click right as emblem & slogan settle
-        delay(150L)
+        // Haptic Pulse 2: punchy full-strength linear-motor click
         if (!skipping && hapticEnabled) triggerSplashStrongHaptic(context, isPeakPulse = true)
 
-        // Hold cleanly for the remaining configured duration (elapsed so far = 300ms)
+        // Hold cleanly for remaining duration (elapsed so far = 300ms)
         val holdMs = (totalMs - 300L - exitMs).coerceAtLeast(320L)
         delay(holdMs)
-        if (skipping) return@LaunchedEffect
+        if (skipping || finishedDispatched) return@LaunchedEffect
 
-        // Phase 3: Smooth dissolve into Home
-        launch {
-            logoScale.animateTo(1.08f, tween(exitMs.toInt(), easing = BiliPureMotion.PageEasing))
-        }
+        // Smooth dissolve into Home
+        finishedDispatched = true
         overlayAlpha.animateTo(0f, tween(exitMs.toInt(), easing = BiliPureMotion.PageEasing))
         onFinished()
     }
@@ -167,17 +161,15 @@ fun MajorSplashOverlay(
     val lang = LocalAppLanguage.current
     val isEnglish = lang == AppLanguage.EN
     val resolvedMainSlogan = customSlogan.ifBlank {
-        tr("Lite Music · 发现好音乐", "Lite Music · Pure Sound")
+        tr("MikuMiku · 发现好音乐", "MikuMiku · Pure Sound")
     }
-    val mainSloganColor = if (hasCustomImage) Color(0xFFF2F4FA) else if (palette.isDark) palette.textPrimary else Color(0xFF15171E)
-    val subSloganColor = if (hasCustomImage) Color.White.copy(alpha = 0.56f) else if (palette.isDark) palette.textMuted else Color(0xFF15171E).copy(alpha = 0.48f)
-    val dividerColor = if (hasCustomImage) Color.White.copy(alpha = 0.28f) else if (palette.isDark) palette.divider else Color(0xFF15171E).copy(alpha = 0.18f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .graphicsLayer { alpha = overlayAlpha.value }
-            .background(if (hasCustomImage) Color(0xFF07070B) else if (palette.isDark) palette.bgCanvas else Color.White)
+            .clip(RoundedCornerShape(36.dp))
+            .background(if (hasCustomImage) Color(0xFF152546) else Color.White)
             .clickable(
                 interactionSource = null,
                 indication = null,
@@ -198,7 +190,7 @@ fun MajorSplashOverlay(
                         scaleY = bgImageScale.value
                     },
             )
-            // Soft bottom & subtle top scrim so emblem and slogan stay crisp over any photo
+            // Soft bottom & subtle top scrim so slogan stays crisp over any photo
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -211,29 +203,23 @@ fun MajorSplashOverlay(
                         )
                     ),
             )
-        }
-
-        // Center HD Lite Music Emblem ONLY on default pure-white splash (never overlaid on user's custom photo!)
-        if (!hasCustomImage) {
+        } else {
+            // Default Phone-Adapted Full-Bleed Illustration Splash (2.2s)
             Image(
-                painter = painterResource(id = R.drawable.ic_major_splash_logo),
-                colorFilter = if (palette.isDark || palette.isAccentVariant) ColorFilter.tint(palette.accent) else null,
-                contentDescription = "Lite Music",
-                contentScale = ContentScale.Fit,
+                painter = painterResource(id = R.drawable.miku_splash_poster),
+                contentDescription = "MikuMiku",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(228.dp)
+                    .fillMaxSize()
                     .graphicsLayer {
-                        alpha = logoAlpha.value
-                        scaleX = logoScale.value
-                        scaleY = logoScale.value
-                        translationY = with(density) { (-30).dp.toPx() }
+                        scaleX = bgImageScale.value
+                        scaleY = bgImageScale.value
                     },
             )
         }
 
-        // Bottom Brand Slogan Block (NetEase Cloud Music editorial hierarchy)
-        if (showSlogan) {
+        // Bottom Brand Slogan Block (shown only on custom gallery wallpaper so default artwork stays clean)
+        if (hasCustomImage && showSlogan) {
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -253,7 +239,7 @@ fun MajorSplashOverlay(
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = if (isEnglish) 0.3.sp else 0.9.sp,
                     ),
-                    color = mainSloganColor,
+                    color = Color(0xFFF2F4FA),
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -270,7 +256,7 @@ fun MajorSplashOverlay(
                         modifier = Modifier
                             .width(14.dp)
                             .height(0.6.dp)
-                            .background(dividerColor),
+                            .background(Color.White.copy(alpha = 0.28f)),
                     )
                     Text(
                         text = tr("Hi-Res 无损音质 · DeepSeek AI 驱动", "Hi-Res Lossless · DeepSeek AI"),
@@ -279,7 +265,7 @@ fun MajorSplashOverlay(
                             fontWeight = FontWeight.Normal,
                             letterSpacing = if (isEnglish) 0.15.sp else 0.4.sp,
                         ),
-                        color = subSloganColor,
+                        color = Color.White.copy(alpha = 0.56f),
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -288,7 +274,7 @@ fun MajorSplashOverlay(
                         modifier = Modifier
                             .width(14.dp)
                             .height(0.6.dp)
-                            .background(dividerColor),
+                            .background(Color.White.copy(alpha = 0.28f)),
                     )
                 }
             }
@@ -301,7 +287,6 @@ fun MajorSplashOverlay(
  * loads instantaneously on cold start without requiring persistent gallery permissions.
  */
 fun saveCustomSplashImage(context: Context, sourceUri: Uri, oldPath: String): String? = runCatching {
-    // Pass 1: Read image bounds only to compute safe subsampling
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     context.contentResolver.openInputStream(sourceUri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
     val rawW = bounds.outWidth
@@ -314,13 +299,11 @@ fun saveCustomSplashImage(context: Context, sourceUri: Uri, oldPath: String): St
         sample *= 2
     }
 
-    // Pass 2: Decode downsampled bitmap
     val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
     val decoded = context.contentResolver.openInputStream(sourceUri)?.use {
         BitmapFactory.decodeStream(it, null, decodeOpts)
     } ?: return null
 
-    // Final exact scale to <= 1920px on longest side
     val longest = maxOf(decoded.width, decoded.height)
     val finalBmp = if (longest > maxDim) {
         val ratio = maxDim.toFloat() / longest.toFloat()
@@ -339,7 +322,6 @@ fun saveCustomSplashImage(context: Context, sourceUri: Uri, oldPath: String): St
     }
     finalBmp.recycle()
 
-    // Remove previous custom splash file if present
     if (oldPath.isNotBlank() && oldPath != outFile.absolutePath) {
         runCatching { File(oldPath).delete() }
     }
