@@ -74,6 +74,7 @@ import kotlinx.coroutines.launch
 fun EbookDetailScreen(
     initialItem: EbookItem,
     repository: EbookRepository,
+    onOpenInAppBrowser: ((url: String, title: String) -> Unit)? = null,
     onOpenReader: (NovelBook, String, Int, Int) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -229,7 +230,11 @@ fun EbookDetailScreen(
                                     }
                                 }
                             } else if (canOpenWebsite) {
-                                CustomTabsHelper.openUrl(context, item.sourcePageUrl)
+                                if (onOpenInAppBrowser != null) {
+                                    onOpenInAppBrowser(item.sourcePageUrl, item.title)
+                                } else {
+                                    CustomTabsHelper.openUrl(context, item.sourcePageUrl)
+                                }
                             }
                         },
                     horizontalArrangement = Arrangement.Center,
@@ -286,7 +291,13 @@ fun EbookDetailScreen(
                                 .weight(1f)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(palette.softPillBg)
-                                .clickable { CustomTabsHelper.openUrl(context, item.sourcePageUrl) }
+                                .clickable {
+                                    if (onOpenInAppBrowser != null) {
+                                        onOpenInAppBrowser(item.sourcePageUrl, item.title)
+                                    } else {
+                                        CustomTabsHelper.openUrl(context, item.sourcePageUrl)
+                                    }
+                                }
                                 .padding(vertical = 11.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically,

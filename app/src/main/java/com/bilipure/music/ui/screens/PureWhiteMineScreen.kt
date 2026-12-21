@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LightMode
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Person
@@ -123,6 +124,7 @@ fun PureWhiteMineScreen(
     onOpenQrLogin: () -> Unit,
     onLogout: () -> Unit,
     onOpenDeepSeekConfig: () -> Unit,
+    onOpenBrowser: () -> Unit = {},
     onOpenLiked: () -> Unit,
     onPlayLiked: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -423,6 +425,60 @@ fun PureWhiteMineScreen(
                             } else {
                                 tr("点击配置 API Key，解锁私人推荐与 AI 识词", "Tap to configure API Key for AI features")
                             },
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = palette.textMuted,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+
+                // Independent Built-in Via-Style Browser Entry Row (no bottom-bar clutter)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pressableScale(0.985f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.bgElevated)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenBrowser()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(palette.accentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Language,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = tr("浏览器", "Browser"),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = palette.textPrimary,
+                        )
+                        Text(
+                            text = tr("独立极简内置浏览器 · 多标签、广告过滤与电子书下载", "Lightweight built-in browser · Tabs, AdBlock & Downloads"),
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
                             color = palette.textSecondary,
                             maxLines = 1,

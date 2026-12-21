@@ -69,6 +69,7 @@ import com.bilipure.music.core.live.LivePlatform
 import com.bilipure.music.core.live.LiveRepository
 import com.bilipure.music.core.live.LiveRoom
 import com.bilipure.music.core.live.LiveRoomStatus
+import com.bilipure.music.core.live.twitch.TWITCH_BRAND_COLOR_HEX
 import com.bilipure.music.ui.components.LiveRoomCard
 import com.bilipure.music.ui.components.SpinningRefreshArrow
 import com.bilipure.music.ui.components.WhiteCardRefreshLoader
@@ -193,8 +194,18 @@ fun LiveSearchScreen(
             .collect { loadMore() }
     }
 
-    val hotSuggestions = remember {
-        listOf("虚拟主播", "原神", "英雄联盟", "星穹铁道", "明日方舟", "音乐电台", "初音未来", "独立游戏")
+    val platform = liveRepository.provider.platform
+    val isTwitch = platform == LivePlatform.TWITCH
+    val accentColor = if (isTwitch) Color(TWITCH_BRAND_COLOR_HEX) else palette.accent
+    val accentFillColor = if (isTwitch) Color(TWITCH_BRAND_COLOR_HEX) else palette.accentFill
+    val onAccentFillColor = if (isTwitch) Color.White else palette.onAccentFill
+
+    val hotSuggestions = remember(isTwitch) {
+        if (isTwitch) {
+            listOf("Just Chatting", "League of Legends", "VALORANT", "Minecraft", "Music", "VTuber", "Genshin Impact", "Apex Legends")
+        } else {
+            listOf("虚拟主播", "原神", "英雄联盟", "星穹铁道", "明日方舟", "音乐电台", "初音未来", "独立游戏")
+        }
     }
 
     Column(
@@ -237,7 +248,13 @@ fun LiveSearchScreen(
                 Icon(Icons.Rounded.Search, contentDescription = null, tint = palette.textMuted, modifier = Modifier.size(17.dp))
                 Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (query.isEmpty()) {
-                        Text("搜索主播、直播间、分区或粘贴直播间号/链接", fontSize = 12.5.sp, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = if (isTwitch) "搜索 Twitch 主播、游戏或粘贴 twitch.tv/频道名" else "搜索主播、直播间、分区或粘贴直播间号/链接",
+                            fontSize = 12.5.sp,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     BasicTextField(
                         value = query,
@@ -274,17 +291,17 @@ fun LiveSearchScreen(
                     modifier = Modifier
                         .height(28.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(palette.accentFill)
+                        .background(accentFillColor)
                         .clickable { executeSearch(query) }
                         .padding(horizontal = 12.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text("搜索", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.onAccentFill)
+                    Text("搜索", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = onAccentFillColor)
                 }
             }
         }
 
-        // Instant Direct Room Jump Card when user enters a numeric room ID or live.bilibili.com link
+        // Instant Direct Room Jump Card when user enters a numeric room ID, live.bilibili.com, or twitch.tv/<login> link
         if (directRoomId != null) {
             Row(
                 modifier = Modifier
@@ -292,19 +309,20 @@ fun LiveSearchScreen(
                     .padding(horizontal = 14.dp, vertical = 4.dp)
                     .pressableScale(0.98f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(palette.accentSoft)
-                    .border(0.9.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                    .background(accentColor.copy(alpha = if (palette.isDark) 0.18f else 0.10f))
+                    .border(0.9.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onSaveHistory(directRoomId)
                         onOpenRoom(
                             LiveRoom(
-                                platform = LivePlatform.BILIBILI,
+                                platform = platform,
                                 roomId = directRoomId,
-                                title = "直播间 $directRoomId",
+                                title = if (isTwitch) "$directRoomId 的 Twitch 频道" else "直播间 $directRoomId",
                                 coverUrl = "",
-                                anchorName = "",
+                                anchorName = if (isTwitch) directRoomId else "",
                                 status = LiveRoomStatus.UNKNOWN,
+                                channelLogin = if (isTwitch) directRoomId else "",
                             )
                         )
                     }
@@ -312,10 +330,19 @@ fun LiveSearchScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Rounded.LiveTv, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.LiveTv, contentDescription = null, tint = accentColor, modifier = Modifier.size(20.dp))
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("直达 B 站直播间：$directRoomId", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = palette.accent)
-                    Text("点击直接解析房间真实 ID 与开播状态", fontSize = 11.sp, color = palette.textSecondary)
+                    Text(
+                        text = if (isTwitch) "直达 Twitch 频道：$directRoomId" else "直达 B 站直播间：$directRoomId",
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = accentColor,
+                    )
+                    Text(
+                        text = if (isTwitch) "点击直接打开官方播放器并检测实时开播状态" else "点击直接解析房间真实 ID 与开播状态",
+                        fontSize = 11.sp,
+                        color = palette.textSecondary,
+                    )
                 }
             }
         }
@@ -494,6 +521,7 @@ fun LiveSearchScreen(
                                                 anchorUid = anchor.uid,
                                                 areaName = anchor.areaName,
                                                 status = if (anchor.isLive) LiveRoomStatus.LIVE else LiveRoomStatus.OFFLINE,
+                                                channelLogin = if (anchor.platform == LivePlatform.TWITCH) anchor.roomId else "",
                                             )
                                         )
                                     }

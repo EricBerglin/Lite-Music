@@ -8,4 +8,8 @@
     <cache-path
         name="kazumi_installer"
         path="kazumi_installer/" />
+    <!-- Scoped strictly to MikuMiku built-in browser downloads -->
+    <files-path
+        name="browser_downloads"
+        path="browser_downloads/" />
 </paths>

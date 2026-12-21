@@ -212,6 +212,16 @@ class AppPreferences(context: Context) {
     )
     val backgroundPreloadIntervalHours: StateFlow<Int> = _backgroundPreloadIntervalHours.asStateFlow()
 
+    // Live streaming settings
+    private val _twitchWorkerBaseUrl = MutableStateFlow(loadMigratedTwitchWorkerBaseUrl())
+    val twitchWorkerBaseUrl: StateFlow<String> = _twitchWorkerBaseUrl.asStateFlow()
+
+    private val _twitchLanguageFilter = MutableStateFlow(prefs.getString(KEY_TWITCH_LANGUAGE_FILTER, "all").orEmpty())
+    val twitchLanguageFilter: StateFlow<String> = _twitchLanguageFilter.asStateFlow()
+
+    private val _twitchChatAiTranslateEnabled = MutableStateFlow(prefs.getBoolean(KEY_TWITCH_CHAT_AI_TRANSLATE, false))
+    val twitchChatAiTranslateEnabled: StateFlow<Boolean> = _twitchChatAiTranslateEnabled.asStateFlow()
+
     // Multi-platform Graphic Feed settings
     private val _enabledFeedPlatforms = MutableStateFlow(loadEnabledFeedPlatforms())
     val enabledFeedPlatforms: StateFlow<Set<String>> = _enabledFeedPlatforms.asStateFlow()
@@ -220,7 +230,11 @@ class AppPreferences(context: Context) {
     private val _selectedFeedFilterPlatforms = MutableStateFlow(loadSelectedFeedFilterPlatforms())
     val selectedFeedFilterPlatforms: StateFlow<Set<String>> = _selectedFeedFilterPlatforms.asStateFlow()
 
-    // Last selected platform inside the dedicated 「其他」 third-party channel ("" = 综合)
+    // Last selected platform(s) inside the dedicated 「其他」 third-party channel (empty = 全部来源 / 综合推荐)
+    private val _otherChannelSelectedPlatforms = MutableStateFlow(loadOtherChannelSelectedPlatforms())
+    val otherChannelSelectedPlatforms: StateFlow<Set<String>> = _otherChannelSelectedPlatforms.asStateFlow()
+
+    // Legacy single-id mirror for backward compatibility
     private val _otherChannelPlatformId = MutableStateFlow(prefs.getString(KEY_OTHER_CHANNEL_PLATFORM_ID, "").orEmpty())
     val otherChannelPlatformId: StateFlow<String> = _otherChannelPlatformId.asStateFlow()
 
@@ -832,6 +846,16 @@ class AppPreferences(context: Context) {
         return raw.split(',').map { it.trim() }.filter { it in com.bilipure.music.core.feed.FeedPlatform.allIds }.toSet()
     }
 
+    private fun loadOtherChannelSelectedPlatforms(): Set<String> {
+        val raw = prefs.getString(KEY_OTHER_CHANNEL_SELECTED_PLATFORMS, null)
+        if (raw != null) {
+            if (raw.isBlank()) return emptySet()
+            return raw.split(',').map { it.trim() }.filter { it in com.bilipure.music.core.feed.FeedPlatform.thirdPartyIds }.toSet()
+        }
+        val legacySingle = prefs.getString(KEY_OTHER_CHANNEL_PLATFORM_ID, "").orEmpty().trim()
+        return if (legacySingle in com.bilipure.music.core.feed.FeedPlatform.thirdPartyIds) setOf(legacySingle) else emptySet()
+    }
+
     fun setFeedPlatformEnabled(platformId: String, enabled: Boolean) {
         val current = _enabledFeedPlatforms.value.toMutableSet()
         if (enabled) {
@@ -847,6 +871,10 @@ class AppPreferences(context: Context) {
         if (filtered != _selectedFeedFilterPlatforms.value) {
             setSelectedFeedFilterPlatforms(filtered)
         }
+        val filteredOther = _otherChannelSelectedPlatforms.value.intersect(current)
+        if (filteredOther != _otherChannelSelectedPlatforms.value) {
+            setOtherChannelSelectedPlatforms(filteredOther)
+        }
     }
 
     fun setSelectedFeedFilterPlatforms(platformIds: Set<String>) {
@@ -855,10 +883,55 @@ class AppPreferences(context: Context) {
         prefs.edit().putString(KEY_SELECTED_FEED_FILTER_PLATFORMS, clean.joinToString(",")).apply()
     }
 
+    fun setOtherChannelSelectedPlatforms(platformIds: Set<String>) {
+        val enabledThirdParty = _enabledFeedPlatforms.value.intersect(com.bilipure.music.core.feed.FeedPlatform.thirdPartyIds)
+        val clean = platformIds.intersect(enabledThirdParty)
+        // If user selected every enabled third-party platform, normalize to empty set ("全部来源")
+        val normalized = if (clean.isNotEmpty() && clean == enabledThirdParty) emptySet() else clean
+        _otherChannelSelectedPlatforms.value = normalized
+        val singleLegacy = if (normalized.size == 1) normalized.first() else ""
+        _otherChannelPlatformId.value = singleLegacy
+        prefs.edit()
+            .putString(KEY_OTHER_CHANNEL_SELECTED_PLATFORMS, normalized.joinToString(","))
+            .putString(KEY_OTHER_CHANNEL_PLATFORM_ID, singleLegacy)
+            .apply()
+    }
+
     fun setOtherChannelPlatformId(platformId: String) {
         val clean = platformId.trim().takeIf { it in com.bilipure.music.core.feed.FeedPlatform.thirdPartyIds }.orEmpty()
-        _otherChannelPlatformId.value = clean
-        prefs.edit().putString(KEY_OTHER_CHANNEL_PLATFORM_ID, clean).apply()
+        setOtherChannelSelectedPlatforms(if (clean.isBlank()) emptySet() else setOf(clean))
+    }
+
+    private fun loadMigratedTwitchWorkerBaseUrl(): String {
+        val raw = prefs.getString(KEY_TWITCH_WORKER_BASE_URL, "").orEmpty()
+        val resolved = com.bilipure.music.core.live.twitch.TwitchApiService.resolveEffectiveWorkerUrl(raw)
+        if (raw.isNotBlank() && resolved.equals(com.bilipure.music.core.live.twitch.TwitchApiService.DEFAULT_OFFICIAL_WORKER_URL, ignoreCase = true)) {
+            // Migrate any legacy official workers.dev URL cleanly to default (empty stored value = official default)
+            prefs.edit().putString(KEY_TWITCH_WORKER_BASE_URL, "").apply()
+        }
+        return resolved
+    }
+
+    fun setTwitchWorkerBaseUrl(url: String) {
+        val resolved = com.bilipure.music.core.live.twitch.TwitchApiService.resolveEffectiveWorkerUrl(url)
+        _twitchWorkerBaseUrl.value = resolved
+        val toStore = if (resolved.equals(com.bilipure.music.core.live.twitch.TwitchApiService.DEFAULT_OFFICIAL_WORKER_URL, ignoreCase = true)) {
+            ""
+        } else {
+            resolved
+        }
+        prefs.edit().putString(KEY_TWITCH_WORKER_BASE_URL, toStore).apply()
+    }
+
+    fun setTwitchLanguageFilter(langId: String) {
+        val clean = langId.trim().ifBlank { "all" }
+        _twitchLanguageFilter.value = clean
+        prefs.edit().putString(KEY_TWITCH_LANGUAGE_FILTER, clean).apply()
+    }
+
+    fun setTwitchChatAiTranslateEnabled(enabled: Boolean) {
+        _twitchChatAiTranslateEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_TWITCH_CHAT_AI_TRANSLATE, enabled).apply()
     }
 
     fun resetFeedPlatformDefaults() {
@@ -1050,6 +1123,7 @@ class AppPreferences(context: Context) {
         private const val KEY_ENABLED_FEED_PLATFORMS = "enabled_feed_platforms_v1"
         private const val KEY_SELECTED_FEED_FILTER_PLATFORMS = "selected_feed_filter_platforms_v1"
         private const val KEY_OTHER_CHANNEL_PLATFORM_ID = "other_channel_platform_id_v1"
+        private const val KEY_OTHER_CHANNEL_SELECTED_PLATFORMS = "other_channel_selected_platforms_v1"
         private const val KEY_ZHIHU_ACCESS_SECRET = "zhihu_open_access_secret_v1"
         private const val KEY_ZHIHU_HOT_ENABLED = "zhihu_hot_rss_enabled_v1"
         private const val KEY_ZHIHU_DAILY_ENABLED = "zhihu_daily_rss_enabled_v1"
@@ -1059,6 +1133,9 @@ class AppPreferences(context: Context) {
         private const val KEY_ZHIHU_AUTO_OPEN_WEB_ON_SUMMARY = "zhihu_auto_open_web_on_summary_v1"
         private const val KEY_LIVE_SEARCH_HISTORY = "bili_live_search_history_v1"
         private const val KEY_LIVE_DANMAKU_CONFIG = "bili_live_danmaku_config_v1"
+        private const val KEY_TWITCH_WORKER_BASE_URL = "twitch_worker_base_url_v1"
+        private const val KEY_TWITCH_LANGUAGE_FILTER = "twitch_language_filter_v1"
+        private const val KEY_TWITCH_CHAT_AI_TRANSLATE = "twitch_chat_ai_translate_v1"
         private const val KEY_NOVEL_READER_CONFIG = "mikumi_novel_reader_config_v1"
         const val DEFAULT_BG_PRELOAD_INTERVAL_HOURS = 2
         const val DEFAULT_STREAM_CACHE_LIMIT_MB = 500

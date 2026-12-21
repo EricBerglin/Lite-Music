@@ -138,9 +138,9 @@ class SqliteFeedStore(
         limit: Int,
     ): List<FeedItem> {
         val catFilter = when (category) {
-            null, ArticleTopicTab.ALL, ArticleTopicTab.HOT_LIST, ArticleTopicTab.OTHER,
+            null, ArticleTopicTab.ALL, ArticleTopicTab.OTHER,
             ArticleTopicTab.GAME_ZONE, ArticleTopicTab.TECH, ArticleTopicTab.ACG,
-            ArticleTopicTab.QA, ArticleTopicTab.DAILY,
+            ArticleTopicTab.DAILY,
             -> null
             else -> category.id
         }
@@ -1103,11 +1103,7 @@ class FeedAggregator(
 
         val scored = qualityScorer.scoreBatch(working)
         val deduped = deduplicator.deduplicate(scored, classifier = classifier)
-        val preRanked = if (topic == ArticleTopicTab.HOT_LIST) {
-            popularityRanker.rankForHotList(deduped, limit = (targetCount * 2).coerceAtLeast(40))
-        } else {
-            deduped
-        }
+        val preRanked = deduped
         return diversityEngine.mixAndRank(
             candidates = preRanked,
             topic = topic,

@@ -59,6 +59,14 @@ interface LiveProvider {
 
     suspend fun getLiveStatus(roomId: String): LiveRoomStatus
 
+    suspend fun getBatchLiveStatuses(roomIds: List<String>): Map<String, LiveRoomStatus> {
+        val out = LinkedHashMap<String, LiveRoomStatus>()
+        for (id in roomIds.distinct().take(20)) {
+            runCatching { out[id] = getLiveStatus(id) }
+        }
+        return out
+    }
+
     suspend fun getAccountFollowingLiveRooms(page: Int = 1): LiveRoomPage =
         LiveRoomPage(emptyList(), hasMore = false)
 

@@ -67,17 +67,17 @@ class FeedCategoryClassifier {
             strongKeywords = listOf("圣遗物", "配队", "命座", "遗器", "光锥", "声骸", "驱动盘", "干员测评", "基建", "一图流", "保姆级", "全收集", "打法攻略", "通关攻略", "加点", "出装"),
             normalKeywords = listOf("攻略", "教程", "路线", "宝箱", "深渊", "boss打法", "养成", "技能解析"),
         ),
-        // e.g. 「原神枫丹交响音乐会」 or 「有哪些让人百听不厌的歌曲？」 -> 音乐世界
+        // e.g. 「原神枫丹交响音乐会」 -> 二次元 / 游戏音乐
         SubTopicRule(
-            tab = ArticleTopicTab.MUSIC_WORLD,
-            subTopic = "游戏音乐",
+            tab = ArticleTopicTab.ACG,
+            subTopic = "音乐赏析",
             titleWeight = 3.0,
             strongKeywords = listOf("交响音乐会", "音乐会", "原声带", "ost", "游戏音乐", "乐评", "专辑评测", "单曲赏析", "编曲", "混音", "钢琴曲", "吉他谱", "初音未来", "vocaloid", "术力口", "live现场", "百听不厌的歌", "歌曲", "歌单", "演唱会"),
             normalKeywords = listOf("音乐", "歌手", "乐队", "唱片", "黑胶", "耳机音质", "hifi", "单曲", "专辑"),
         ),
-        // AI Frontier
+        // AI Frontier (grouped under original 科技数码)
         SubTopicRule(
-            tab = ArticleTopicTab.AI_FRONTIER,
+            tab = ArticleTopicTab.TECH,
             subTopic = "AI工具",
             titleWeight = 2.8,
             strongKeywords = listOf("deepseek", "openai", "chatgpt", "claude", "gemini", "大模型", "人工智能", "ai模型", "ai工具", "智能体", "agent", "开源模型", "sora", "文生视频", "ai编程", "mcp", "新模型", "token"),
@@ -151,7 +151,7 @@ class FeedCategoryClassifier {
         ),
         // Q&A (kept lower weight than domain-specific verticals so "如何评价原神/DeepSeek/电影" routes to the true domain!)
         SubTopicRule(
-            tab = ArticleTopicTab.QA,
+            tab = ArticleTopicTab.STUDY,
             subTopic = "知识问答",
             titleWeight = 1.2,
             strongKeywords = listOf("科普", "原理", "冷知识", "是什么原理", "科学解释", "注意事项"),
@@ -276,9 +276,7 @@ class FeedCategoryClassifier {
         val extraMultiTags = buildList {
             addAll(entities)
             // Preserve reliable secondary Q&A tag for genuine advice/how-to/science questions (e.g. 「第一次装机有哪些注意事项？」)
-            if (bestTab != ArticleTopicTab.QA &&
-                (titleLower.contains("注意事项") || titleLower.contains("为什么") || titleLower.contains("科普") || titleLower.contains("怎么选") || titleLower.contains("值得购买吗"))
-            ) {
+            if (titleLower.contains("注意事项") || titleLower.contains("为什么") || titleLower.contains("科普") || titleLower.contains("怎么选") || titleLower.contains("值得购买吗")) {
                 add("知识问答")
             }
         }.distinct()
@@ -317,32 +315,17 @@ class FeedCategoryClassifier {
      */
     fun matchesTopic(item: FeedItem, topic: ArticleTopicTab): Boolean = when (topic) {
         ArticleTopicTab.ALL -> true
-        ArticleTopicTab.HOT_LIST -> {
-            item.capabilities.providesRealHeatMetrics ||
-                (item.heatRank != null && item.heatRank > 0) ||
-                item.popularityScore >= 72.0
-        }
         ArticleTopicTab.DYNAMICS -> item.platform == FeedPlatform.BILIBILI && item.contentType == FeedContentType.DYNAMIC
         ArticleTopicTab.GAME_ZONE -> {
             item.primaryCategory == ArticleTopicTab.GAME_ZONE.id ||
                 item.primaryCategory == ArticleTopicTab.GAME.id
         }
         ArticleTopicTab.GAME -> item.primaryCategory == ArticleTopicTab.GAME.id
-        ArticleTopicTab.TECH -> {
-            item.primaryCategory == ArticleTopicTab.TECH.id ||
-                item.primaryCategory == ArticleTopicTab.AI_FRONTIER.id
-        }
-        ArticleTopicTab.AI_FRONTIER -> item.primaryCategory == ArticleTopicTab.AI_FRONTIER.id
+        ArticleTopicTab.TECH -> item.primaryCategory == ArticleTopicTab.TECH.id
         ArticleTopicTab.ACG -> {
             item.primaryCategory == ArticleTopicTab.ACG.id ||
                 item.primaryCategory == ArticleTopicTab.ILLUSTRATION.id ||
                 item.platform == FeedPlatform.BANGUMI
-        }
-        ArticleTopicTab.MUSIC_WORLD -> item.primaryCategory == ArticleTopicTab.MUSIC_WORLD.id
-        ArticleTopicTab.QA -> {
-            item.primaryCategory == ArticleTopicTab.QA.id ||
-                "知识问答" in item.tags ||
-                (item.platform == FeedPlatform.V2EX && item.rawCategory.contains("问与答"))
         }
         ArticleTopicTab.OTHER -> item.platform != FeedPlatform.BILIBILI
         ArticleTopicTab.DAILY -> {
@@ -367,12 +350,10 @@ class FeedCategoryClassifier {
         FeedPlatform.GCORES, FeedPlatform.CHUAPP -> ArticleTopicTab.GAME_ZONE
         FeedPlatform.ITHOME, FeedPlatform.IFANR -> ArticleTopicTab.TECH
         FeedPlatform.BANGUMI -> ArticleTopicTab.ACG
-        FeedPlatform.ZHIHU -> ArticleTopicTab.QA
+        FeedPlatform.ZHIHU -> ArticleTopicTab.DAILY
         FeedPlatform.V2EX -> {
             if (rawCatLower.contains("生活") || rawCatLower.contains("职场") || rawCatLower.contains("日常")) {
                 ArticleTopicTab.DAILY
-            } else if (rawCatLower.contains("问与答") || rawCatLower.contains("qna")) {
-                ArticleTopicTab.QA
             } else {
                 ArticleTopicTab.TECH
             }

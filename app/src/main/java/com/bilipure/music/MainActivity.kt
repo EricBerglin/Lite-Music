@@ -142,11 +142,16 @@ import com.bilipure.music.ui.screens.LibraryScreen
 import com.bilipure.music.core.live.LiveRoom
 import com.bilipure.music.ui.screens.LittleTvFeedScreen
 import com.bilipure.music.ui.screens.LittleTvPlayerScreen
+import com.bilipure.music.core.live.LivePlatform
 import com.bilipure.music.ui.screens.LiveHomeUiCache
 import com.bilipure.music.ui.screens.LivePlayerScreen
 import com.bilipure.music.ui.screens.LiveSearchScreen
+import com.bilipure.music.ui.screens.TwitchHomeUiCache
+import com.bilipure.music.ui.screens.TwitchPlayerScreen
 import com.bilipure.music.ui.screens.VideoLivePagerScreen
 import com.bilipure.music.ui.screens.novel.NovelModuleHost
+import com.bilipure.music.core.browser.BrowserLaunchRequest
+import com.bilipure.music.ui.screens.browser.BrowserScreen
 import com.bilipure.music.ui.screens.LocalPlaylistsListScreen
 import com.bilipure.music.ui.screens.MyBiliProfileScreen
 import com.bilipure.music.ui.screens.MyBiliProfileTab
@@ -223,6 +228,10 @@ private sealed class SubPage {
     data class ZhihuWebReader(
         val url: String,
         val title: String,
+        val returnTo: SubPage? = null,
+    ) : SubPage()
+    data class Browser(
+        val request: BrowserLaunchRequest = BrowserLaunchRequest(),
         val returnTo: SubPage? = null,
     ) : SubPage()
     data object LittleTv : SubPage()
@@ -810,10 +819,12 @@ private fun BiliPureRootShell(
     val backgroundPreloadIntervalHours by app.preferences.backgroundPreloadIntervalHours.collectAsState()
     val enabledFeedPlatforms by app.preferences.enabledFeedPlatforms.collectAsState()
     val selectedFeedFilterPlatforms by app.preferences.selectedFeedFilterPlatforms.collectAsState()
-    val otherChannelPlatformId by app.preferences.otherChannelPlatformId.collectAsState()
-    val selectedOtherPlatform = remember(otherChannelPlatformId, enabledFeedPlatforms) {
-        FeedPlatform.fromId(otherChannelPlatformId)
-            ?.takeIf { it != FeedPlatform.BILIBILI && it.id in enabledFeedPlatforms }
+    val otherChannelSelectedPlatformIds by app.preferences.otherChannelSelectedPlatforms.collectAsState()
+    val selectedOtherPlatforms = remember(otherChannelSelectedPlatformIds, enabledFeedPlatforms) {
+        otherChannelSelectedPlatformIds
+            .mapNotNull { FeedPlatform.fromId(it) }
+            .filter { it != FeedPlatform.BILIBILI && it.id in enabledFeedPlatforms }
+            .toSet()
     }
     val zhihuAccessSecret by app.preferences.zhihuAccessSecret.collectAsState()
     val zhihuHotEnabled by app.preferences.zhihuHotEnabled.collectAsState()
@@ -912,6 +923,8 @@ private fun BiliPureRootShell(
     val littleTvTabCache = remember { mutableStateMapOf<LittleTvTab, List<BiliVideoItem>>() }
     val littleTvTabScrollPos = remember { mutableStateMapOf<LittleTvTab, Pair<Int, Int>>() }
     val liveHomeUiCache = remember { LiveHomeUiCache() }
+    val twitchHomeUiCache = remember { TwitchHomeUiCache() }
+    var selectedLivePlatform by remember { mutableStateOf(LivePlatform.BILIBILI) }
     var musicWasPlayingBeforeLive by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
 
@@ -1498,9 +1511,11 @@ private fun BiliPureRootShell(
             .mapNotNull { FeedPlatform.fromId(it) }
             .filter { it != FeedPlatform.BILIBILI }
             .toSet()
-        val chosen = FeedPlatform.fromId(app.preferences.otherChannelPlatformId.value)
-            ?.takeIf { it != FeedPlatform.BILIBILI && it in enabledThirdParty }
-        return if (chosen != null) setOf(chosen) else enabledThirdParty.ifEmpty { FeedPlatform.thirdPartyPlatforms.toSet() }
+        val chosen = app.preferences.otherChannelSelectedPlatforms.value
+            .mapNotNull { FeedPlatform.fromId(it) }
+            .filter { it != FeedPlatform.BILIBILI && it in enabledThirdParty }
+            .toSet()
+        return if (chosen.isNotEmpty()) chosen else enabledThirdParty.ifEmpty { FeedPlatform.thirdPartyPlatforms.toSet() }
     }
 
     fun isMultiPlatformFeedActive(topic: ArticleTopicTab): Boolean = topic == ArticleTopicTab.OTHER
@@ -1990,7 +2005,7 @@ private fun BiliPureRootShell(
         }
         val reqId = ++articleRequestSeq
         activeUnifiedFeedJob?.cancel()
-        val otherKey = app.preferences.otherChannelPlatformId.value.ifBlank { "all" }
+        val otherKey = activePlatforms.map { it.id }.sorted().joinToString(",").ifBlank { "all" }
         val cachedOtherRam = otherPlatformMemoryCache[otherKey].orEmpty()
         val sameFeed = topic == articleTopic && activeArticleSearch.isBlank()
         val prevVisibleIds = if (sameFeed && forceRefresh) unifiedFeedItems.map { it.globalId }.toSet() else emptySet()
@@ -2647,6 +2662,16 @@ private fun BiliPureRootShell(
                 if (subPage is SubPage.Artist && returnSubPageAfterArtist != null) {
                     subPage = returnSubPageAfterArtist
                     returnSubPageAfterArtist = null
+                } else if (subPage is SubPage.Browser) {
+                    val bTarget = subPage as SubPage.Browser
+                    if (bTarget.returnTo != null) {
+                        subPage = bTarget.returnTo
+                    } else if (returnSubPageAfterArticleReader != null) {
+                        subPage = returnSubPageAfterArticleReader
+                        returnSubPageAfterArticleReader = null
+                    } else {
+                        subPage = null
+                    }
                 } else if (subPage is SubPage.ZhihuWebReader) {
                     val webTarget = subPage as SubPage.ZhihuWebReader
                     subPage = webTarget.returnTo ?: returnSubPageAfterArticleReader
@@ -2696,7 +2721,7 @@ private fun BiliPureRootShell(
     val hasMiniPlayer = playbackState.currentTrack != null
     val bottomBarClearance = PaddingValues(
         bottom = when {
-            palette.isPureWhiteCard && (subPage == SubPage.Settings || subPage == SubPage.Search || subPage is SubPage.ArticleSearch || subPage == SubPage.LittleTvSearch || subPage == SubPage.LiveSearch || subPage == SubPage.Novel || subPage == SubPage.MyBiliProfile) -> 24.dp
+            palette.isPureWhiteCard && (subPage == SubPage.Settings || subPage == SubPage.Search || subPage is SubPage.ArticleSearch || subPage == SubPage.LittleTvSearch || subPage == SubPage.LiveSearch || subPage == SubPage.Novel || subPage == SubPage.MyBiliProfile || subPage is SubPage.Browser) -> 24.dp
             palette.isPureWhiteCard -> 88.dp
             hasMiniPlayer -> 168.dp
             else -> 104.dp
@@ -2873,6 +2898,9 @@ private fun BiliPureRootShell(
                             biliApi = app.biliApi,
                             aiMusicService = app.aiMusicService,
                             liveRepository = app.liveRepository,
+                            twitchRepository = app.twitchLiveRepository,
+                            twitchProvider = app.twitchProvider,
+                            preferences = app.preferences,
                             reserveManager = app.contentReserveManager,
                             initialPage = littleTvPagerPage,
                             onPageChanged = { littleTvPagerPage = it },
@@ -2881,6 +2909,9 @@ private fun BiliPureRootShell(
                             cachedTabVideos = littleTvTabCache,
                             cachedTabScrollPos = littleTvTabScrollPos,
                             liveHomeUiCache = liveHomeUiCache,
+                            twitchHomeUiCache = twitchHomeUiCache,
+                            selectedLivePlatform = selectedLivePlatform,
+                            onSelectLivePlatform = { selectedLivePlatform = it },
                             isBiliLoggedIn = currentUser != null,
                             onOpenVideoSearch = {
                                 clearDedicatedVideoSearch()
@@ -2921,7 +2952,7 @@ private fun BiliPureRootShell(
                         )
 
                         SubPage.LiveSearch -> LiveSearchScreen(
-                            liveRepository = app.liveRepository,
+                            liveRepository = if (selectedLivePlatform == LivePlatform.TWITCH) app.twitchLiveRepository else app.liveRepository,
                             searchHistory = liveSearchHistory,
                             onSaveHistory = { app.preferences.addLiveSearchQuery(it) },
                             onRemoveHistory = { app.preferences.removeLiveSearchQuery(it) },
@@ -2937,30 +2968,58 @@ private fun BiliPureRootShell(
                             },
                         )
 
-                        is SubPage.LivePlayer -> LivePlayerScreen(
-                            initialRoom = target.room,
-                            biliHttp = app.httpClient,
-                            liveRepository = app.liveRepository,
-                            preferences = app.preferences,
-                            isBiliLoggedIn = currentUser != null,
-                            onEnterLivePlayback = {
+                        is SubPage.LivePlayer -> {
+                            val enterLiveAudioHandoff = {
                                 val wasPlaying = app.playerController.state.value.isPlaying
                                 musicWasPlayingBeforeLive = wasPlaying
                                 if (wasPlaying) app.playerController.pause()
-                            },
-                            onExitLivePlayback = {
+                            }
+                            val exitLiveAudioHandoff = {
                                 if (musicWasPlayingBeforeLive) {
                                     musicWasPlayingBeforeLive = false
                                     if (!app.playerController.state.value.isPlaying && app.playerController.state.value.currentTrack != null) {
                                         app.playerController.togglePlayPause()
                                     }
                                 }
-                            },
-                            onBack = {
+                            }
+                            val backFromLive = {
                                 subPage = returnSubPageAfterLivePlayer ?: SubPage.LittleTv
                                 returnSubPageAfterLivePlayer = null
-                            },
-                        )
+                            }
+                            if (target.room.platform == LivePlatform.TWITCH) {
+                                TwitchPlayerScreen(
+                                    initialRoom = target.room,
+                                    twitchProvider = app.twitchProvider,
+                                    twitchRepository = app.twitchLiveRepository,
+                                    preferences = app.preferences,
+                                    onOpenInAppBrowser = { url, title ->
+                                        subPage = SubPage.Browser(
+                                            request = BrowserLaunchRequest(
+                                                initialUrl = url,
+                                                titleHint = title,
+                                                openDirectlyWithoutHome = true,
+                                                sourceTag = "twitch_live",
+                                            ),
+                                            returnTo = target,
+                                        )
+                                    },
+                                    onEnterLivePlayback = enterLiveAudioHandoff,
+                                    onExitLivePlayback = exitLiveAudioHandoff,
+                                    onBack = backFromLive,
+                                )
+                            } else {
+                                LivePlayerScreen(
+                                    initialRoom = target.room,
+                                    biliHttp = app.httpClient,
+                                    liveRepository = app.liveRepository,
+                                    preferences = app.preferences,
+                                    isBiliLoggedIn = currentUser != null,
+                                    onEnterLivePlayback = enterLiveAudioHandoff,
+                                    onExitLivePlayback = exitLiveAudioHandoff,
+                                    onBack = backFromLive,
+                                )
+                            }
+                        }
 
                         SubPage.Novel -> NovelModuleHost(
                             repository = app.novelRepository,
@@ -2987,7 +3046,39 @@ private fun BiliPureRootShell(
                                     }
                                 }
                             },
+                            onOpenInAppBrowser = { url, title ->
+                                subPage = SubPage.Browser(
+                                    request = BrowserLaunchRequest(
+                                        initialUrl = url,
+                                        titleHint = title,
+                                        openDirectlyWithoutHome = true,
+                                        sourceTag = "ebook_zlib",
+                                    ),
+                                    returnTo = SubPage.Novel,
+                                )
+                            },
                             onExitToMusicHome = { subPage = null },
+                        )
+
+                        is SubPage.Browser -> BrowserScreen(
+                            browserManager = app.browserManager,
+                            ebookRepository = app.ebookRepository,
+                            launchRequest = target.request,
+                            onPauseMusicForWebMedia = {
+                                if (app.playerController.state.value.isPlaying) {
+                                    app.playerController.pause()
+                                }
+                            },
+                            onExitBrowser = {
+                                if (target.returnTo != null) {
+                                    subPage = target.returnTo
+                                } else if (returnSubPageAfterArticleReader != null) {
+                                    subPage = returnSubPageAfterArticleReader
+                                    returnSubPageAfterArticleReader = null
+                                } else {
+                                    subPage = null
+                                }
+                            },
                         )
 
                         SubPage.MyBiliProfile -> MyBiliProfileScreen(
@@ -3473,7 +3564,15 @@ private fun BiliPureRootShell(
                                         com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.NATIVE_FIRST ->
                                             subPage = SubPage.ExternalFeedReader(feedItem)
                                         com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.IN_APP_WEB_FIRST ->
-                                            subPage = SubPage.ZhihuWebReader(feedItem.originalUrl, feedItem.title)
+                                            subPage = SubPage.Browser(
+                                                request = BrowserLaunchRequest(
+                                                    initialUrl = feedItem.originalUrl,
+                                                    titleHint = feedItem.title,
+                                                    openDirectlyWithoutHome = true,
+                                                    sourceTag = "zhihu",
+                                                ),
+                                                returnTo = SubPage.ArticleSearch(),
+                                            )
                                         com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.EXTERNAL_BROWSER ->
                                             openExternalUrlInCustomTab(context, feedItem.originalUrl)
                                         com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.ZHIHU_APP ->
@@ -3531,9 +3630,13 @@ private fun BiliPureRootShell(
                                     bottomBarClearance = bottomBarClearance.calculateBottomPadding(),
                                     onToggleBookmark = { toggleUnifiedFeedBookmark(it) },
                                     onOpenInAppWeb = { webUrl, webTitle ->
-                                        subPage = SubPage.ZhihuWebReader(
-                                            url = webUrl,
-                                            title = webTitle,
+                                        subPage = SubPage.Browser(
+                                            request = BrowserLaunchRequest(
+                                                initialUrl = webUrl,
+                                                titleHint = webTitle,
+                                                openDirectlyWithoutHome = true,
+                                                sourceTag = "zhihu",
+                                            ),
                                             returnTo = target,
                                         )
                                     },
@@ -3553,6 +3656,17 @@ private fun BiliPureRootShell(
                                     bottomBarClearance = bottomBarClearance.calculateBottomPadding(),
                                     onToggleBookmark = { toggleUnifiedFeedBookmark(it) },
                                     onOpenAnimeHub = { app.kazumiCompanionManager.onAnimeEntryClicked(context) },
+                                    onOpenOriginalUrl = { webUrl, webTitle ->
+                                        subPage = SubPage.Browser(
+                                            request = BrowserLaunchRequest(
+                                                initialUrl = webUrl,
+                                                titleHint = webTitle,
+                                                openDirectlyWithoutHome = true,
+                                                sourceTag = "feed_original",
+                                            ),
+                                            returnTo = target,
+                                        )
+                                    },
                                     onBack = {
                                         if (returnSubPageAfterArticleReader != null) {
                                             subPage = returnSubPageAfterArticleReader
@@ -3565,10 +3679,21 @@ private fun BiliPureRootShell(
                             }
                         }
 
-                        is SubPage.ZhihuWebReader -> ZhihuWebReaderScreen(
-                            url = target.url,
-                            title = target.title,
-                            onBack = {
+                        is SubPage.ZhihuWebReader -> BrowserScreen(
+                            browserManager = app.browserManager,
+                            ebookRepository = app.ebookRepository,
+                            launchRequest = BrowserLaunchRequest(
+                                initialUrl = target.url,
+                                titleHint = target.title,
+                                openDirectlyWithoutHome = true,
+                                sourceTag = "zhihu",
+                            ),
+                            onPauseMusicForWebMedia = {
+                                if (app.playerController.state.value.isPlaying) {
+                                    app.playerController.pause()
+                                }
+                            },
+                            onExitBrowser = {
                                 if (target.returnTo != null) {
                                     subPage = target.returnTo
                                 } else if (returnSubPageAfterArticleReader != null) {
@@ -3683,7 +3808,7 @@ private fun BiliPureRootShell(
                                         selectedTopic = articleTopic,
                                         biliArticles = articleItems,
                                         otherFeedItems = unifiedFeedItems,
-                                        selectedOtherPlatform = selectedOtherPlatform,
+                                        selectedOtherPlatforms = selectedOtherPlatforms,
                                         enabledPlatformIds = enabledFeedPlatforms,
                                         sourceStatuses = feedSourceStatuses,
                                         summaryHint = articleSummaryHint,
@@ -3706,9 +3831,9 @@ private fun BiliPureRootShell(
                                         },
                                         onOpenSearch = {
                                             clearDedicatedArticleSearch()
-                                            // Context-aware search scope: Bilibili channels -> Bilibili only; 其他 -> 综合 or selected third-party platform!
+                                            // Context-aware search scope: Bilibili channels -> Bilibili only; 其他 -> single selected or all third-party!
                                             dedicatedFeedSearchPlatform = if (articleTopic == ArticleTopicTab.OTHER) {
-                                                selectedOtherPlatform
+                                                selectedOtherPlatforms.singleOrNull()
                                             } else {
                                                 FeedPlatform.BILIBILI
                                             }
@@ -3733,8 +3858,12 @@ private fun BiliPureRootShell(
                                         onOpenLocalBookmarks = {
                                             showLocalFeedBookmarksSheet = true
                                         },
-                                        onSelectOtherPlatform = { plat ->
-                                            app.preferences.setOtherChannelPlatformId(plat?.id.orEmpty())
+                                        onUpdateOtherPlatforms = { plats ->
+                                            app.preferences.setOtherChannelSelectedPlatforms(plats.map { it.id }.toSet())
+                                            loadUnifiedFeed(topic = ArticleTopicTab.OTHER, forceRefresh = false, clearCurrent = false)
+                                        },
+                                        onToggleThirdPartyPlatformEnabled = { plat, enabled ->
+                                            app.preferences.setFeedPlatformEnabled(plat.id, enabled)
                                             loadUnifiedFeed(topic = ArticleTopicTab.OTHER, forceRefresh = false, clearCurrent = false)
                                         },
                                         onSelectTopic = { tab ->
@@ -3840,7 +3969,14 @@ private fun BiliPureRootShell(
                                                     com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.NATIVE_FIRST ->
                                                         subPage = SubPage.ExternalFeedReader(feedItem)
                                                     com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.IN_APP_WEB_FIRST ->
-                                                        subPage = SubPage.ZhihuWebReader(feedItem.originalUrl, feedItem.title)
+                                                        subPage = SubPage.Browser(
+                                                            request = BrowserLaunchRequest(
+                                                                initialUrl = feedItem.originalUrl,
+                                                                titleHint = feedItem.title,
+                                                                openDirectlyWithoutHome = true,
+                                                                sourceTag = "zhihu",
+                                                            ),
+                                                        )
                                                     com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.EXTERNAL_BROWSER ->
                                                         openExternalUrlInCustomTab(context, feedItem.originalUrl)
                                                     com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.ZHIHU_APP ->
@@ -4012,6 +4148,15 @@ private fun BiliPureRootShell(
                             onOpenQrLogin = { showQrLogin = true },
                             onLogout = { performBiliLogout() },
                             onOpenDeepSeekConfig = { showDeepSeekConfig = true },
+                            onOpenBrowser = {
+                                subPage = SubPage.Browser(
+                                    request = BrowserLaunchRequest(
+                                        initialUrl = null,
+                                        openDirectlyWithoutHome = false,
+                                        sourceTag = "mine",
+                                    ),
+                                )
+                            },
                             onOpenLiked = { subPage = SubPage.Liked },
                             onPlayLiked = {
                                 if (favorites.isNotEmpty()) {
@@ -4193,7 +4338,7 @@ private fun BiliPureRootShell(
                     )
                 }
             }
-            if (subPage != null && subPage != SubPage.Settings && subPage != SubPage.Search && subPage !is SubPage.ArticleSearch && subPage !is SubPage.ArticleReader && subPage != SubPage.LittleTv && subPage != SubPage.LittleTvSearch && subPage != SubPage.LiveSearch && subPage != SubPage.Novel && subPage != SubPage.MyBiliProfile && subPage !is SubPage.LittleTvPlayer && subPage !is SubPage.LivePlayer && playbackState.currentTrack != null) {
+            if (subPage != null && subPage != SubPage.Settings && subPage != SubPage.Search && subPage !is SubPage.ArticleSearch && subPage !is SubPage.ArticleReader && subPage != SubPage.LittleTv && subPage != SubPage.LittleTvSearch && subPage != SubPage.LiveSearch && subPage != SubPage.Novel && subPage != SubPage.MyBiliProfile && subPage !is SubPage.LittleTvPlayer && subPage !is SubPage.LivePlayer && subPage !is SubPage.Browser && subPage !is SubPage.ZhihuWebReader && playbackState.currentTrack != null) {
                 // Subpages (AI Match, Collections): centered compact pure-white Mini Player pill only (hidden on Search & Settings!)
                 Box(
                     modifier = Modifier
@@ -4576,7 +4721,14 @@ private fun BiliPureRootShell(
                         com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.NATIVE_FIRST ->
                             subPage = SubPage.ExternalFeedReader(bm)
                         com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.IN_APP_WEB_FIRST ->
-                            subPage = SubPage.ZhihuWebReader(bm.originalUrl, bm.title)
+                            subPage = SubPage.Browser(
+                                request = BrowserLaunchRequest(
+                                    initialUrl = bm.originalUrl,
+                                    titleHint = bm.title,
+                                    openDirectlyWithoutHome = true,
+                                    sourceTag = "zhihu_bookmark",
+                                ),
+                            )
                         com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.EXTERNAL_BROWSER ->
                             openExternalUrlInCustomTab(context, bm.originalUrl)
                         com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.ZHIHU_APP ->

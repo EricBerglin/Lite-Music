@@ -25,13 +25,7 @@ class BilibiliFeedProvider(
 
     override suspend fun fetchFeed(request: FeedFetchRequest): FeedFetchResult {
         return try {
-            val mappedTopic = when (request.topic) {
-                ArticleTopicTab.HOT_LIST -> ArticleTopicTab.ALL
-                ArticleTopicTab.QA -> ArticleTopicTab.TECH
-                ArticleTopicTab.MUSIC_WORLD -> ArticleTopicTab.ACG
-                ArticleTopicTab.AI_FRONTIER -> ArticleTopicTab.TECH
-                else -> request.topic
-            }
+            val mappedTopic = if (request.topic == ArticleTopicTab.OTHER) ArticleTopicTab.ALL else request.topic
             val result = aiMusicService.curateBiliArticles(
                 topic = mappedTopic,
                 tasteHints = request.tasteHints,

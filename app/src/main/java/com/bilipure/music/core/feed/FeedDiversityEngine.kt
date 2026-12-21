@@ -83,8 +83,7 @@ class FeedDiversityEngine {
             val explore100 = (((item.globalId.hashCode() and 0x7FFFFFFF) % 100)).toDouble()
 
             val finalRankScore = when (topic) {
-                ArticleTopicTab.HOT_LIST -> item.popularityScore * 0.65 + item.qualityScore * 0.25 + personalMatch * 0.10
-                // Section 9 Third-Party Comprehensive: 25% Interest + 25% Platform Heat + 20% Freshness + 15% Quality + 5% Exploration (+10% Source Diversity steering below)
+                // Third-Party Comprehensive (OTHER): 25% Interest + 25% Platform Heat + 20% Freshness + 15% Quality + 5% Exploration (+10% Source Diversity steering below)
                 ArticleTopicTab.OTHER -> personalMatch * 0.25 + item.popularityScore * 0.25 + freshness100 * 0.20 + item.qualityScore * 0.15 + explore100 * 0.05
                 ArticleTopicTab.ALL -> personalMatch * 0.50 + item.popularityScore * 0.25 + item.qualityScore * 0.20 +
                     (if (item.allDisplayImages().isNotEmpty()) 3.0 else 0.0)

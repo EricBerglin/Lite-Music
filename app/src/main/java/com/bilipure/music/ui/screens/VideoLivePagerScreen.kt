@@ -51,10 +51,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bilipure.music.core.ai.BiliAiMusicService
+import com.bilipure.music.core.live.LivePlatform
 import com.bilipure.music.core.live.LiveRepository
 import com.bilipure.music.core.live.LiveRoom
+import com.bilipure.music.core.live.twitch.TWITCH_BRAND_COLOR_HEX
+import com.bilipure.music.core.live.twitch.TwitchProvider
 import com.bilipure.music.core.network.BiliApiService
 import com.bilipure.music.core.preload.ContentReserveManager
+import com.bilipure.music.core.storage.AppPreferences
 import com.bilipure.music.domain.model.BiliVideoItem
 import com.bilipure.music.domain.model.LittleTvTab
 import com.bilipure.music.domain.model.Track
@@ -77,6 +81,9 @@ fun VideoLivePagerScreen(
     biliApi: BiliApiService,
     aiMusicService: BiliAiMusicService,
     liveRepository: LiveRepository,
+    twitchRepository: LiveRepository? = null,
+    twitchProvider: TwitchProvider? = null,
+    preferences: AppPreferences? = null,
     reserveManager: ContentReserveManager? = null,
     initialPage: Int = 0,
     onPageChanged: (Int) -> Unit = {},
@@ -85,6 +92,9 @@ fun VideoLivePagerScreen(
     cachedTabVideos: MutableMap<LittleTvTab, List<BiliVideoItem>>? = null,
     cachedTabScrollPos: MutableMap<LittleTvTab, Pair<Int, Int>>? = null,
     liveHomeUiCache: LiveHomeUiCache,
+    twitchHomeUiCache: TwitchHomeUiCache = remember { TwitchHomeUiCache() },
+    selectedLivePlatform: LivePlatform = LivePlatform.BILIBILI,
+    onSelectLivePlatform: (LivePlatform) -> Unit = {},
     isBiliLoggedIn: Boolean,
     onOpenVideoSearch: () -> Unit,
     onOpenLiveSearch: () -> Unit,
@@ -359,15 +369,125 @@ fun VideoLivePagerScreen(
                     },
                 )
             } else {
-                LiveHomeScreen(
-                    liveRepository = liveRepository,
-                    isBiliLoggedIn = isBiliLoggedIn,
-                    uiCache = liveHomeUiCache,
-                    onOpenRoom = onOpenLiveRoom,
-                    onTopHeaderVisibilityChange = { vis ->
-                        if (pagerState.currentPage == 1) isTopHeaderVisible = vis
-                    },
-                )
+                val hasTwitch = twitchRepository != null && twitchProvider != null && preferences != null
+                val twitchPurple = Color(TWITCH_BRAND_COLOR_HEX)
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (hasTwitch) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(palette.bgElevated)
+                                    .border(0.7.dp, palette.divider, RoundedCornerShape(50))
+                                    .padding(3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                val biliSelected = selectedLivePlatform == LivePlatform.BILIBILI
+                                val twitchSelected = selectedLivePlatform == LivePlatform.TWITCH
+
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (biliSelected) palette.accentFill else Color.Transparent)
+                                        .clickable {
+                                            if (!biliSelected) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                isTopHeaderVisible = true
+                                                onSelectLivePlatform(LivePlatform.BILIBILI)
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "哔哩哔哩",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (biliSelected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (biliSelected) palette.onAccentFill else palette.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (twitchSelected) twitchPurple else Color.Transparent)
+                                        .clickable {
+                                            if (!twitchSelected) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                isTopHeaderVisible = true
+                                                onSelectLivePlatform(LivePlatform.TWITCH)
+                                            }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 5.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(if (twitchSelected) Color.White else twitchPurple),
+                                        )
+                                        Text(
+                                            text = "Twitch",
+                                            fontSize = 12.sp,
+                                            fontWeight = if (twitchSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (twitchSelected) Color.White else palette.textSecondary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = if (selectedLivePlatform == LivePlatform.TWITCH) "游客聚合" else "官方分区",
+                                fontSize = 11.sp,
+                                color = palette.textMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        if (selectedLivePlatform == LivePlatform.TWITCH && twitchRepository != null && twitchProvider != null && preferences != null) {
+                            TwitchLiveHomePane(
+                                twitchRepository = twitchRepository,
+                                twitchProvider = twitchProvider,
+                                preferences = preferences,
+                                uiCache = twitchHomeUiCache,
+                                onOpenRoom = onOpenLiveRoom,
+                            )
+                        } else {
+                            LiveHomeScreen(
+                                liveRepository = liveRepository,
+                                isBiliLoggedIn = isBiliLoggedIn,
+                                uiCache = liveHomeUiCache,
+                                onOpenRoom = onOpenLiveRoom,
+                                onTopHeaderVisibilityChange = { vis ->
+                                    if (pagerState.currentPage == 1) isTopHeaderVisible = vis
+                                },
+                            )
+                        }
+                    }
+                }
             }
         }
     }

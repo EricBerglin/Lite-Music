@@ -1,0 +1,4 @@
+# Copy to `.dev.vars` for local `wrangler dev` testing ONLY.
+# NEVER commit `.dev.vars` or real credentials to GitHub!
+TWITCH_CLIENT_ID=your_twitch_app_client_id_here
+TWITCH_CLIENT_SECRET=your_twitch_app_client_secret_here

@@ -67,6 +67,7 @@ fun NovelModuleHost(
     onMusicNext: () -> Unit,
     onPauseMusicForTts: () -> Unit,
     onPlayCompanionPlaylist: (String) -> Unit,
+    onOpenInAppBrowser: (url: String, title: String) -> Unit = { _, _ -> },
     onExitToMusicHome: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -131,6 +132,7 @@ fun NovelModuleHost(
                 onOpenEbookSearch = { currentDest = NovelNavDestination.EbookSearch },
                 onOpenEbookDetail = { item -> currentDest = NovelNavDestination.EbookDetail(item, fromSearch = false) },
                 onOpenEbookSourceManager = { currentDest = NovelNavDestination.EbookSourceManage },
+                onOpenInAppBrowser = onOpenInAppBrowser,
                 onOpenDetail = { book -> currentDest = NovelNavDestination.Detail(book, fromSearch = false) },
                 onOpenReader = { book, srcId, chIdx, offset ->
                     openAnyBookReader(book, srcId, chIdx, offset, NovelNavDestination.Home)
@@ -155,6 +157,7 @@ fun NovelModuleHost(
 
             NovelNavDestination.EbookSourceManage -> EbookSourceManageScreen(
                 repository = ebookRepository,
+                onOpenInAppBrowser = onOpenInAppBrowser,
                 onBack = {
                     lastHomeChannel = 4
                     currentDest = NovelNavDestination.Home
@@ -175,6 +178,7 @@ fun NovelModuleHost(
             is NovelNavDestination.EbookDetail -> EbookDetailScreen(
                 initialItem = dest.item,
                 repository = ebookRepository,
+                onOpenInAppBrowser = onOpenInAppBrowser,
                 onOpenReader = { book, srcId, chIdx, offset ->
                     openAnyBookReader(book, srcId, chIdx, offset, dest)
                 },

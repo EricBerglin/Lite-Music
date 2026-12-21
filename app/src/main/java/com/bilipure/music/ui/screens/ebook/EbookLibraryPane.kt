@@ -87,6 +87,7 @@ fun EbookLibraryPane(
     onOpenEbookSearch: () -> Unit,
     onOpenEbookDetail: (EbookItem) -> Unit,
     onOpenSourceManager: () -> Unit,
+    onOpenInAppBrowser: (url: String, title: String) -> Unit = { _, _ -> },
     onOpenShelfBookReader: (NovelBook, String, Int, Int) -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
@@ -219,7 +220,7 @@ fun EbookLibraryPane(
                         .clip(RoundedCornerShape(14.dp))
                         .background(if (palette.isDark) palette.bgSurface else Color.White)
                         .border(0.6.dp, palette.glassBorder, RoundedCornerShape(14.dp))
-                        .clickable { CustomTabsHelper.openUrl(context, targetUrl) }
+                        .clickable { onOpenInAppBrowser(targetUrl, "Z-Library") }
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -234,9 +235,9 @@ fun EbookLibraryPane(
                         Icon(Icons.Rounded.Language, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
                     }
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("Z-Library 原站访问（Custom Tabs）", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                        Text("Z-Library 原站访问（内置浏览器）", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
                         Text(
-                            text = "在浏览器安全访问并自行下载 EPUB/PDF，下载后可一键导入 MikuMiku 统一书架",
+                            text = "直达内置浏览器安全浏览与下载 EPUB/PDF，下载完成后可一键加入 MikuMiku 统一书架",
                             fontSize = 11.5.sp,
                             color = palette.textMuted,
                             maxLines = 2,

@@ -102,8 +102,8 @@ class LiveRepository(
         if (localLoaded) return
         synchronized(this) {
             if (localLoaded) return
-            _followedAnchors.value = localStore.loadFollows()
-            _watchHistory.value = localStore.loadHistory()
+            _followedAnchors.value = localStore.loadFollows().filter { it.platform == provider.platform }
+            _watchHistory.value = localStore.loadHistory().filter { it.platform == provider.platform }
             localLoaded = true
         }
     }
@@ -231,7 +231,7 @@ class LiveRepository(
         val currentlyFollowed = _followedAnchors.value.any { it.globalId == gid }
         if (currentlyFollowed) {
             localStore.removeFollow(gid)
-            _followedAnchors.value = localStore.loadFollows()
+            _followedAnchors.value = localStore.loadFollows().filter { it.platform == provider.platform }
             false
         } else {
             val now = clockMs()
@@ -251,7 +251,7 @@ class LiveRepository(
                     lastWatchedAtMs = now,
                 )
             )
-            _followedAnchors.value = localStore.loadFollows()
+            _followedAnchors.value = localStore.loadFollows().filter { it.platform == provider.platform }
             true
         }
     }
@@ -259,23 +259,24 @@ class LiveRepository(
     suspend fun unfollowAnchor(globalId: String) = withContext(Dispatchers.IO) {
         ensureLocalLoaded()
         localStore.removeFollow(globalId)
-        _followedAnchors.value = localStore.loadFollows()
+        _followedAnchors.value = localStore.loadFollows().filter { it.platform == provider.platform }
     }
 
     /**
-     * Refreshes real live status for locally followed anchors (capped politely to avoid bursting requests).
+     * Refreshes real live status for locally followed anchors (uses batched API when supported!).
      */
     suspend fun refreshFollowedAnchorStatuses() = withContext(Dispatchers.IO) {
         ensureLocalLoaded()
-        val current = _followedAnchors.value.take(20)
+        val current = _followedAnchors.value.filter { it.platform == provider.platform }.take(50)
         if (current.isEmpty()) return@withContext
+        val statuses = runCatching {
+            provider.getBatchLiveStatuses(current.map { it.roomId })
+        }.getOrDefault(emptyMap())
         for (anchor in current) {
-            runCatching {
-                val status = provider.getLiveStatus(anchor.roomId)
-                localStore.updateFollowStatus(anchor.globalId, status)
-            }
+            val status = statuses[anchor.roomId] ?: statuses[anchor.roomId.lowercase()] ?: continue
+            localStore.updateFollowStatus(anchor.globalId, status)
         }
-        _followedAnchors.value = localStore.loadFollows()
+        _followedAnchors.value = localStore.loadFollows().filter { it.platform == provider.platform }
     }
 
     suspend fun recordWatchHistory(detail: LiveRoomDetail) = withContext(Dispatchers.IO) {
@@ -302,8 +303,8 @@ class LiveRepository(
             areaName = detail.areaName.ifBlank { detail.parentAreaName },
             watchedAtMs = now,
         )
-        _watchHistory.value = localStore.loadHistory()
-        _followedAnchors.value = localStore.loadFollows()
+        _watchHistory.value = localStore.loadHistory().filter { it.platform == provider.platform }
+        _followedAnchors.value = localStore.loadFollows().filter { it.platform == provider.platform }
     }
 
     suspend fun clearWatchHistory() = withContext(Dispatchers.IO) {

@@ -12,12 +12,38 @@ enum class LivePlatform(
     val id: String,
     val displayName: String,
 ) {
-    BILIBILI("bilibili", "哔哩哔哩直播");
+    BILIBILI("bilibili", "哔哩哔哩"),
+    TWITCH("twitch", "Twitch");
 
     companion object {
         fun fromId(raw: String?): LivePlatform =
             entries.firstOrNull { it.id.equals(raw, ignoreCase = true) } ?: BILIBILI
     }
+}
+
+/**
+ * Platform-independent live playback adapter strategy:
+ * - [NativeStream]: Direct Media3 ExoPlayer playback (Bilibili DASH/HLS/FLV)
+ * - [OfficialEmbed]: Official HTTPS Interactive Embed (Twitch `player.twitch.tv/js/embed/v1.js`)
+ * - [OfficialWebPage]: Official mobile web channel fallback inside WebView / built-in browser
+ */
+sealed class LivePlaybackMode {
+    data class NativeStream(
+        val playInfo: LivePlayInfo,
+    ) : LivePlaybackMode()
+
+    data class OfficialEmbed(
+        val channelLogin: String,
+        val embedUrl: String,
+        val parentDomain: String,
+        val officialChannelUrl: String,
+    ) : LivePlaybackMode()
+
+    data class OfficialWebPage(
+        val channelLogin: String,
+        val officialChannelUrl: String,
+        val fallbackReason: String = "",
+    ) : LivePlaybackMode()
 }
 
 @Serializable
@@ -61,6 +87,7 @@ enum class LiveErrorKind(val userMessage: String) {
     RATE_LIMITED("请求过于频繁，请稍后重试"),
     DANMAKU_ERROR("实时弹幕连接中断，不影响观看画面"),
     CODEC_UNSUPPORTED("当前设备不支持该视频编码，正在切换兼容线路"),
+    SERVICE_NOT_CONFIGURED("尚未配置 Twitch 服务端地址（部署 Cloudflare Worker 后填入即可免登录浏览）"),
 }
 
 @Serializable
@@ -103,6 +130,9 @@ data class LiveRoom(
     val watchedText: String = "",
     val status: LiveRoomStatus = LiveRoomStatus.LIVE,
     val isPortrait: Boolean = false,
+    val language: String = "",
+    val viewerCount: Long? = null,
+    val channelLogin: String = "",
 ) {
     val globalId: String get() = makeGlobalId(platform, roomId)
 
@@ -163,6 +193,9 @@ data class LiveRoomDetail(
     val isPortrait: Boolean = false,
     val roomUrl: String = "",
     val danmakuAuth: LiveDanmakuAuth? = null,
+    val language: String = "",
+    val viewerCount: Long? = null,
+    val channelLogin: String = "",
 ) {
     val globalId: String get() = LiveRoom.makeGlobalId(platform, roomId)
 }

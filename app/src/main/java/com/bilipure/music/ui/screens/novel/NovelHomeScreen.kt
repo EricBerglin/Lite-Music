@@ -126,6 +126,7 @@ fun NovelHomeScreen(
     onOpenEbookSearch: () -> Unit = onOpenSearch,
     onOpenEbookDetail: (EbookItem) -> Unit = {},
     onOpenEbookSourceManager: () -> Unit = {},
+    onOpenInAppBrowser: (url: String, title: String) -> Unit = { _, _ -> },
     onOpenDetail: (NovelBook) -> Unit,
     onOpenReader: (book: NovelBook, sourceId: String, chapterIndex: Int, charOffset: Int) -> Unit,
     onBack: () -> Unit,
@@ -346,6 +347,7 @@ fun NovelHomeScreen(
                         onOpenEbookSearch = onOpenEbookSearch,
                         onOpenEbookDetail = onOpenEbookDetail,
                         onOpenSourceManager = onOpenEbookSourceManager,
+                        onOpenInAppBrowser = onOpenInAppBrowser,
                         onOpenShelfBookReader = onOpenReader,
                     )
                 } else {

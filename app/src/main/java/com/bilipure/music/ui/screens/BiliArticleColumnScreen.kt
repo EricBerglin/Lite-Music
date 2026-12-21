@@ -54,6 +54,9 @@ import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckBox
+import androidx.compose.material.icons.rounded.CheckBoxOutlineBlank
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
@@ -70,6 +73,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -148,7 +153,7 @@ fun BiliArticleColumnScreen(
     selectedTopic: ArticleTopicTab,
     biliArticles: List<BiliArticleItem>,
     otherFeedItems: List<FeedItem>,
-    selectedOtherPlatform: FeedPlatform? = null,
+    selectedOtherPlatforms: Set<FeedPlatform> = emptySet(),
     enabledPlatformIds: Set<String> = FeedPlatform.allIds,
     sourceStatuses: List<FeedSourceStatusInfo> = emptyList(),
     summaryHint: String,
@@ -169,7 +174,8 @@ fun BiliArticleColumnScreen(
     onOpenAuthorProfile: (Long) -> Unit = {},
     onOpenSourceManager: () -> Unit = {},
     onOpenLocalBookmarks: () -> Unit = {},
-    onSelectOtherPlatform: (FeedPlatform?) -> Unit = {},
+    onUpdateOtherPlatforms: (Set<FeedPlatform>) -> Unit = {},
+    onToggleThirdPartyPlatformEnabled: (FeedPlatform, Boolean) -> Unit = { _, _ -> },
     onSelectTopic: (ArticleTopicTab) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
@@ -228,9 +234,14 @@ fun BiliArticleColumnScreen(
     val pullState = rememberPullToRefreshState()
     val isOtherChannel = selectedTopic == ArticleTopicTab.OTHER
     val channelListStates = remember { mutableMapOf<String, LazyListState>() }
-    val activeChannelKey = remember(selectedTopic, selectedOtherPlatform) {
+    val activeChannelKey = remember(selectedTopic, selectedOtherPlatforms) {
         if (selectedTopic == ArticleTopicTab.OTHER) {
-            "other:${selectedOtherPlatform?.id ?: "all"}"
+            val platKey = if (selectedOtherPlatforms.isEmpty()) {
+                "all"
+            } else {
+                selectedOtherPlatforms.map { it.id }.sorted().joinToString(",")
+            }
+            "other:$platKey"
         } else {
             "bili:${selectedTopic.id}"
         }
@@ -240,6 +251,7 @@ fun BiliArticleColumnScreen(
     }
     val feedBg = palette.feedPageBg
     var showMoreTopics by remember { mutableStateOf(false) }
+    var showOtherSourceSheet by remember { mutableStateOf(false) }
     var feedbackTargetBili by remember { mutableStateOf<BiliArticleItem?>(null) }
     var feedbackTargetOther by remember { mutableStateOf<FeedItem?>(null) }
 
@@ -695,91 +707,57 @@ fun BiliArticleColumnScreen(
                                 }
                             }
 
-                            // Lightweight Horizontal Platform Selector Bar — SHOWN STRICTLY ONLY inside 「其他」 channel!
+                            // Minimal Single-Row 「全部来源 ⌄」 Trigger — SHOWN STRICTLY ONLY inside 「其他」 channel!
                             if (isOtherChannel) {
+                                val filterLabel = remember(selectedOtherPlatforms) {
+                                    when {
+                                        selectedOtherPlatforms.isEmpty() -> "全部来源"
+                                        selectedOtherPlatforms.size == 1 -> selectedOtherPlatforms.first().displayName
+                                        else -> "${selectedOtherPlatforms.first().displayName} 等${selectedOtherPlatforms.size}个来源"
+                                    }
+                                }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(top = 4.dp, bottom = 6.dp),
+                                        .padding(start = 16.dp, end = 10.dp, top = 4.dp, bottom = 6.dp),
                                     verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    LazyRow(
-                                        modifier = Modifier.weight(1f),
-                                        contentPadding = PaddingValues(start = 14.dp, end = 6.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                    Row(
+                                        modifier = Modifier
+                                            .pressableScale(0.97f)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(if (selectedOtherPlatforms.isNotEmpty()) palette.accentSoft else palette.bgElevated)
+                                            .border(
+                                                width = if (selectedOtherPlatforms.isNotEmpty()) 0.9.dp else 0.5.dp,
+                                                color = if (selectedOtherPlatforms.isNotEmpty()) palette.accent.copy(alpha = 0.5f) else palette.divider,
+                                                shape = RoundedCornerShape(50),
+                                            )
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                showOtherSourceSheet = true
+                                            }
+                                            .padding(start = 12.dp, end = 8.dp, top = 5.dp, bottom = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
-                                        item(key = "other_plat_all") {
-                                            val active = selectedOtherPlatform == null
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(50))
-                                                    .background(if (active) palette.accentSoft else palette.bgElevated)
-                                                    .border(
-                                                        width = if (active) 0.9.dp else 0.5.dp,
-                                                        color = if (active) palette.accent.copy(alpha = 0.55f) else palette.divider,
-                                                        shape = RoundedCornerShape(50),
-                                                    )
-                                                    .clickable {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        onSelectOtherPlatform(null)
-                                                    }
-                                                    .padding(horizontal = 11.dp, vertical = 4.5.dp),
-                                            ) {
-                                                Text(
-                                                    text = "综合",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (active) palette.accent else palette.textSecondary,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                )
-                                            }
-                                        }
-                                        items(FeedPlatform.thirdPartyPlatforms, key = { "other_plat_${it.id}" }) { plat ->
-                                            val active = selectedOtherPlatform == plat
-                                            val enabled = plat.id in enabledPlatformIds
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(50))
-                                                    .background(
-                                                        when {
-                                                            active -> palette.accentSoft
-                                                            !enabled -> palette.bgElevated.copy(alpha = 0.45f)
-                                                            else -> palette.bgElevated
-                                                        }
-                                                    )
-                                                    .border(
-                                                        width = if (active) 0.9.dp else 0.5.dp,
-                                                        color = if (active) palette.accent.copy(alpha = 0.55f) else palette.divider,
-                                                        shape = RoundedCornerShape(50),
-                                                    )
-                                                    .clickable(enabled = enabled) {
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                        onSelectOtherPlatform(plat)
-                                                    }
-                                                    .padding(horizontal = 11.dp, vertical = 4.5.dp),
-                                            ) {
-                                                Text(
-                                                    text = plat.displayName,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                                    color = when {
-                                                        active -> palette.accent
-                                                        !enabled -> palette.textMuted.copy(alpha = 0.55f)
-                                                        else -> palette.textSecondary
-                                                    },
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                )
-                                            }
-                                        }
+                                        Text(
+                                            text = filterLabel,
+                                            fontSize = 12.2.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (selectedOtherPlatforms.isNotEmpty()) palette.accent else palette.textPrimary,
+                                            maxLines = 1,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = "选择来源",
+                                            tint = if (selectedOtherPlatforms.isNotEmpty()) palette.accent else palette.textSecondary,
+                                            modifier = Modifier.size(16.dp),
+                                        )
                                     }
 
-                                    // Compact Bookmark & Source Manager icon buttons on the far right of 「其他」 bar
                                     Row(
-                                        modifier = Modifier.padding(end = 10.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Box(
@@ -844,7 +822,12 @@ fun BiliArticleColumnScreen(
                                     text = if (activeSearchQuery.isNotBlank()) {
                                         "正在检索「$activeSearchQuery」优质图文…"
                                     } else if (isOtherChannel) {
-                                        "正在聚合${selectedOtherPlatform?.displayName ?: "第三方"}精选图文内容…"
+                                        val loadingLabel = when {
+                                            selectedOtherPlatforms.isEmpty() -> "全部第三方"
+                                            selectedOtherPlatforms.size == 1 -> selectedOtherPlatforms.first().displayName
+                                            else -> "所选 ${selectedOtherPlatforms.size} 个来源"
+                                        }
+                                        "正在聚合${loadingLabel}精选图文内容…"
                                     } else {
                                         "正在加载 B 站精选图文专栏…"
                                     },
@@ -1019,6 +1002,193 @@ fun BiliArticleColumnScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Bottom Half-Sheet for 「其他」 Channel Source Filtering (All / Single / Multi-Select / Enable-Disable)
+    if (showOtherSourceSheet && isOtherChannel) {
+        val statusByPlat = remember(sourceStatuses) { sourceStatuses.associateBy { it.platform } }
+        ModalBottomSheet(
+            onDismissRequest = { showOtherSourceSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false),
+            containerColor = palette.bgSurface,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text(
+                            text = "筛选信息来源",
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.textPrimary,
+                        )
+                        Text(
+                            text = "点击名称单选 · 勾选复选框多选 · 右侧开关可停用指定来源",
+                            fontSize = 11.5.sp,
+                            color = palette.textMuted,
+                        )
+                    }
+                    Text(
+                        text = "全部选择",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                onUpdateOtherPlatforms(emptySet())
+                                showOtherSourceSheet = false
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+
+                // All Sources (综合推荐) Row
+                val isAllSelected = selectedOtherPlatforms.isEmpty()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(if (isAllSelected) palette.accentSoft else palette.bgElevated)
+                        .border(
+                            width = if (isAllSelected) 1.dp else 0.5.dp,
+                            color = if (isAllSelected) palette.accent.copy(alpha = 0.5f) else palette.divider,
+                            shape = RoundedCornerShape(14.dp),
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onUpdateOtherPlatforms(emptySet())
+                            showOtherSourceSheet = false
+                        }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column {
+                        Text(
+                            text = "全部来源",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isAllSelected) palette.accent else palette.textPrimary,
+                        )
+                        Text(
+                            text = "综合推荐所有已启用的第三方平台内容",
+                            fontSize = 11.5.sp,
+                            color = palette.textMuted,
+                        )
+                    }
+                    if (isAllSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "已选全部来源",
+                            tint = palette.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+
+                // Individual 7 Third-Party Sources
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    FeedPlatform.thirdPartyPlatforms.forEach { plat ->
+                        val enabled = plat.id in enabledPlatformIds
+                        val isMultiChecked = selectedOtherPlatforms.contains(plat)
+                        val st = statusByPlat[plat]
+                        val statusHint = when {
+                            !enabled -> "已关闭"
+                            st != null && st.cachedCount > 0 -> "本地储备 ${st.cachedCount} 条"
+                            else -> "已启用"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (isMultiChecked && enabled) palette.accentSoft.copy(alpha = 0.65f) else palette.bgElevated.copy(alpha = if (enabled) 0.72f else 0.35f))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            // Multi-select checkbox
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable(enabled = enabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        val next = selectedOtherPlatforms.toMutableSet()
+                                        if (plat in next) next.remove(plat) else next.add(plat)
+                                        onUpdateOtherPlatforms(next)
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = if (isMultiChecked) Icons.Rounded.CheckBox else Icons.Rounded.CheckBoxOutlineBlank,
+                                    contentDescription = "多选 ${plat.displayName}",
+                                    tint = when {
+                                        !enabled -> palette.textMuted.copy(alpha = 0.4f)
+                                        isMultiChecked -> palette.accent
+                                        else -> palette.textSecondary
+                                    },
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+
+                            // Row body: tap to single-select this platform immediately
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clickable(enabled = enabled) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onUpdateOtherPlatforms(setOf(plat))
+                                        showOtherSourceSheet = false
+                                    }
+                                    .padding(vertical = 4.dp),
+                            ) {
+                                Text(
+                                    text = plat.displayName,
+                                    fontSize = 13.8.sp,
+                                    fontWeight = if (isMultiChecked) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (enabled) palette.textPrimary else palette.textMuted,
+                                )
+                                Text(
+                                    text = statusHint,
+                                    fontSize = 11.sp,
+                                    color = palette.textMuted,
+                                )
+                            }
+
+                            // Right toggle switch: enable or disable this source completely
+                            Switch(
+                                checked = enabled,
+                                onCheckedChange = { checked ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleThirdPartyPlatformEnabled(plat, checked)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = palette.onAccentFill,
+                                    checkedTrackColor = palette.accentFill,
+                                ),
+                            )
                         }
                     }
                 }

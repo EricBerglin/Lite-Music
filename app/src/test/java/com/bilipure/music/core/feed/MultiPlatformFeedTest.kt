@@ -424,9 +424,9 @@ class MultiPlatformFeedTest {
         assertEquals(ArticleTopicTab.GAME_ZONE, classifyZhihu("如何评价原神最新版本？").primaryCategory)
         assertEquals(ArticleTopicTab.ACG, classifyZhihu("有哪些值得推荐的日本动画？").primaryCategory)
         assertEquals(ArticleTopicTab.DAILY, classifyZhihu("为什么现在年轻人喜欢独处？").primaryCategory)
-        assertEquals(ArticleTopicTab.AI_FRONTIER, classifyZhihu("如何评价DeepSeek新模型？").primaryCategory)
+        assertEquals(ArticleTopicTab.TECH, classifyZhihu("如何评价DeepSeek新模型？").primaryCategory)
         assertEquals(ArticleTopicTab.TECH, classifyZhihu("小米最新旗舰手机值得购买吗？").primaryCategory)
-        assertEquals(ArticleTopicTab.MUSIC_WORLD, classifyZhihu("有哪些让人百听不厌的歌曲？").primaryCategory)
+        assertEquals(ArticleTopicTab.ACG, classifyZhihu("有哪些让人百听不厌的歌曲？").primaryCategory)
         assertEquals(ArticleTopicTab.MOVIES, classifyZhihu("如何评价某部电影？").primaryCategory)
 
         val pcBuild = classifyZhihu("第一次装机有哪些注意事项？")
@@ -603,15 +603,15 @@ class MultiPlatformFeedTest {
             healthManager = health,
         )
 
-        val musicTab = aggregator.loadFeed(
-            topic = ArticleTopicTab.MUSIC_WORLD,
+        val acgMusicTab = aggregator.loadFeed(
+            topic = ArticleTopicTab.ACG,
             activePlatforms = setOf(FeedPlatform.BILIBILI, FeedPlatform.ZHIHU, FeedPlatform.ITHOME, FeedPlatform.GCORES, FeedPlatform.IFANR),
             feedback = ArticleFeedbackProfile(),
             targetCount = 15,
         )
-        // Strictly ONLY the 2 music items — ZERO tech/game/AI cross-bleed!
-        assertEquals(2, musicTab.items.size)
-        assertTrue(musicTab.items.all { it.primaryCategory == ArticleTopicTab.MUSIC_WORLD.id })
+        // Strictly ONLY the 2 ACG/music items — ZERO tech/game/AI cross-bleed!
+        assertEquals(2, acgMusicTab.items.size)
+        assertTrue(acgMusicTab.items.all { it.primaryCategory == ArticleTopicTab.ACG.id })
     }
 
     @Test

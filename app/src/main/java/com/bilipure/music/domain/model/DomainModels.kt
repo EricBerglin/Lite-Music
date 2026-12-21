@@ -407,13 +407,6 @@ enum class ArticleTopicTab(
         biliCid = 0,
         seedQueries = listOf("日常 分享 真实经历", "独立游戏 评测 推荐", "动画 深度解析 漫评", "AI 科技 数码 体验"),
     ),
-    HOT_LIST(
-        id = "hot_list",
-        label = "热门榜",
-        enLabel = "Trending",
-        biliCid = 0,
-        seedQueries = listOf("热门 讨论 高赞 深度", "爆款 评测 热门话题", "高赞 专栏 推荐"),
-    ),
     DAILY(
         id = "daily",
         label = "用户日常",
@@ -442,6 +435,20 @@ enum class ArticleTopicTab(
         biliCid = 2,
         seedQueries = listOf("动画 深度解析", "新番 漫评", "二次元 美术 设定", "漫画 推荐"),
     ),
+    GAME(
+        id = "game",
+        label = "游戏攻略",
+        enLabel = "Guides",
+        biliCid = 1,
+        seedQueries = listOf("游戏 攻略 一图流", "保姆级 教程 配队 攻略", "全收集 路线 攻略", "BOSS 打法 技巧 攻略"),
+    ),
+    TECH(
+        id = "tech",
+        label = "科技数码",
+        enLabel = "Tech",
+        biliCid = 17,
+        seedQueries = listOf("AI 工具 评测", "数码 体验分享", "效率 软件 推荐", "科技 深度解读"),
+    ),
     GAME_ZONE(
         id = "game_zone",
         label = "游戏专区",
@@ -456,27 +463,6 @@ enum class ArticleTopicTab(
             "游戏 世界观 美术 设计 赏析",
         ),
     ),
-    TECH(
-        id = "tech",
-        label = "科技数码",
-        enLabel = "Tech",
-        biliCid = 17,
-        seedQueries = listOf("AI 工具 评测", "数码 体验分享", "效率 软件 推荐", "科技 深度解读"),
-    ),
-    QA(
-        id = "qa",
-        label = "知识问答",
-        enLabel = "Q&A",
-        biliCid = 17,
-        seedQueries = listOf("科普 问答 深度解析", "为什么 原理 详解", "生活 职场 经验 回答"),
-    ),
-    MUSIC_WORLD(
-        id = "music_world",
-        label = "音乐世界",
-        enLabel = "Music",
-        biliCid = 4,
-        seedQueries = listOf("乐评 专辑 赏析", "初音未来 Vocaloid 音乐", "游戏原声 OST 音乐解析", "乐器 编曲 分享"),
-    ),
     OTHER(
         id = "other",
         label = "其他",
@@ -484,23 +470,7 @@ enum class ArticleTopicTab(
         biliCid = 0,
         seedQueries = emptyList(),
     ),
-    // === Extended Channels in the 3-Column Expand Panel ===
-    GAME(
-        id = "game",
-        label = "游戏攻略",
-        enLabel = "Guides",
-        biliCid = 1,
-        seedQueries = listOf("游戏 攻略 一图流", "保姆级 教程 配队 攻略", "全收集 路线 攻略", "BOSS 打法 技巧 攻略"),
-        isMoreCategory = true,
-    ),
-    AI_FRONTIER(
-        id = "ai_frontier",
-        label = "AI前沿",
-        enLabel = "AI",
-        biliCid = 17,
-        seedQueries = listOf("DeepSeek 大模型 评测", "AI Agent 工具 实战", "开源模型 教程 体验"),
-        isMoreCategory = true,
-    ),
+    // === 9 Additional Official Bilibili Categories under 「更多」 (exact original set from v1.1/v1.2) ===
     MOVIES(
         id = "movies",
         label = "影视影评",

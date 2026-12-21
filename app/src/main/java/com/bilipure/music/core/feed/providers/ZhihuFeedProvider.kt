@@ -1029,7 +1029,7 @@ class ZhihuFeedProvider(
         val secret = accessSecretProvider().trim()
         if (secret.isBlank()) return emptyList()
         val out = LinkedHashMap<String, FeedItem>()
-        if (request.topic in setOf(ArticleTopicTab.ALL, ArticleTopicTab.HOT_LIST, ArticleTopicTab.QA)) {
+        if (request.topic in setOf(ArticleTopicTab.ALL, ArticleTopicTab.OTHER)) {
             val res = ExternalFeedHttp.getText(
                 client = officialApiClient,
                 url = "$BASE_OFFICIAL_API/hot_list?limit=30",
@@ -1452,16 +1452,13 @@ class ZhihuFeedProvider(
         lastSuccessAtMs <= 0L || (nowMs - lastSuccessAtMs) >= minIntervalMs
 
     private fun topicToOfficialQuery(topic: ArticleTopicTab): String = when (topic) {
-        ArticleTopicTab.TECH -> "科技 数码 评测"
-        ArticleTopicTab.AI_FRONTIER -> "AI 大模型 DeepSeek"
+        ArticleTopicTab.TECH -> "科技 数码 AI 评测"
         ArticleTopicTab.GAME_ZONE, ArticleTopicTab.GAME -> "游戏 评测 Steam"
         ArticleTopicTab.ACG -> "动画 动漫 二次元"
-        ArticleTopicTab.MUSIC_WORLD -> "音乐 歌曲 乐评"
-        ArticleTopicTab.QA -> "科普 深度 问答"
         ArticleTopicTab.DAILY -> "生活 体验 日常"
         ArticleTopicTab.MOVIES -> "电影 影评"
         ArticleTopicTab.HISTORY -> "历史 人文"
-        ArticleTopicTab.STUDY -> "学习 方法"
+        ArticleTopicTab.STUDY -> "学习 方法 科普"
         else -> ""
     }
 

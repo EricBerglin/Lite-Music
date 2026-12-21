@@ -1640,6 +1640,7 @@ fun ExternalFeedReaderScreen(
     bottomBarClearance: Dp,
     onToggleBookmark: (FeedItem) -> Unit,
     onOpenAnimeHub: () -> Unit,
+    onOpenOriginalUrl: ((url: String, title: String) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
@@ -1764,7 +1765,9 @@ fun ExternalFeedReaderScreen(
                         .clip(RoundedCornerShape(50))
                         .background(palette.accentSoft)
                         .clickable {
-                            if (activeItem.platform == FeedPlatform.ZHIHU) {
+                            if (onOpenOriginalUrl != null) {
+                                onOpenOriginalUrl(activeItem.originalUrl, activeItem.title)
+                            } else if (activeItem.platform == FeedPlatform.ZHIHU) {
                                 openZhihuUrlPreferringApp(context, activeItem.originalUrl)
                             } else {
                                 openExternalUrlInCustomTab(context, activeItem.originalUrl)
@@ -1997,7 +2000,9 @@ fun ExternalFeedReaderScreen(
                         if (activeItem.originalUrl.isNotBlank()) {
                             Button(
                                 onClick = {
-                                    if (activeItem.platform == FeedPlatform.ZHIHU) {
+                                    if (onOpenOriginalUrl != null) {
+                                        onOpenOriginalUrl(activeItem.originalUrl, activeItem.title)
+                                    } else if (activeItem.platform == FeedPlatform.ZHIHU) {
                                         openZhihuUrlPreferringApp(context, activeItem.originalUrl)
                                     } else {
                                         openExternalUrlInCustomTab(context, activeItem.originalUrl)

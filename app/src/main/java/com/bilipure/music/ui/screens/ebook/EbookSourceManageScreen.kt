@@ -72,6 +72,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun EbookSourceManageScreen(
     repository: EbookRepository,
+    onOpenInAppBrowser: ((url: String, title: String) -> Unit)? = null,
     onBack: () -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
@@ -237,7 +238,13 @@ fun EbookSourceManageScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(palette.softPillBg)
-                                    .clickable { CustomTabsHelper.openUrl(context, src.baseUrl) }
+                                    .clickable {
+                                        if (onOpenInAppBrowser != null) {
+                                            onOpenInAppBrowser(src.baseUrl, src.name)
+                                        } else {
+                                            CustomTabsHelper.openUrl(context, src.baseUrl)
+                                        }
+                                    }
                                     .padding(horizontal = 10.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),

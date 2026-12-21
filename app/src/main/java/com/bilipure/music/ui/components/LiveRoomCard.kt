@@ -33,7 +33,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.bilipure.music.core.live.LivePlatform
 import com.bilipure.music.core.live.LiveRoom
+import com.bilipure.music.core.live.twitch.TWITCH_BRAND_COLOR_HEX
+import com.bilipure.music.core.live.twitch.TwitchLanguageFilter
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import com.bilipure.music.ui.theme.pressableScale
 import java.util.Locale
@@ -50,7 +53,10 @@ fun formatLivePopularity(popularity: Long): String = when {
  * - Uses platform's `watched_show.text_small` if available (e.g. `"2.3万人看过"`).
  * - Otherwise explicitly labels popularity as `"热度 xxx"` (NEVER masquerades as exact online viewer count!).
  */
-fun buildLiveMetricBadge(watchedText: String, popularity: Long): String {
+fun buildLiveMetricBadge(watchedText: String, popularity: Long, viewerCount: Long? = null): String {
+    if (viewerCount != null && viewerCount > 0L) {
+        return "${formatLivePopularity(viewerCount)}人观看"
+    }
     val cleanWatched = watchedText.trim()
     if (cleanWatched.isNotBlank()) return cleanWatched
     val popStr = formatLivePopularity(popularity)
@@ -71,8 +77,13 @@ fun LiveRoomCard(
 ) {
     val palette = LocalBiliPurePalette.current
     val context = LocalContext.current
-    val metricBadge = remember(room.watchedText, room.popularity) {
-        buildLiveMetricBadge(room.watchedText, room.popularity)
+    val isTwitch = room.platform == LivePlatform.TWITCH
+    val twitchPurple = Color(TWITCH_BRAND_COLOR_HEX)
+    val metricBadge = remember(room.watchedText, room.popularity, room.viewerCount) {
+        buildLiveMetricBadge(room.watchedText, room.popularity, room.viewerCount)
+    }
+    val langBadge = remember(room.language) {
+        if (isTwitch) TwitchLanguageFilter.displayBadge(room.language) else ""
     }
     val coverRequest = remember(room.coverUrl) {
         ImageRequest.Builder(context)
@@ -149,13 +160,35 @@ fun LiveRoomCard(
                         modifier = Modifier
                             .size(5.5.dp)
                             .clip(CircleShape)
-                            .background(palette.brandAccent),
+                            .background(if (isTwitch) twitchPurple else palette.brandAccent),
                     )
                     Text(
                         text = "直播中",
                         fontSize = 9.5.sp,
                         lineHeight = 12.sp,
                         fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            // Top-right language badge for Twitch rooms
+            if (langBadge.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(twitchPurple.copy(alpha = 0.85f))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = langBadge,
+                        fontSize = 9.sp,
+                        lineHeight = 11.sp,
+                        fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
                         softWrap = false,

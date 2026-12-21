@@ -147,6 +147,20 @@ class BiliPureApp : Application(), ImageLoaderFactory {
     val liveRepository: LiveRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         LiveRepository(liveProvider, SqliteLiveLocalStore(database))
     }
+    val twitchApiService: com.bilipure.music.core.live.twitch.TwitchApiService by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.live.twitch.TwitchApiService(
+            baseUrlProvider = { preferences.twitchWorkerBaseUrl.value },
+        )
+    }
+    val twitchProvider: com.bilipure.music.core.live.twitch.TwitchProvider by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.live.twitch.TwitchProvider(
+            apiService = twitchApiService,
+            deepSeekClient = deepSeekClient,
+        )
+    }
+    val twitchLiveRepository: LiveRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        LiveRepository(twitchProvider, SqliteLiveLocalStore(database))
+    }
     val novelDatabase: NovelDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         NovelDatabase(this)
     }
@@ -185,6 +199,9 @@ class BiliPureApp : Application(), ImageLoaderFactory {
             novelRepository = novelRepository,
             aiAssistant = ebookAiAssistant,
         )
+    }
+    val browserManager: com.bilipure.music.core.browser.BrowserManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.browser.BrowserManager(this, deepSeekClient)
     }
     lateinit var recommendationEngine: RecommendationEngine
         private set

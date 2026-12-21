@@ -1,0 +1,13 @@
+name = "mikumiku-twitch-worker"
+main = "src/index.ts"
+compatibility_date = "2025-02-01"
+
+[vars]
+# Optional comma-separated additional allowed parent domains (besides this Worker's own HTTPS hostname)
+EXTRA_EMBED_PARENTS = ""
+# Public rate-limit per IP per 60s window
+RATE_LIMIT_PER_MIN = "90"
+
+# Configure secrets via Wrangler CLI (NEVER commit real secrets to Git!):
+#   wrangler secret put TWITCH_CLIENT_ID
+#   wrangler secret put TWITCH_CLIENT_SECRET

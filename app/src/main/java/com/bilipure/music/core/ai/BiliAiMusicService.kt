@@ -2615,23 +2615,6 @@ class BiliAiMusicService(
                     val hit = listOf("科技", "数码", "ai", "手机", "电脑", "软件", "开源", "芯片", "评测")
                     if (hit.any { cat.contains(it) }) score += 26
                 }
-                ArticleTopicTab.HOT_LIST -> {
-                    if (item.likeCount >= 1_000L) score += 28
-                    if (item.replyCount >= 100L) score += 20
-                    if (item.viewCount >= 30_000L) score += 18
-                }
-                ArticleTopicTab.QA -> {
-                    val hit = listOf("为什么", "如何评价", "怎么看", "科普", "原理", "解析", "问答", "经验")
-                    if (hit.any { cat.contains(it) }) score += 26
-                }
-                ArticleTopicTab.MUSIC_WORLD -> {
-                    val hit = listOf("音乐", "乐评", "专辑", "歌曲", "初音", "ost", "交响", "编曲", "乐器", "vocaloid")
-                    if (hit.any { cat.contains(it) }) score += 28
-                }
-                ArticleTopicTab.AI_FRONTIER -> {
-                    val hit = listOf("ai", "deepseek", "openai", "大模型", "claude", "gemini", "agent", "开源模型", "人工智能")
-                    if (hit.any { cat.contains(it) }) score += 30
-                }
                 ArticleTopicTab.MOVIES -> {
                     val hit = listOf("电影", "影视", "影评", "剧", "纪录片", "导演", "佳片", "豆瓣")
                     if (hit.any { cat.contains(it) }) score += 28

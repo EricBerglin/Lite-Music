@@ -40,9 +40,16 @@ captures/
 keystore*.properties
 signing*.properties
 key.properties
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+.env
 *.env
 .env.*
 *.env.*
+!.env.example
+.wrangler/
+node_modules/
 *.b64
 *.base64
 
