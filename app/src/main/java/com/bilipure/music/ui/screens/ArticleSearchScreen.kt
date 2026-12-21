@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -63,11 +64,17 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bilipure.music.core.feed.FeedItem
+import com.bilipure.music.core.feed.FeedPlatform
+import com.bilipure.music.core.feed.FeedSearchSort
 import com.bilipure.music.core.network.BiliApiService
 import com.bilipure.music.domain.model.ArticleFeedbackProfile
-import com.bilipure.music.domain.model.BiliArticleItem
+import com.bilipure.music.ui.components.MultiPlatformFeedbackSheet
 import com.bilipure.music.ui.components.SpinningRefreshArrow
+import com.bilipure.music.ui.components.UnifiedFeedCard
 import com.bilipure.music.ui.components.WhiteCardRefreshLoader
+import com.bilipure.music.ui.components.openExternalUrlInCustomTab
+import androidx.compose.ui.platform.LocalContext
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import com.bilipure.music.ui.theme.pressableScale
 import com.bilipure.music.ui.theme.tr
@@ -89,7 +96,9 @@ fun ArticleSearchScreen(
     api: BiliApiService,
     query: String,
     activeQuery: String,
-    results: List<BiliArticleItem>,
+    results: List<FeedItem>,
+    sortMode: FeedSearchSort = FeedSearchSort.RELEVANCE,
+    selectedPlatformFilter: FeedPlatform? = null,
     summaryHint: String,
     usedAi: Boolean,
     isLoading: Boolean,
@@ -101,16 +110,20 @@ fun ArticleSearchScreen(
     initialQuery: String = "",
     bottomContentPadding: PaddingValues,
     onQueryChange: (String) -> Unit,
+    onSelectSort: (FeedSearchSort) -> Unit = {},
+    onSelectPlatformFilter: (FeedPlatform?) -> Unit = {},
     onExecuteSearch: (String) -> Unit,
     onClearSearch: () -> Unit,
     onLoadMore: () -> Unit,
     onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
-    onOpenArticle: (BiliArticleItem) -> Unit,
-    onOpenArticleComments: (BiliArticleItem) -> Unit,
-    onToggleArticleLike: (BiliArticleItem) -> Unit,
-    onSubmitArticleFeedback: (
-        article: BiliArticleItem,
+    onOpenFeedItem: (FeedItem) -> Unit,
+    onOpenFeedComments: (FeedItem) -> Unit,
+    onToggleFeedLike: (FeedItem) -> Unit,
+    onToggleFeedBookmark: (FeedItem) -> Unit = {},
+    onOpenAnimeHub: () -> Unit = {},
+    onSubmitFeedFeedback: (
+        item: FeedItem,
         hideCard: Boolean,
         likedTags: List<String>,
         likedAuthors: List<String>,
@@ -118,6 +131,8 @@ fun ArticleSearchScreen(
         dislikedAuthors: List<String>,
         dislikedReasons: List<String>,
         mutedKeyword: String?,
+        reducePlatform: FeedPlatform?,
+        disablePlatform: FeedPlatform?,
     ) -> Unit,
     onRemoveFeedbackItem: (
         likedTag: String?,
@@ -129,13 +144,14 @@ fun ArticleSearchScreen(
     onBack: () -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     val listState = rememberLazyListState()
 
     var suggestions by remember { mutableStateOf<List<String>>(emptyList()) }
-    var feedbackTargetArticle by remember { mutableStateOf<BiliArticleItem?>(null) }
+    var feedbackTargetItem by remember { mutableStateOf<FeedItem?>(null) }
     val hasSearched = activeQuery.isNotBlank() && activeQuery == query.trim()
 
     // Handle deep-linked initial query (e.g. tapping a Related Search tag inside a post)
@@ -597,42 +613,106 @@ fun ArticleSearchScreen(
                 }
             } else {
                 item(key = "article_search_header") {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 20.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(bottom = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = tr("搜索结果", "Results"),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = palette.textPrimary,
-                        )
-                        Text(
-                            text = summaryHint.ifBlank { tr("B 站图文专栏", "Bilibili Posts") },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = palette.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(start = 12.dp),
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = tr("搜索结果", "Results"),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = palette.textPrimary,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    FeedSearchSort.RELEVANCE to "综合",
+                                    FeedSearchSort.LATEST to "最新",
+                                    FeedSearchSort.HOT to "热门",
+                                ).forEach { (mode, label) ->
+                                    val sel = sortMode == mode
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (sel) palette.accentSoft else palette.bgElevated)
+                                            .clickable { onSelectSort(mode) }
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (sel) palette.accent else palette.textSecondary,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Platform filter strip
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            item(key = "plat_all") {
+                                val sel = selectedPlatformFilter == null
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (sel) palette.accentFill else palette.bgElevated)
+                                        .clickable { onSelectPlatformFilter(null) }
+                                        .padding(horizontal = 11.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = "全部",
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (sel) palette.onAccentFill else palette.textSecondary,
+                                    )
+                                }
+                            }
+                            items(FeedPlatform.entries, key = { it.id }) { plat ->
+                                val sel = selectedPlatformFilter == plat
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (sel) palette.accentFill else palette.bgElevated)
+                                        .clickable { onSelectPlatformFilter(plat) }
+                                        .padding(horizontal = 11.dp, vertical = 4.dp),
+                                ) {
+                                    Text(
+                                        text = plat.displayName,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (sel) palette.onAccentFill else palette.textSecondary,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
-                items(results, key = { it.id }) { article ->
+                items(results, key = { it.globalId }) { feedItem ->
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(palette.feedPageBg),
                     ) {
-                        HeyboxStyleArticleCard(
-                            article = article,
-                            usedAi = usedAi,
-                            onClick = { onOpenArticle(article) },
-                            onCommentClick = { onOpenArticleComments(article) },
-                            onLikeClick = { onToggleArticleLike(article) },
-                            onMoreClick = { feedbackTargetArticle = article },
+                        UnifiedFeedCard(
+                            item = feedItem,
+                            onClick = { onOpenFeedItem(feedItem) },
+                            onCommentClick = { onOpenFeedComments(feedItem) },
+                            onLikeClick = { onToggleFeedLike(feedItem) },
+                            onBookmarkClick = { onToggleFeedBookmark(feedItem) },
+                            onOpenAnimeHub = onOpenAnimeHub,
+                            onMoreClick = { feedbackTargetItem = feedItem },
                         )
                         HorizontalDivider(
                             color = if (palette.isDark) palette.divider else Color(0xFFF5F7FA),
@@ -687,27 +767,35 @@ fun ArticleSearchScreen(
         }
     }
 
-    val targetForFeedback = feedbackTargetArticle
+    val targetForFeedback = feedbackTargetItem
     if (targetForFeedback != null) {
-        ArticleFeedbackSheet(
-            article = targetForFeedback,
-            feedbackProfile = feedbackProfile,
-            onDismiss = { feedbackTargetArticle = null },
-            onSubmit = { hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw ->
-                feedbackTargetArticle = null
-                onSubmitArticleFeedback(
-                    targetForFeedback,
-                    hideCard,
-                    likedTags,
-                    likedAuthors,
-                    dislikedTags,
-                    dislikedAuthors,
-                    reasons,
-                    mutedKw,
-                )
+        MultiPlatformFeedbackSheet(
+            item = targetForFeedback,
+            onDismiss = { feedbackTargetItem = null },
+            onLikeSimilar = { tag ->
+                onSubmitFeedFeedback(targetForFeedback, false, listOf(tag), emptyList(), emptyList(), emptyList(), emptyList(), null, null, null)
             },
-            onRemoveFeedbackItem = onRemoveFeedbackItem,
-            onClearFeedbackProfile = onClearFeedbackProfile,
+            onDislikeItem = {
+                onSubmitFeedFeedback(targetForFeedback, true, emptyList(), emptyList(), emptyList(), emptyList(), listOf("不感兴趣"), null, null, null)
+            },
+            onDislikeTopic = { tag ->
+                onSubmitFeedFeedback(targetForFeedback, true, emptyList(), emptyList(), listOf(tag), emptyList(), emptyList(), null, null, null)
+            },
+            onBlockAuthor = { author ->
+                onSubmitFeedFeedback(targetForFeedback, true, emptyList(), emptyList(), emptyList(), listOf(author), emptyList(), null, null, null)
+            },
+            onReducePlatform = { plat ->
+                onSubmitFeedFeedback(targetForFeedback, false, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), null, plat, null)
+            },
+            onDisablePlatform = { plat ->
+                onSubmitFeedFeedback(targetForFeedback, true, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), null, null, plat)
+            },
+            onToggleBookmark = { onToggleFeedBookmark(targetForFeedback) },
+            onOpenOriginal = {
+                if (targetForFeedback.originalUrl.isNotBlank()) {
+                    openExternalUrlInCustomTab(context, targetForFeedback.originalUrl)
+                }
+            },
         )
     }
 }

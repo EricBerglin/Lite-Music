@@ -158,6 +158,8 @@ fun LittleTvFeedScreen(
     onOpenVideo: (BiliVideoItem) -> Unit,
     onPlayAudioOnly: (Track) -> Unit,
     onExitToMusic: () -> Unit,
+    embeddedInPager: Boolean = false,
+    onTopHeaderVisibilityChange: ((Boolean) -> Unit)? = null,
 ) {
     val palette = LocalBiliPurePalette.current
     val context = LocalContext.current
@@ -637,7 +639,7 @@ fun LittleTvFeedScreen(
             }
     }
 
-    BackHandler {
+    BackHandler(enabled = !embeddedInPager || showSearchBar || activeSearch.isNotBlank()) {
         if (showSearchBar || activeSearch.isNotBlank()) {
             showSearchBar = false
             searchInput = ""
@@ -687,6 +689,9 @@ fun LittleTvFeedScreen(
             isTopHeaderVisible = true
         }
     }
+    LaunchedEffect(isTopHeaderVisible) {
+        onTopHeaderVisibilityChange?.invoke(isTopHeaderVisible)
+    }
     val topHeaderNestedScroll = remember {
         object : NestedScrollConnection {
             private var accumulatedDelta = 0f
@@ -717,13 +722,21 @@ fun LittleTvFeedScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(pageBg)
-            .comicPaperBackground(palette)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .then(
+                if (embeddedInPager) {
+                    Modifier
+                } else {
+                    Modifier
+                        .background(pageBg)
+                        .comicPaperBackground(palette)
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                },
+            )
             .nestedScroll(topHeaderNestedScroll),
     ) {
         // 1. YouTube-Style Collapsible Top Bar: Left Pink Bilibili TV + 「小电视」 + 「追番」, Right Search + Return
+        if (!embeddedInPager) {
         AnimatedVisibility(
             visible = isTopHeaderVisible || showSearchBar,
             enter = expandVertically(
@@ -858,6 +871,7 @@ fun LittleTvFeedScreen(
                 }
             }
             }
+        }
         }
 
         // Collapsible video search bar preview — tap again to enter dedicated VideoSearchScreen

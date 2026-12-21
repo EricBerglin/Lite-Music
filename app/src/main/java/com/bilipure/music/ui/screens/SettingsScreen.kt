@@ -53,6 +53,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LinearScale
+import androidx.compose.material.icons.rounded.Loop
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Palette
@@ -88,7 +89,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,17 +110,28 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.bilipure.music.R
+import com.bilipure.music.core.feed.FeedPlatform
+import com.bilipure.music.core.feed.FeedSourceStatusInfo
+import com.bilipure.music.core.feed.RssHubSourceManager
+import com.bilipure.music.core.feed.ZhihuSourceHealthState
+import com.bilipure.music.core.feed.zhihu.ZhihuReadingMode
+import com.bilipure.music.core.feed.providers.ZhihuConnectionTestResult
 import com.bilipure.music.core.update.UpdatePackageVariant
 import com.bilipure.music.core.update.UpdateSourcePreference
 import com.bilipure.music.core.util.Formatters
+import com.bilipure.music.domain.model.ArticleFeedbackProfile
 import com.bilipure.music.domain.model.AudioQuality
 import com.bilipure.music.domain.model.BiliUser
 import com.bilipure.music.domain.model.EqPreset
 import com.bilipure.music.domain.model.PlayerStyle
+import com.bilipure.music.ui.components.BuiltInSplashPreset
 import com.bilipure.music.ui.components.CoverArtwork
 import com.bilipure.music.ui.components.DeepSeekAnimeBadge
 import com.bilipure.music.ui.components.FrostedCard
 import com.bilipure.music.ui.components.QualityBadge
+import com.bilipure.music.ui.components.SPLASH_MODE_ROTATE
+import com.bilipure.music.ui.components.formatRelativeFeedTime
+import com.bilipure.music.ui.components.resolveBuiltInSplashPreset
 import com.bilipure.music.ui.components.saveCustomSplashImage
 import java.io.File
 import com.bilipure.music.ui.theme.AppLanguage
@@ -155,6 +169,8 @@ fun SettingsScreen(
     ambientBgEnabled: Boolean,
     glassEffectEnabled: Boolean,
     splashDurationMs: Int,
+    splashBuiltInMode: String = SPLASH_MODE_ROTATE,
+    splashRotationIndex: Int = 0,
     splashCustomImagePath: String,
     splashCustomSlogan: String,
     splashShowLogo: Boolean,
@@ -185,6 +201,7 @@ fun SettingsScreen(
     onToggleAmbientBg: (Boolean) -> Unit,
     onToggleGlassEffect: (Boolean) -> Unit,
     onUpdateSplashDuration: (Int) -> Unit,
+    onUpdateSplashBuiltInMode: (String) -> Unit = {},
     onUpdateSplashImagePath: (String) -> Unit,
     onUpdateSplashSlogan: (String) -> Unit,
     onToggleSplashShowLogo: (Boolean) -> Unit,
@@ -220,7 +237,37 @@ fun SettingsScreen(
     onSelectBackgroundPreloadIntervalHours: (Int) -> Unit = {},
     onRefreshReserveStats: () -> Unit = {},
     onClearReserveCache: () -> Unit = {},
-    currentVersionDisplay: String = "v1.2.0",
+    // Multi-platform Graphic Feed & Recommendation Management
+    feedSourceStatuses: List<FeedSourceStatusInfo> = emptyList(),
+    zhihuEnabled: Boolean = true,
+    zhihuHotEnabled: Boolean = true,
+    zhihuDailyEnabled: Boolean = true,
+    zhihuOfficialApiEnabled: Boolean = false,
+    zhihuAccessSecret: String = "",
+    zhihuCustomRssHubUrl: String = "",
+    zhihuReadingMode: ZhihuReadingMode = ZhihuReadingMode.NATIVE_FIRST,
+    zhihuAutoOpenWebOnSummary: Boolean = false,
+    zhihuHealthState: ZhihuSourceHealthState = ZhihuSourceHealthState.BASIC_AVAILABLE,
+    articleFeedbackProfile: ArticleFeedbackProfile = ArticleFeedbackProfile(),
+    openFeedSourceManagerInitially: Boolean = false,
+    onToggleFeedPlatform: (FeedPlatform, Boolean) -> Unit = { _, _ -> },
+    onResetFeedPlatformsDefault: () -> Unit = {},
+    onToggleZhihuHot: (Boolean) -> Unit = {},
+    onToggleZhihuDaily: (Boolean) -> Unit = {},
+    onToggleZhihuOfficialApi: (Boolean) -> Unit = {},
+    onSaveZhihuAccessSecret: (String) -> Unit = {},
+    onSaveZhihuCustomRssHubUrl: (String) -> Unit = {},
+    onSelectZhihuReadingMode: (ZhihuReadingMode) -> Unit = {},
+    onToggleZhihuAutoOpenWebOnSummary: (Boolean) -> Unit = {},
+    onValidateCustomRssHubUrl: (String) -> String? = { null },
+    onTestZhihuConnection: suspend (String) -> ZhihuConnectionTestResult = {
+        ZhihuConnectionTestResult(false, com.bilipure.music.core.feed.providers.ZhihuApiErrorKind.MISSING_KEY, "未配置")
+    },
+    onClearZhihuCacheOnly: () -> Unit = {},
+    onRemoveFeedBlockedItem: (dislikedAuthor: String?, mutedKeyword: String?) -> Unit = { _, _ -> },
+    onResetFeedInterestProfile: () -> Unit = {},
+    onClearMultiFeedCacheOnly: () -> Unit = {},
+    currentVersionDisplay: String = "v1.3.0",
     updateAvailableVersion: String? = null,
     isInAppUpdateEnabled: Boolean = false,
     autoUpdateCheckEnabled: Boolean = true,
@@ -237,6 +284,7 @@ fun SettingsScreen(
 ) {
     val palette = LocalBiliPurePalette.current
     val context = LocalContext.current
+    val settingsScope = rememberCoroutineScope()
 
     var showQualitySheet by remember { mutableStateOf(false) }
     var showStreamCacheSheet by remember { mutableStateOf(false) }
@@ -246,6 +294,10 @@ fun SettingsScreen(
     var showDataSheet by remember { mutableStateOf(false) }
     var showPreloadIntervalSheet by remember { mutableStateOf(false) }
     var showReserveCacheDialog by remember { mutableStateOf(false) }
+    var showFeedSourcesSheet by remember(openFeedSourceManagerInitially) { mutableStateOf(openFeedSourceManagerInitially) }
+    var showZhihuApiDialog by remember { mutableStateOf(false) }
+    var showBlockedFeedDialog by remember { mutableStateOf(false) }
+    var showResetFeedProfileConfirm by remember { mutableStateOf(false) }
     var showUpdateSourceSheet by remember { mutableStateOf(false) }
     var showUpdateVariantSheet by remember { mutableStateOf(false) }
     var showTasteDialog by remember { mutableStateOf(false) }
@@ -747,19 +799,26 @@ fun SettingsScreen(
                     splashCustomImagePath.isNotBlank() && File(splashCustomImagePath).exists()
                 }
                 val secStr = String.format("%.1fs", splashDurationMs / 1000f)
+                val builtInModeLabel = when {
+                    splashBuiltInMode == SPLASH_MODE_ROTATE -> tr("三图轮播", "3-Art Rotate")
+                    else -> {
+                        val preset = resolveBuiltInSplashPreset(splashBuiltInMode, splashRotationIndex)
+                        tr(preset.labelZh, preset.labelEn)
+                    }
+                }
                 SettingsNavRow(
                     icon = Icons.Rounded.Image,
                     title = tr("自定义开屏画面", "Splash Screen"),
                     subtitle = tr(
-                        "自定义开屏壁纸、底部标语、停留时长与振动反馈",
-                        "Custom wallpaper, slogan, hold time & haptics",
+                        "三张内置开屏轮播/单选、自定义壁纸、停留时长与振动反馈",
+                        "3 built-in splashes (rotate/pin), custom wallpaper, duration & haptics",
                     ),
                     trailingText = if (hasCustomSplash) {
                         tr("自定义 · $secStr", "Custom · $secStr")
                     } else {
-                        tr("默认 · $secStr", "Default · $secStr")
+                        "$builtInModeLabel · $secStr"
                     },
-                    trailingHighlight = hasCustomSplash,
+                    trailingHighlight = hasCustomSplash || splashBuiltInMode == SPLASH_MODE_ROTATE,
                     onClick = { showSplashSheet = true },
                 )
 
@@ -877,6 +936,76 @@ fun SettingsScreen(
             }
         }
 
+        // Section 4.6: 图文与推荐（多平台内容源管理）
+        item {
+            SettingsGroupSection(title = tr("图文与推荐", "Multi-Platform Feed & Recommendations")) {
+                val enabledCount = feedSourceStatuses.count { it.enabled }.takeIf { feedSourceStatuses.isNotEmpty() } ?: FeedPlatform.entries.size
+                val totalCached = feedSourceStatuses.sumOf { it.cachedCount }
+                SettingsNavRow(
+                    icon = Icons.Rounded.Dns,
+                    title = tr("内容来源管理", "Content Sources"),
+                    subtitle = tr(
+                        "管理 8 大内容平台开关、库存状态与更新健康度（已启用 $enabledCount 个 · 储备 $totalCached 篇）",
+                        "Manage 8 feed sources, stock & health ($enabledCount enabled · $totalCached cached)",
+                    ),
+                    trailingText = "$enabledCount/${FeedPlatform.entries.size}",
+                    trailingHighlight = true,
+                    onClick = { showFeedSourcesSheet = true },
+                )
+                val zhihuStatus = feedSourceStatuses.firstOrNull { it.platform == FeedPlatform.ZHIHU }
+                val zhihuStatusLabel = if (!zhihuEnabled) tr("已关闭", "Off") else zhihuHealthState.labelZh
+                SettingsNavRow(
+                    icon = Icons.Rounded.PrivacyTip,
+                    title = tr("知乎内容源设置", "Zhihu Source Settings"),
+                    subtitle = if (!zhihuEnabled) {
+                        tr("已关闭知乎内容源，不影响其他平台正常加载", "Zhihu disabled; other platforms unaffected")
+                    } else {
+                        val stock = zhihuStatus?.cachedCount ?: 0
+                        tr(
+                            "免费基础订阅默认可用（热榜+日报，无需密钥）· 本地储备 $stock 篇 · 支持可选官方 API 增强",
+                            "Free RSS basic mode ready (Hot + Daily, zero key) · $stock cached",
+                        )
+                    },
+                    trailingText = zhihuStatusLabel,
+                    trailingHighlight = zhihuEnabled && (
+                        zhihuHealthState == ZhihuSourceHealthState.BASIC_AVAILABLE ||
+                            zhihuHealthState == ZhihuSourceHealthState.OFFICIAL_API_READY
+                        ),
+                    onClick = { showZhihuApiDialog = true },
+                )
+                val blockedTotal = articleFeedbackProfile.dislikedAuthors.size + articleFeedbackProfile.mutedKeywords.size
+                SettingsNavRow(
+                    icon = Icons.Rounded.NotificationsOff,
+                    title = tr("屏蔽作者与关键词管理", "Blocked Authors & Keywords"),
+                    subtitle = if (blockedTotal > 0) {
+                        tr(
+                            "已屏蔽 ${articleFeedbackProfile.dislikedAuthors.size} 位作者 · ${articleFeedbackProfile.mutedKeywords.size} 个关键词",
+                            "${articleFeedbackProfile.dislikedAuthors.size} authors · ${articleFeedbackProfile.mutedKeywords.size} keywords muted",
+                        )
+                    } else {
+                        tr("暂无已屏蔽的作者或关键词", "No blocked authors or muted keywords")
+                    },
+                    onClick = { showBlockedFeedDialog = true },
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.RestartAlt,
+                    title = tr("重置图文推荐兴趣画像", "Reset Feed Interest Profile"),
+                    subtitle = tr("清除已学习的图文兴趣偏好与屏蔽历史（需二次确认）", "Reset learned feed preferences (confirmation required)"),
+                    onClick = { showResetFeedProfileConfirm = true },
+                )
+                val feedCacheClearedMsg = tr("已清理多平台图文缓存", "Multi-platform feed cache cleared")
+                SettingsNavRow(
+                    icon = Icons.Rounded.DeleteSweep,
+                    title = tr("清理图文信息流缓存", "Clear Feed Cache Only"),
+                    subtitle = tr("仅清理多平台图文缓存与拉取状态，不影响音乐缓存、歌单与账号", "Clears feed cache only; music, playlists & login stay intact"),
+                    onClick = {
+                        onClearMultiFeedCacheOnly()
+                        Toast.makeText(context, feedCacheClearedMsg, Toast.LENGTH_SHORT).show()
+                    },
+                )
+            }
+        }
+
         // Section 5: 数据
         item {
             SettingsGroupSection(title = tr("数据", "Storage & Data")) {
@@ -944,18 +1073,13 @@ fun SettingsScreen(
                     subtitle = when {
                         !updateAvailableVersion.isNullOrBlank() ->
                             tr(
-                                "发现新版本 v$updateAvailableVersion · 当前 $currentVersionDisplay（手动检查不受 24 小时限制）",
+                                "发现新版本 v$updateAvailableVersion · 当前 $currentVersionDisplay（点击立即更新）",
                                 "Update v$updateAvailableVersion available · Current $currentVersionDisplay",
-                            )
-                        isInAppUpdateEnabled ->
-                            tr(
-                                "当前版本 $currentVersionDisplay · 点击立即多线路检查更新",
-                                "Current $currentVersionDisplay · Check multi-route updates now",
                             )
                         else ->
                             tr(
-                                "当前版本 $currentVersionDisplay（测试版 · 仅正式版启用覆盖安装）",
-                                "Current $currentVersionDisplay (Test build · Release only)",
+                                "当前版本 $currentVersionDisplay · 点击立即手动多线路检测更新",
+                                "Current $currentVersionDisplay · Tap to check multi-route updates now",
                             )
                     },
                     trailingText = if (!updateAvailableVersion.isNullOrBlank()) "v$updateAvailableVersion" else null,
@@ -964,8 +1088,12 @@ fun SettingsScreen(
                 )
                 SettingsSwitchRow(
                     icon = Icons.Rounded.Update,
-                    title = tr("启动时自动检查更新", "Auto-Check on Launch"),
-                    subtitle = tr("每 24 小时最多自动检查一次，静默无打扰", "Checks silently at most once every 24 hours"),
+                    title = tr("自动检查更新", "Auto-Check for Updates"),
+                    subtitle = if (autoUpdateCheckEnabled) {
+                        tr("已开启 · 启动时每 24 小时静默检测新版本，发现后弹窗提醒", "On · Silently checks on launch every 24 hours")
+                    } else {
+                        tr("已关闭 · 不再自动弹窗，仅在你手动点击「检查更新」时检测", "Off · Manual check only")
+                    },
                     checked = autoUpdateCheckEnabled,
                     onCheckedChange = onToggleAutoUpdateCheck,
                 )
@@ -1063,7 +1191,13 @@ fun SettingsScreen(
         val customFile = remember(splashCustomImagePath) {
             splashCustomImagePath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
         }
-        val resetToast = tr("已恢复默认深黑徽标开屏", "Reset to default obsidian splash")
+        val isRotateMode = customFile == null && splashBuiltInMode == SPLASH_MODE_ROTATE
+        val previewPreset = remember(splashBuiltInMode, splashRotationIndex) {
+            resolveBuiltInSplashPreset(splashBuiltInMode, splashRotationIndex)
+        }
+        val secStrSheet = String.format("%.1f 秒", splashDurationMs / 1000f)
+        val secStrSheetEn = String.format("%.1fs", splashDurationMs / 1000f)
+        val resetToast = tr("已恢复默认三图轮播开屏", "Reset to 3-artwork splash rotation")
 
         ModalBottomSheet(
             onDismissRequest = { showSplashSheet = false },
@@ -1081,7 +1215,7 @@ fun SettingsScreen(
             ) {
                 Text(tr("自定义开屏画面", "Custom Splash Screen"), style = MaterialTheme.typography.titleLarge)
                 Text(
-                    tr("从相册挑选任意图片作为开屏壁纸，并自由调节停留时长与标语", "Pick any photo from gallery and customize hold duration & slogan"),
+                    tr("支持三张内置高清开屏轮番播放或固定单张，也可从相册自选图片", "Rotate or pin 3 built-in HD splashes, or pick any photo from gallery"),
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.textSecondary,
                 )
@@ -1092,7 +1226,7 @@ fun SettingsScreen(
                         .fillMaxWidth()
                         .height(186.dp)
                         .clip(RoundedCornerShape(20.dp))
-                        .background(if (customFile != null) Color(0xFF07070B) else if (palette.isDark) palette.bgCanvas else Color.White)
+                        .background(if (customFile != null) Color(0xFF07070B) else previewPreset.fallbackColor)
                         .border(0.9.dp, palette.glassBorder, RoundedCornerShape(20.dp)),
                 ) {
                     if (customFile != null) {
@@ -1113,11 +1247,10 @@ fun SettingsScreen(
                                     )
                                 ),
                         )
-                    }
-                    if (customFile == null) {
+                    } else {
                         Image(
-                            painter = painterResource(id = R.drawable.miku_splash_poster),
-                            contentDescription = "MikuMiku",
+                            painter = painterResource(id = previewPreset.drawableRes),
+                            contentDescription = previewPreset.labelZh,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -1126,11 +1259,15 @@ fun SettingsScreen(
                                 .align(Alignment.TopEnd)
                                 .padding(10.dp)
                                 .clip(RoundedCornerShape(50))
-                                .background(Color(0x880E1216))
+                                .background(Color(0x990E1216))
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                         ) {
                             Text(
-                                text = tr("默认开屏 · 2.2 秒", "Default Splash · 2.2s"),
+                                text = if (isRotateMode) {
+                                    tr("三图轮播 · $secStrSheet", "3-Art Rotate · $secStrSheetEn")
+                                } else {
+                                    tr("${previewPreset.labelZh} · $secStrSheet", "${previewPreset.labelEn} · $secStrSheetEn")
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color.White,
                             )
@@ -1146,19 +1283,176 @@ fun SettingsScreen(
                             Text(
                                 text = sloganDraft.ifBlank { tr("MikuMiku · 发现好音乐", "MikuMiku · Pure Sound") },
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (customFile != null) Color(0xFFF2F4FA) else palette.textPrimary,
+                                color = Color(0xFFF2F4FA),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = tr("Hi-Res 无损音质 · DeepSeek AI 驱动", "Hi-Res Lossless · DeepSeek AI"),
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                                color = if (customFile != null) Color.White.copy(alpha = 0.54f) else palette.textSecondary,
+                                color = Color.White.copy(alpha = 0.54f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
+                }
+
+                // Built-in 3-Artwork Rotation & Single-Art Selector
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            tr("内置高清开屏", "Built-in HD Splashes"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(if (isRotateMode) palette.accent else palette.bgElevated)
+                                .border(
+                                    0.8.dp,
+                                    if (isRotateMode) palette.accent else palette.divider,
+                                    RoundedCornerShape(50),
+                                )
+                                .clickable {
+                                    if (customFile != null) {
+                                        runCatching { customFile.delete() }
+                                        onUpdateSplashImagePath("")
+                                    }
+                                    onUpdateSplashBuiltInMode(SPLASH_MODE_ROTATE)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Loop,
+                                contentDescription = null,
+                                tint = if (isRotateMode) palette.onAccent else palette.textSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = tr("三图轮番播放", "Rotate All 3"),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isRotateMode) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (isRotateMode) palette.onAccent else palette.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        BuiltInSplashPreset.entries.forEachIndexed { idx, preset ->
+                            val isPinnedSelected = customFile == null && splashBuiltInMode == preset.id
+                            val isActiveInRotate = isRotateMode
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(132.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(preset.fallbackColor)
+                                    .border(
+                                        width = if (isPinnedSelected) 2.dp else if (isActiveInRotate) 1.2.dp else 0.8.dp,
+                                        color = when {
+                                            isPinnedSelected -> palette.accent
+                                            isActiveInRotate -> palette.accent.copy(alpha = 0.55f)
+                                            else -> palette.divider
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                    )
+                                    .clickable {
+                                        if (customFile != null) {
+                                            runCatching { customFile.delete() }
+                                            onUpdateSplashImagePath("")
+                                        }
+                                        onUpdateSplashBuiltInMode(preset.id)
+                                    },
+                            ) {
+                                Image(
+                                    painter = painterResource(id = preset.drawableRes),
+                                    contentDescription = preset.labelZh,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                // Top-right badge: checkmark if pinned, or sequence number 1/2/3 when rotating
+                                if (isPinnedSelected || isActiveInRotate) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(6.dp)
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(palette.accent),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (isPinnedSelected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = palette.onAccent,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                        } else {
+                                            Text(
+                                                text = "${idx + 1}",
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                ),
+                                                color = palette.onAccent,
+                                            )
+                                        }
+                                    }
+                                }
+                                // Bottom label scrim
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                0f to Color.Transparent,
+                                                1f to Color.Black.copy(alpha = 0.72f),
+                                            )
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = tr(preset.labelZh, preset.labelEn),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (isPinnedSelected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 11.sp,
+                                        ),
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (isRotateMode) {
+                            tr("当前为三图轮播：每次启动或预览都会自动切换下一张开屏，点任意卡片可固定单张", "Rotation active: advances automatically on each launch or preview; tap any card to pin")
+                        } else if (customFile == null) {
+                            tr("当前已固定「${previewPreset.labelZh}」，点击右上角「三图轮番播放」可恢复轮播", "Pinned to ${previewPreset.labelEn}; tap Rotate All 3 to cycle")
+                        } else {
+                            tr("当前使用相册图片，点击上方卡片或「三图轮番播放」可切回内置开屏", "Using gallery photo; tap any built-in option to switch back")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                    )
                 }
 
                 // Pick Photo / Reset Row
@@ -1176,7 +1470,7 @@ fun SettingsScreen(
                         Spacer(Modifier.width(6.dp))
                         Text(tr("选择相册图片", "Choose Photo"), maxLines = 1, softWrap = false)
                     }
-                    if (customFile != null) {
+                    if (customFile != null || splashBuiltInMode != SPLASH_MODE_ROTATE) {
                         Row(
                             modifier = Modifier
                                 .height(44.dp)
@@ -1184,8 +1478,11 @@ fun SettingsScreen(
                                 .background(palette.bgElevated)
                                 .border(0.8.dp, palette.glassBorder, RoundedCornerShape(16.dp))
                                 .clickable {
-                                    runCatching { customFile.delete() }
-                                    onUpdateSplashImagePath("")
+                                    if (customFile != null) {
+                                        runCatching { customFile.delete() }
+                                        onUpdateSplashImagePath("")
+                                    }
+                                    onUpdateSplashBuiltInMode(SPLASH_MODE_ROTATE)
                                     Toast.makeText(context, resetToast, Toast.LENGTH_SHORT).show()
                                 }
                                 .padding(horizontal = 14.dp),
@@ -1193,7 +1490,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(17.dp))
-                            Text(tr("恢复默认", "Reset"), style = MaterialTheme.typography.labelMedium, color = palette.textPrimary, maxLines = 1, softWrap = false)
+                            Text(tr("恢复轮播", "Reset"), style = MaterialTheme.typography.labelMedium, color = palette.textPrimary, maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -1305,6 +1602,621 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    // --- Multi-Platform Feed Sources Manager Sheet ---
+    if (showFeedSourcesSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showFeedSourcesSheet = false },
+            containerColor = palette.bgSurface,
+            contentColor = palette.textPrimary,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(tr("内容来源管理", "Content Sources"), style = MaterialTheme.typography.titleLarge)
+                    TextButton(onClick = onResetFeedPlatformsDefault) {
+                        Text(tr("恢复默认", "Reset"), color = palette.accent)
+                    }
+                }
+                Text(
+                    tr("开启或关闭任意内容来源。关闭后将立即停止该平台的后台请求；普通用户无需任何配置即可使用全部公开来源。", "Toggle any source on/off. Disabling immediately halts background fetches."),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textSecondary,
+                )
+                val listToShow = feedSourceStatuses.ifEmpty {
+                    FeedPlatform.entries.map {
+                        FeedSourceStatusInfo(
+                            platform = it,
+                            enabled = true,
+                            configured = !it.requiresApiKey,
+                            lastSuccessAtMs = 0L,
+                            cachedCount = 0,
+                            isTemporarilyUnavailable = false,
+                            lastErrorMessage = "",
+                        )
+                    }
+                }
+                listToShow.forEach { st ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.bgElevated)
+                            .border(0.7.dp, palette.divider, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(st.platform.displayName, style = MaterialTheme.typography.titleSmall, color = palette.textPrimary)
+                                if (st.platform.requiresApiKey) {
+                                    Text(
+                                        text = if (st.configured) tr("已配密钥", "API Ready") else tr("需配密钥", "API Key Needed"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (st.configured) palette.accent else palette.textMuted,
+                                    )
+                                }
+                                if (st.isTemporarilyUnavailable) {
+                                    Text(
+                                        text = tr("临时冷却中", "Cooldown"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.danger,
+                                    )
+                                }
+                            }
+                            val lastSync = if (st.lastSuccessAtMs > 0L) {
+                                "最近更新 ${formatRelativeFeedTime(st.lastSuccessAtMs / 1000L)}"
+                            } else {
+                                "尚未同步"
+                            }
+                            Text(
+                                text = "本地储备 ${st.cachedCount} 篇 · $lastSync",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textSecondary,
+                            )
+                        }
+                        Switch(
+                            checked = st.enabled,
+                            onCheckedChange = { checked -> onToggleFeedPlatform(st.platform, checked) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccent, checkedTrackColor = palette.accent),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Zhihu Dual-Mode Settings Sheet (Free Basic RSS + Optional Official API Enhancement) ---
+    if (showZhihuApiDialog) {
+        var secretDraft by remember(zhihuAccessSecret) { mutableStateOf(zhihuAccessSecret) }
+        var customRssDraft by remember(zhihuCustomRssHubUrl) { mutableStateOf(zhihuCustomRssHubUrl) }
+        var showAdvancedRssHub by remember { mutableStateOf(false) }
+        var customUrlError by remember { mutableStateOf<String?>(null) }
+        var isTestingZhihu by remember { mutableStateOf(false) }
+        var zhihuTestResult by remember { mutableStateOf<ZhihuConnectionTestResult?>(null) }
+        val zhihuStatus = feedSourceStatuses.firstOrNull { it.platform == FeedPlatform.ZHIHU }
+        val lastSyncText = if ((zhihuStatus?.lastSuccessAtMs ?: 0L) > 0L) {
+            formatRelativeFeedTime((zhihuStatus?.lastSuccessAtMs ?: 0L) / 1000L)
+        } else {
+            tr("尚未同步", "Not synced yet")
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { showZhihuApiDialog = false },
+            containerColor = palette.bgSurface,
+            contentColor = palette.textPrimary,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(tr("知乎内容源设置", "Zhihu Source Settings"), style = MaterialTheme.typography.titleLarge)
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(palette.accentSoft)
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = if (!zhihuEnabled) tr("已关闭", "Off") else zhihuHealthState.labelZh,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                        )
+                    }
+                }
+
+                // Stock & Last Updated Summary Card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.bgElevated)
+                        .border(0.7.dp, palette.divider, RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        text = tr(
+                            "本地储备 ${zhihuStatus?.cachedCount ?: 0} 篇 · 最近更新：$lastSyncText",
+                            "Cached ${zhihuStatus?.cachedCount ?: 0} items · Updated: $lastSyncText",
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.textPrimary,
+                    )
+                    Text(
+                        text = tr(
+                            "默认开启「RSSHub 免费基础模式」（知乎热榜 + 知乎日报），无需登录知乎或配置任何密钥。",
+                            "Free RSSHub Basic Mode (Hot + Daily) works out of the box with zero login or API key.",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = palette.textSecondary,
+                    )
+                }
+
+                // Core Toggles Card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.bgElevated)
+                        .border(0.7.dp, palette.divider, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(tr("启用知乎内容源", "Enable Zhihu Feed"), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                            Text(tr("关闭后立即停止知乎网络请求", "Stop all Zhihu requests when off"), style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
+                        Switch(
+                            checked = zhihuEnabled,
+                            onCheckedChange = { onToggleFeedPlatform(FeedPlatform.ZHIHU, it) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccent, checkedTrackColor = palette.accent),
+                        )
+                    }
+                    HorizontalDivider(color = palette.divider)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(tr("知乎热榜", "Zhihu Hot List"), style = MaterialTheme.typography.bodyMedium)
+                            Text(tr("按真实主题分流到游戏、二次元、日常、科技、AI 等频道", "Auto-routed across Gaming, ACG, Daily, Tech & AI channels"), style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
+                        Switch(
+                            checked = zhihuHotEnabled,
+                            enabled = zhihuEnabled,
+                            onCheckedChange = onToggleZhihuHot,
+                            colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccent, checkedTrackColor = palette.accent),
+                        )
+                    }
+                    HorizontalDivider(color = palette.divider)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(tr("知乎日报", "Zhihu Daily"), style = MaterialTheme.typography.bodyMedium)
+                            Text(tr("精选长图文，支持应用内安全排版阅读", "Curated editorial stories with native reader"), style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
+                        Switch(
+                            checked = zhihuDailyEnabled,
+                            enabled = zhihuEnabled,
+                            onCheckedChange = onToggleZhihuDaily,
+                            colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccent, checkedTrackColor = palette.accent),
+                        )
+                    }
+                    HorizontalDivider(color = palette.divider)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(tr("知乎官方 API 增强模式（可选）", "Official API Enhancement (Optional)"), style = MaterialTheme.typography.bodyMedium)
+                            Text(tr("配置个人 Access Secret 后补充搜索与回答摘要，失败时自动回退基础模式", "Optional developer.zhihu.com enhancement with automatic RSS fallback"), style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
+                        Switch(
+                            checked = zhihuOfficialApiEnabled,
+                            enabled = zhihuEnabled,
+                            onCheckedChange = onToggleZhihuOfficialApi,
+                            colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccent, checkedTrackColor = palette.accent),
+                        )
+                    }
+                    HorizontalDivider(color = palette.divider)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(tr("确认仅摘要时自动打开完整原文", "Auto-open in-app web for summaries"), style = MaterialTheme.typography.bodyMedium)
+                            Text(tr("当接口仅返回摘要时，自动进入 MikuMiku 内置网页阅读全文", "Automatically switch to in-app web reader when only summary is returned"), style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                        }
+                        Switch(
+                            checked = zhihuAutoOpenWebOnSummary,
+                            enabled = zhihuEnabled,
+                            onCheckedChange = onToggleZhihuAutoOpenWebOnSummary,
+                            colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccent, checkedTrackColor = palette.accent),
+                        )
+                    }
+                }
+
+                // Zhihu Reading Mode Preference Card
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.bgElevated)
+                        .border(0.7.dp, palette.divider, RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        tr("知乎打开方式", "Zhihu Reading Mode"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textPrimary,
+                    )
+                    ZhihuReadingMode.entries.forEach { mode ->
+                        val selected = zhihuReadingMode == mode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (selected) palette.accentSoft else palette.bgSurface)
+                                .border(
+                                    width = if (selected) 1.dp else 0.6.dp,
+                                    color = if (selected) palette.accent else palette.divider,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .clickable { onSelectZhihuReadingMode(mode) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = mode.labelZh,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (selected) palette.accent else palette.textPrimary,
+                                )
+                                Text(
+                                    text = mode.descZh,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Optional Official API Access Secret + Test Connection
+                if (zhihuOfficialApiEnabled || zhihuAccessSecret.isNotBlank()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.bgElevated)
+                            .border(0.7.dp, palette.divider, RoundedCornerShape(14.dp))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            tr("知乎开放平台 Access Secret（仅存本机）", "Zhihu Open Platform Access Secret (Local Only)"),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.textPrimary,
+                        )
+                        OutlinedTextField(
+                            value = secretDraft,
+                            onValueChange = { secretDraft = it },
+                            label = { Text("Access Secret") },
+                            placeholder = { Text(tr("粘贴 developer.zhihu.com 创建的密钥（可留空）", "Paste Access Secret (optional)")) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                onClick = {
+                                    onSaveZhihuAccessSecret(secretDraft)
+                                    Toast.makeText(
+                                        context,
+                                        if (secretDraft.isBlank()) "已清除密钥（基础订阅模式不受影响）" else "已保存知乎 Access Secret",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accentFill, contentColor = palette.onAccentFill),
+                                modifier = Modifier.weight(1f).height(40.dp),
+                            ) {
+                                Text(tr("保存密钥", "Save Key"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = {
+                                    if (isTestingZhihu) return@Button
+                                    isTestingZhihu = true
+                                    zhihuTestResult = null
+                                    settingsScope.launch {
+                                        zhihuTestResult = runCatching { onTestZhihuConnection(secretDraft) }.getOrElse { err ->
+                                            ZhihuConnectionTestResult(
+                                                ok = false,
+                                                errorKind = com.bilipure.music.core.feed.providers.ZhihuApiErrorKind.NETWORK_ERROR,
+                                                message = "连接异常：${err.message ?: "请检查网络"}",
+                                            )
+                                        }
+                                        isTestingZhihu = false
+                                    }
+                                },
+                                enabled = !isTestingZhihu,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accentSoft, contentColor = palette.accent),
+                                modifier = Modifier.weight(1f).height(40.dp),
+                            ) {
+                                Text(
+                                    text = if (isTestingZhihu) tr("测试中…", "Testing…") else tr("测试知乎连接", "Test Connection"),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        zhihuTestResult?.let { res ->
+                            Text(
+                                text = res.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (res.ok) palette.accent else palette.danger,
+                            )
+                        }
+                    }
+                }
+
+                // Collapsible Advanced RSSHub Instance Settings (collapsed by default)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.bgElevated)
+                        .border(0.7.dp, palette.divider, RoundedCornerShape(14.dp))
+                        .padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAdvancedRssHub = !showAdvancedRssHub },
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                tr("高级选项 · RSSHub 实例设置", "Advanced · RSSHub Instance"),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                if (zhihuCustomRssHubUrl.isNotBlank()) "已自定义：$zhihuCustomRssHubUrl"
+                                else tr("默认多线路自动容错（展开可配置自建 HTTPS 实例）", "Auto multi-instance failover (tap to configure custom HTTPS)"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Text(
+                            text = if (showAdvancedRssHub) tr("收起", "Hide") else tr("展开", "Expand"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.accent,
+                        )
+                    }
+                    if (showAdvancedRssHub) {
+                        Text(
+                            text = tr(
+                                "内置公共实例属于第三方公益节点（hub.slarker.me / rsshub.rss.tips / rsshub.ktachibana.party），不保证永久可用，应用不会向其发送任何 Cookie 或密钥。如自建了 RSSHub，可在下方填写 HTTPS 根地址优先使用。",
+                                "Built-in public RSSHub nodes are third-party services; zero cookies or secrets are ever sent. Optionally enter your own HTTPS RSSHub base URL below.",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                        )
+                        OutlinedTextField(
+                            value = customRssDraft,
+                            onValueChange = {
+                                customRssDraft = it
+                                customUrlError = null
+                            },
+                            label = { Text(tr("自定义 RSSHub 实例（可选，仅支持 HTTPS）", "Custom RSSHub Base URL (HTTPS)")) },
+                            placeholder = { Text("https://rsshub.example.com") },
+                            singleLine = true,
+                            isError = customUrlError != null,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        customUrlError?.let { err ->
+                            Text(err, style = MaterialTheme.typography.labelSmall, color = palette.danger)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    val trimmed = customRssDraft.trim()
+                                    if (trimmed.isBlank()) {
+                                        onSaveZhihuCustomRssHubUrl("")
+                                        customUrlError = null
+                                        Toast.makeText(context, "已恢复默认公共 RSSHub 线路", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        val err = onValidateCustomRssHubUrl(trimmed)
+                                        if (err != null) {
+                                            customUrlError = err
+                                        } else {
+                                            onSaveZhihuCustomRssHubUrl(trimmed)
+                                            customUrlError = null
+                                            Toast.makeText(context, "已保存自定义 RSSHub 实例", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accentFill, contentColor = palette.onAccentFill),
+                                modifier = Modifier.weight(1f).height(38.dp),
+                            ) {
+                                Text(tr("保存实例", "Save Instance"), fontSize = 12.5.sp)
+                            }
+                            if (zhihuCustomRssHubUrl.isNotBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        customRssDraft = ""
+                                        customUrlError = null
+                                        onSaveZhihuCustomRssHubUrl("")
+                                        Toast.makeText(context, "已清空自定义实例", Toast.LENGTH_SHORT).show()
+                                    },
+                                ) {
+                                    Text(tr("恢复默认", "Reset"), color = palette.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Clear Zhihu Cache Only Button
+                val clearZhihuCacheToast = tr("已清理知乎本地缓存（不影响其他平台与收藏）", "Zhihu cache cleared")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = {
+                            onClearZhihuCacheOnly()
+                            Toast.makeText(context, clearZhihuCacheToast, Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.bgElevated, contentColor = palette.textPrimary),
+                        modifier = Modifier.weight(1f).height(42.dp),
+                    ) {
+                        Text(tr("清理知乎缓存", "Clear Zhihu Cache"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Button(
+                        onClick = { showZhihuApiDialog = false },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = palette.accentFill, contentColor = palette.onAccentFill),
+                        modifier = Modifier.weight(1f).height(42.dp),
+                    ) {
+                        Text(tr("完成", "Done"), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+    }
+
+    // --- Blocked Authors & Keywords Manager Dialog ---
+    if (showBlockedFeedDialog) {
+        AlertDialog(
+            onDismissRequest = { showBlockedFeedDialog = false },
+            containerColor = palette.bgSurface,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = { Text(tr("屏蔽作者与关键词", "Blocked Authors & Keywords")) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (articleFeedbackProfile.dislikedAuthors.isEmpty() && articleFeedbackProfile.mutedKeywords.isEmpty()) {
+                        Text(tr("当前没有已屏蔽的作者或关键词。", "No blocked authors or keywords."))
+                    } else {
+                        if (articleFeedbackProfile.dislikedAuthors.isNotEmpty()) {
+                            Text(tr("已屏蔽作者（点击移除）：", "Blocked authors (tap to remove):"), fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                            articleFeedbackProfile.dislikedAuthors.forEach { author ->
+                                TextButton(onClick = { onRemoveFeedBlockedItem(author, null) }) {
+                                    Text("✕ $author", color = palette.textSecondary)
+                                }
+                            }
+                        }
+                        if (articleFeedbackProfile.mutedKeywords.isNotEmpty()) {
+                            Text(tr("已屏蔽关键词（点击移除）：", "Muted keywords (tap to remove):"), fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                            articleFeedbackProfile.mutedKeywords.forEach { kw ->
+                                TextButton(onClick = { onRemoveFeedBlockedItem(null, kw) }) {
+                                    Text("✕ $kw", color = palette.textSecondary)
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBlockedFeedDialog = false }) {
+                    Text(tr("完成", "Done"), color = palette.accent)
+                }
+            },
+        )
+    }
+
+    // --- Reset Feed Interest Profile Confirmation Dialog ---
+    if (showResetFeedProfileConfirm) {
+        val resetFeedProfileToast = tr("已重置图文推荐画像", "Feed interest profile reset")
+        AlertDialog(
+            onDismissRequest = { showResetFeedProfileConfirm = false },
+            containerColor = palette.bgSurface,
+            titleContentColor = palette.textPrimary,
+            textContentColor = palette.textSecondary,
+            title = { Text(tr("重置图文推荐兴趣画像？", "Reset Feed Interest Profile?")) },
+            text = {
+                Text(tr("将清空所有图文偏好标签、屏蔽作者、屏蔽关键词和平台降权记录，不会影响歌单、音乐画像和账号登录。", "Clears feed preferences, blocked authors & muted keywords. Music taste, playlists & login are untouched."))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onResetFeedInterestProfile()
+                        showResetFeedProfileConfirm = false
+                        Toast.makeText(context, resetFeedProfileToast, Toast.LENGTH_SHORT).show()
+                    },
+                ) {
+                    Text(tr("确认重置", "Reset"), color = palette.danger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetFeedProfileConfirm = false }) {
+                    Text(tr("取消", "Cancel"), color = palette.textSecondary)
+                }
+            },
+        )
     }
 
     // --- Background Preload Interval Sheet ---
@@ -1987,8 +2899,8 @@ fun SettingsScreen(
                 "MikuMiku $currentVersionDisplay (Android)\n\nA native Kotlin + Jetpack Compose + Media3 hi-fi Bilibili music & light media client.\n\nFeatures WBI-signed DASH Hi-Res & Dolby streaming, synced bilingual lyrics, 5 dual-mode themes, persistent smart content reserves & WorkManager preloading, Heartbeat pure-discovery & Daily 24 recommendations, Little TV video & danmaku, Bilibili post column, independent Kazumi anime companion, and multi-route verified in-app updates.",
             )
             SettingsInfoDialogType.CHANGELOG -> tr("更新日志", "Changelog") to tr(
-                "• v1.2.0 品牌升级 MikuMiku、智能储备与多线路自主更新\n  - 全面更名为 MikuMiku，新增天蓝小电视图标、1:1 高清圆角开屏画面与 5 套深浅双模主题（纯白 / 天蓝 / 薄荷青绿 / 白红 / 卡片风）\n  - 新增全应用智能内容储备与 WorkManager 后台低频预加载，帖子/视频/音乐四区榜刷新更快不白屏\n  - 重构心动模式为纯新歌个性化发现（排除已收藏及换 UP 搬运），首页每日推荐升级为 Daily 24\n  - 升级应用内自主更新：支持官方源与经验证加速镜像多线路查询与 HTTP Range 断点续传、轻量/完整双版本切换与 ECDSA 清单数字签名校验\n  - 追番模块升级为与官方原版 Kazumi 独立运行、独立更新架构\n\n• v1.1.0 小电视视频空间与帖子专栏升级\n  - 新增首页下拉二楼「小电视」视频空间、5 档画面比例调节、B 站实时弹幕与独立帖子搜索页\n\n• v1.0.0 首次开源正式版\n  - 原生 Kotlin + Compose 打造，支持游客听歌、跨平台歌单匹配、双语歌词、自动缓存与独立下载",
-                "• v1.2.0 MikuMiku Rebrand, Smart Reserves & Multi-Route Updater\n  - Rebranded to MikuMiku with Sky Blue icon, crisp rounded splash, and 5 dual-mode light/dark themes\n  - Added persistent SQLite content reserves + battery-friendly WorkManager preloading across posts, videos & music\n  - Upgraded Heartbeat mode to pure new-track discovery and Daily 24 recommendations\n  - Upgraded in-app updater with multi-route checking, HTTP Range resumable downloads, Lite/Full edition selector, and ECDSA manifest signature verification\n  - Upgraded Anime Hub to independent companion launch with official Kazumi\n\n• v1.1.0 Little TV Video Space & Post Column Upgrade\n  - Added pull-down Little TV video feed, 5 aspect modes, real-time danmaku & dedicated post search\n\n• v1.0.0 Initial Open-Source Release\n  - Guest-ready Bilibili audio player, cross-platform playlist sync, bilingual lyrics & offline downloads",
+                "• v1.3.0 直播、小说与电子书库上线，帖子分区重塑与更新系统优化\n  - 新增独立「直播」模块：小电视页面左滑直达 B 站直播，支持多清晰度、线路切换与实时弹幕\n  - 新增独立「小说阅读」与「电子书库」模块：支持书架同步、多书源聚合搜索、EPUB/PDF/TXT 本地导入、OPDS 书库与沉浸式阅读器\n  - 帖子专栏重构：恢复原版纯净 B 站图文帖子与完整互动体验，并将知乎（含全文/内嵌网页阅读）、机核、触乐、IT之家、爱范儿、V2EX、Bangumi 统一收纳至独立「其他」频道\n  - 开屏升级为三张高清壁纸轮播，支持在设置中自由切换模式\n  - 优化应用内检测更新：解锁全版本手动多线路检测与自动检查更新开关控制\n\n• v1.2.0 品牌升级 MikuMiku、智能储备与多线路自主更新\n  - 全面更名为 MikuMiku，新增天蓝小电视图标、1:1 高清圆角开屏画面与 5 套深浅双模主题（纯白 / 天蓝 / 薄荷青绿 / 白红 / 卡片风）\n  - 新增全应用智能内容储备与 WorkManager 后台低频预加载，帖子/视频/音乐四区榜刷新更快不白屏\n  - 重构心动模式为纯新歌个性化发现（排除已收藏及换 UP 搬运），首页每日推荐升级为 Daily 24\n  - 升级应用内自主更新：支持官方源与经验证加速镜像多线路查询与 HTTP Range 断点续传、轻量/完整双版本切换与 ECDSA 清单数字签名校验\n  - 追番模块升级为与官方原版 Kazumi 独立运行、独立更新架构\n\n• v1.1.0 小电视视频空间与帖子专栏升级\n  - 新增首页下拉二楼「小电视」视频空间、5 档画面比例调节、B 站实时弹幕与独立帖子搜索页\n\n• v1.0.0 首次开源正式版\n  - 原生 Kotlin + Compose 打造，支持游客听歌、跨平台歌单匹配、双语歌词、自动缓存与独立下载",
+                "• v1.3.0 Live Streaming, Novel & Ebook Library, Post Zone Overhaul & Updater Fixes\n  - Added native Bilibili Live streaming module with swipe navigation from Little TV, quality/route switching & real-time danmaku\n  - Added Novel Reader & Ebook Library with bookshelf, multi-source search, EPUB/PDF/TXT import, OPDS catalogs & immersive reader\n  - Restored pure native Bilibili post tabs & interactions, consolidating Zhihu (with full-text/in-app web reader), GCORES, Chuapp, ITHome, Ifanr, V2EX & Bangumi into a dedicated Other channel\n  - Upgraded splash screen to 3-artwork rotation with customizable settings\n  - Enabled manual multi-route update checks across builds with explicit auto-check toggle\n\n• v1.2.0 MikuMiku Rebrand, Smart Reserves & Multi-Route Updater\n  - Rebranded to MikuMiku with Sky Blue icon, crisp rounded splash, and 5 dual-mode light/dark themes\n  - Added persistent SQLite content reserves + battery-friendly WorkManager preloading across posts, videos & music\n  - Upgraded Heartbeat mode to pure new-track discovery and Daily 24 recommendations\n  - Upgraded in-app updater with multi-route checking, HTTP Range resumable downloads, Lite/Full edition selector, and ECDSA manifest signature verification\n  - Upgraded Anime Hub to independent companion launch with official Kazumi\n\n• v1.1.0 Little TV Video Space & Post Column Upgrade\n  - Added pull-down Little TV video feed, 5 aspect modes, real-time danmaku & dedicated post search\n\n• v1.0.0 Initial Open-Source Release\n  - Guest-ready Bilibili audio player, cross-platform playlist sync, bilingual lyrics & offline downloads",
             )
             SettingsInfoDialogType.PRIVACY -> tr("隐私政策", "Privacy Policy") to tr(
                 "MikuMiku 高度重视你的隐私与数据主权：\n\n• 你的播放历史、本地歌单、离线缓存文件、B 站登录 Cookie 与 DeepSeek API Key 均仅保存在本机应用私有目录，不会上传至任何第三方中转服务器。\n• 仅在你主动使用 AI 推荐、歌单匹配或 AI 识词时，相关歌曲标题与歌单摘要才会直接发送至你所配置的 DeepSeek 官方或自定义接口。\n• 你可以随时在「设置 → 数据管理」或「退出账号」中一键彻底清除本机数据。",

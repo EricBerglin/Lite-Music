@@ -106,7 +106,20 @@ import com.bilipure.music.ui.components.FloatingBottomNav
 import com.bilipure.music.ui.components.FloatingMiniPlayer
 import com.bilipure.music.ui.components.KazumiCompanionSheet
 import com.bilipure.music.ui.components.MainTab
+import com.bilipure.music.core.feed.FeedItem
+import com.bilipure.music.core.feed.FeedPlatform
+import com.bilipure.music.core.feed.FeedSearchSort
+import com.bilipure.music.core.feed.FeedSourceStatusInfo
+import com.bilipure.music.ui.components.BuiltInSplashPreset
+import com.bilipure.music.ui.components.ExternalFeedReaderScreen
+import com.bilipure.music.ui.components.LocalFeedBookmarksSheet
+import com.bilipure.music.ui.components.openExternalUrlInCustomTab
+import com.bilipure.music.ui.components.openZhihuUrlPreferringApp
+import com.bilipure.music.ui.screens.ZhihuReaderScreen
+import com.bilipure.music.ui.screens.ZhihuWebReaderScreen
 import com.bilipure.music.ui.components.MajorSplashOverlay
+import com.bilipure.music.ui.components.SPLASH_MODE_ROTATE
+import com.bilipure.music.ui.components.resolveBuiltInSplashPreset
 import com.bilipure.music.ui.components.MultiPagePickerSheet
 import com.bilipure.music.ui.components.PlaylistPickerSheet
 import com.bilipure.music.ui.components.QrLoginDialog
@@ -126,8 +139,14 @@ import com.bilipure.music.ui.screens.CollectionDetailScreen
 import com.bilipure.music.ui.screens.FollowingsScreen
 import com.bilipure.music.ui.screens.HomeScreen
 import com.bilipure.music.ui.screens.LibraryScreen
+import com.bilipure.music.core.live.LiveRoom
 import com.bilipure.music.ui.screens.LittleTvFeedScreen
 import com.bilipure.music.ui.screens.LittleTvPlayerScreen
+import com.bilipure.music.ui.screens.LiveHomeUiCache
+import com.bilipure.music.ui.screens.LivePlayerScreen
+import com.bilipure.music.ui.screens.LiveSearchScreen
+import com.bilipure.music.ui.screens.VideoLivePagerScreen
+import com.bilipure.music.ui.screens.novel.NovelModuleHost
 import com.bilipure.music.ui.screens.LocalPlaylistsListScreen
 import com.bilipure.music.ui.screens.MyBiliProfileScreen
 import com.bilipure.music.ui.screens.MyBiliProfileTab
@@ -198,15 +217,27 @@ private sealed class SubPage {
         val article: BiliArticleItem,
         val scrollToComments: Boolean = false,
     ) : SubPage()
+    data class ExternalFeedReader(
+        val item: FeedItem,
+    ) : SubPage()
+    data class ZhihuWebReader(
+        val url: String,
+        val title: String,
+        val returnTo: SubPage? = null,
+    ) : SubPage()
     data object LittleTv : SubPage()
     data object LittleTvSearch : SubPage()
+    data object LiveSearch : SubPage()
+    data object Novel : SubPage()
     data object MyBiliProfile : SubPage()
     data class LittleTvPlayer(val video: BiliVideoItem) : SubPage()
+    data class LivePlayer(val room: LiveRoom) : SubPage()
 }
 
 class MainActivity : ComponentActivity() {
 
     private val incomingSharedText = MutableStateFlow<String?>(null)
+    private val incomingEbookUri = MutableStateFlow<android.net.Uri?>(null)
 
     private val kazumiPackageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -241,8 +272,15 @@ class MainActivity : ComponentActivity() {
             val volumeHapticEnabled by app.preferences.volumeHapticEnabled.collectAsState()
             val seekHapticEnabled by app.preferences.seekHapticEnabled.collectAsState()
             val splashCustomImagePath by app.preferences.splashCustomImagePath.collectAsState()
+            val splashBuiltInMode by app.preferences.splashBuiltInMode.collectAsState()
             val palettePreview = remember(themeId) { paletteFor(themeId) }
             var showSplash by rememberSaveable { mutableStateOf(true) }
+            var activeSplashRotationIdx by rememberSaveable {
+                mutableStateOf(app.preferences.consumeNextSplashRotationIndex(BuiltInSplashPreset.entries.size))
+            }
+            val activeBuiltInSplashPreset = remember(splashBuiltInMode, activeSplashRotationIdx) {
+                resolveBuiltInSplashPreset(splashBuiltInMode, activeSplashRotationIdx)
+            }
             val hasCustomSplash = remember(splashCustomImagePath) {
                 splashCustomImagePath.isNotBlank() &&
                     java.io.File(splashCustomImagePath).let { it.exists() && it.length() > 0L }
@@ -255,8 +293,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            LaunchedEffect(palettePreview.isDark, showSplash, hasCustomSplash) {
-                val useDarkBars = if (showSplash && !hasCustomSplash) false else (palettePreview.isDark || showSplash)
+            LaunchedEffect(palettePreview.isDark, showSplash, hasCustomSplash, activeBuiltInSplashPreset) {
+                val useDarkBars = if (showSplash) {
+                    if (hasCustomSplash) true else !activeBuiltInSplashPreset.useLightStatusBar
+                } else {
+                    palettePreview.isDark
+                }
                 val style = if (useDarkBars) {
                     SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                 } else {
@@ -275,8 +317,17 @@ class MainActivity : ComponentActivity() {
                     BiliPureRootShell(
                         app = app,
                         incomingSharedText = incomingSharedText,
+                        incomingEbookUri = incomingEbookUri,
                         showSplash = showSplash,
-                        onRequestPreviewSplash = { showSplash = true },
+                        activeBuiltInSplashPreset = activeBuiltInSplashPreset,
+                        onRequestPreviewSplash = {
+                            if (splashBuiltInMode == SPLASH_MODE_ROTATE) {
+                                activeSplashRotationIdx = app.preferences.consumeNextSplashRotationIndex(
+                                    BuiltInSplashPreset.entries.size,
+                                )
+                            }
+                            showSplash = true
+                        },
                         onSplashFinished = { showSplash = false },
                     )
                 }
@@ -327,10 +378,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-            if (!text.isNullOrBlank()) {
-                incomingSharedText.value = text
+        if (intent == null) return
+        when (intent.action) {
+            Intent.ACTION_VIEW -> {
+                intent.data?.let { uri ->
+                    incomingEbookUri.value = uri
+                }
+            }
+            Intent.ACTION_SEND -> {
+                val streamUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM) as? android.net.Uri
+                }
+                if (streamUri != null) {
+                    incomingEbookUri.value = streamUri
+                } else if (intent.type == "text/plain") {
+                    val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                    if (!text.isNullOrBlank()) {
+                        incomingSharedText.value = text
+                    }
+                }
             }
         }
     }
@@ -382,10 +451,300 @@ private fun showBiliLoginReturnNotification(context: Context) {
 }
 
 @Composable
+private fun BoundSettingsScreen(
+    app: BiliPureApp,
+    currentUser: BiliUser?,
+    isDeepSeekConfigured: Boolean,
+    deepSeekModelLabel: String,
+    eqEnabled: Boolean,
+    eqPreset: com.bilipure.music.domain.model.EqPreset,
+    sleepTimerRemainingSec: Int,
+    offlineSizeBytes: Long,
+    offlineCount: Int,
+    streamCacheBytes: Long,
+    streamCacheCount: Int,
+    historyCount: Int,
+    aiTasteSummary: String?,
+    isAiCurating: Boolean,
+    reserveCacheBytes: Long,
+    reserveCacheSummary: String,
+    feedSourceStatuses: List<FeedSourceStatusInfo>,
+    openFeedSourceManagerInitially: Boolean,
+    currentVersionDisplay: String,
+    updateAvailableVersion: String?,
+    bottomContentPadding: PaddingValues,
+    onOpenThemeSwitcher: () -> Unit,
+    onPreviewSplash: () -> Unit,
+    onOpenDeepSeekConfig: () -> Unit,
+    onOpenEqualizer: () -> Unit,
+    onOpenSleepTimer: () -> Unit,
+    onOpenOffline: () -> Unit,
+    onRebuildTasteProfile: () -> Unit,
+    onOpenQrLogin: () -> Unit,
+    onLogout: () -> Unit,
+    onRefreshReserveStats: () -> Unit,
+    onRefreshFeedSourceStatuses: () -> Unit,
+    onReloadUnifiedFeed: () -> Unit,
+    onBack: (() -> Unit)? = null,
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val themeId by app.preferences.themeId.collectAsState()
+    val language by app.preferences.language.collectAsState()
+    val playerStyle by app.preferences.playerStyle.collectAsState()
+    val preferredQuality by app.preferences.audioQuality.collectAsState()
+    val autoPlayNext by app.preferences.autoPlayNext.collectAsState()
+    val cleanTitleEnabled by app.preferences.cleanTitleEnabled.collectAsState()
+    val volumeHapticEnabled by app.preferences.volumeHapticEnabled.collectAsState()
+    val seekHapticEnabled by app.preferences.seekHapticEnabled.collectAsState()
+    val ambientBgEnabled by app.preferences.ambientBgEnabled.collectAsState()
+    val glassEffectEnabled by app.preferences.glassEffectEnabled.collectAsState()
+    val splashDurationMs by app.preferences.splashDurationMs.collectAsState()
+    val splashBuiltInMode by app.preferences.splashBuiltInMode.collectAsState()
+    val splashRotationIndex by app.preferences.splashRotationIndex.collectAsState()
+    val splashCustomImagePath by app.preferences.splashCustomImagePath.collectAsState()
+    val splashCustomSlogan by app.preferences.splashCustomSlogan.collectAsState()
+    val splashShowLogo by app.preferences.splashShowLogo.collectAsState()
+    val splashShowSlogan by app.preferences.splashShowSlogan.collectAsState()
+    val splashHapticEnabled by app.preferences.splashHapticEnabled.collectAsState()
+    val showLyricTranslation by app.preferences.showLyricTranslation.collectAsState()
+    val autoAiLyrics by app.preferences.autoAiLyrics.collectAsState()
+    val streamCacheLimitMb by app.preferences.streamCacheLimitMb.collectAsState()
+    val smartPreloadEnabled by app.preferences.smartPreloadEnabled.collectAsState()
+    val backgroundPreloadEnabled by app.preferences.backgroundPreloadEnabled.collectAsState()
+    val preloadWifiOnly by app.preferences.preloadWifiOnly.collectAsState()
+    val preloadPauseOnLowBattery by app.preferences.preloadPauseOnLowBattery.collectAsState()
+    val backgroundPreloadIntervalHours by app.preferences.backgroundPreloadIntervalHours.collectAsState()
+    val enabledFeedPlatforms by app.preferences.enabledFeedPlatforms.collectAsState()
+    val zhihuAccessSecret by app.preferences.zhihuAccessSecret.collectAsState()
+    val zhihuHotEnabled by app.preferences.zhihuHotEnabled.collectAsState()
+    val zhihuDailyEnabled by app.preferences.zhihuDailyEnabled.collectAsState()
+    val zhihuOfficialApiEnabled by app.preferences.zhihuOfficialApiEnabled.collectAsState()
+    val zhihuCustomRssHubUrl by app.preferences.zhihuCustomRssHubUrl.collectAsState()
+    val zhihuReadingMode by app.preferences.zhihuReadingMode.collectAsState()
+    val zhihuAutoOpenWebOnSummary by app.preferences.zhihuAutoOpenWebOnSummary.collectAsState()
+    val articleFeedback by app.preferences.articleFeedback.collectAsState()
+    val autoUpdateCheckEnabled by app.preferences.autoUpdateCheckEnabled.collectAsState()
+    val updateSourcePreference by app.preferences.updateSourcePreference.collectAsState()
+    val updatePackageVariant by app.preferences.updatePackageVariant.collectAsState()
+    val ignoredUpdateVersionCode by app.preferences.ignoredUpdateVersionCode.collectAsState()
+
+    SettingsScreen(
+        currentTheme = themeId,
+        currentLanguage = language,
+        currentPlayerStyle = playerStyle,
+        currentUser = currentUser,
+        isDeepSeekConfigured = isDeepSeekConfigured,
+        deepSeekModelLabel = deepSeekModelLabel,
+        preferredQuality = preferredQuality,
+        autoPlayNext = autoPlayNext,
+        cleanTitleEnabled = cleanTitleEnabled,
+        volumeHapticEnabled = volumeHapticEnabled,
+        seekHapticEnabled = seekHapticEnabled,
+        ambientBgEnabled = ambientBgEnabled,
+        glassEffectEnabled = glassEffectEnabled,
+        splashDurationMs = splashDurationMs,
+        splashBuiltInMode = splashBuiltInMode,
+        splashRotationIndex = splashRotationIndex,
+        splashCustomImagePath = splashCustomImagePath,
+        splashCustomSlogan = splashCustomSlogan,
+        splashShowLogo = splashShowLogo,
+        splashShowSlogan = splashShowSlogan,
+        splashHapticEnabled = splashHapticEnabled,
+        showLyricTranslation = showLyricTranslation,
+        autoAiLyrics = autoAiLyrics,
+        eqEnabled = eqEnabled,
+        eqPreset = eqPreset,
+        sleepTimerRemainingSec = sleepTimerRemainingSec,
+        offlineSizeBytes = offlineSizeBytes,
+        offlineCount = offlineCount,
+        streamCacheBytes = streamCacheBytes,
+        streamCacheCount = streamCacheCount,
+        streamCacheLimitMb = streamCacheLimitMb,
+        historyCount = historyCount,
+        aiTasteSummary = aiTasteSummary,
+        isAiCurating = isAiCurating,
+        bottomContentPadding = bottomContentPadding,
+        onOpenThemeSwitcher = onOpenThemeSwitcher,
+        onSelectLanguage = { app.preferences.setLanguage(it) },
+        onSelectPlayerStyle = { app.preferences.setPlayerStyle(it) },
+        onSelectQuality = { q ->
+            app.preferences.setAudioQuality(q)
+            app.playerController.reloadCurrentStreamForQualityChange()
+        },
+        onToggleAutoPlayNext = { app.preferences.setAutoPlayNext(it) },
+        onToggleCleanTitle = { app.preferences.setCleanTitleEnabled(it) },
+        onToggleVolumeHaptic = { app.preferences.setVolumeHapticEnabled(it) },
+        onToggleSeekHaptic = { app.preferences.setSeekHapticEnabled(it) },
+        onToggleAmbientBg = { app.preferences.setAmbientBgEnabled(it) },
+        onToggleGlassEffect = { app.preferences.setGlassEffectEnabled(it) },
+        onUpdateSplashDuration = { app.preferences.setSplashDurationMs(it) },
+        onUpdateSplashBuiltInMode = { app.preferences.setSplashBuiltInMode(it) },
+        onUpdateSplashImagePath = { app.preferences.setSplashCustomImagePath(it) },
+        onUpdateSplashSlogan = { app.preferences.setSplashCustomSlogan(it) },
+        onToggleSplashShowLogo = { app.preferences.setSplashShowLogo(it) },
+        onToggleSplashShowSlogan = { app.preferences.setSplashShowSlogan(it) },
+        onToggleSplashHaptic = { app.preferences.setSplashHapticEnabled(it) },
+        onPreviewSplash = onPreviewSplash,
+        onToggleLyricTranslation = { app.playerController.setLyricTranslationEnabled(it) },
+        onToggleAutoAiLyrics = { app.preferences.setAutoAiLyrics(it) },
+        onOpenDeepSeekConfig = onOpenDeepSeekConfig,
+        onOpenEqualizer = onOpenEqualizer,
+        onOpenSleepTimer = onOpenSleepTimer,
+        onOpenOffline = onOpenOffline,
+        onRebuildTasteProfile = onRebuildTasteProfile,
+        onOpenQrLogin = onOpenQrLogin,
+        onLogout = onLogout,
+        onClearOfflineCache = { app.libraryRepository.clearAllOffline() },
+        onUpdateStreamCacheLimitMb = { app.preferences.setStreamCacheLimitMb(it) },
+        onClearStreamCache = { app.streamCacheManager.clearAllCache() },
+        onClearLyricsCache = { app.lyricsRepository.clearCache() },
+        onClearHistory = { app.libraryRepository.clearHistory() },
+        onClearSearchHistory = {
+            app.preferences.clearSearchHistory()
+            app.preferences.clearArticleSearchHistory()
+            app.preferences.clearVideoSearchHistory()
+        },
+        smartPreloadEnabled = smartPreloadEnabled,
+        backgroundPreloadEnabled = backgroundPreloadEnabled,
+        preloadWifiOnly = preloadWifiOnly,
+        preloadPauseOnLowBattery = preloadPauseOnLowBattery,
+        backgroundPreloadIntervalHours = backgroundPreloadIntervalHours,
+        reserveCacheBytes = reserveCacheBytes,
+        reserveCacheSummary = reserveCacheSummary,
+        onToggleSmartPreload = { enabled ->
+            app.preferences.setSmartPreloadEnabled(enabled)
+            app.syncBackgroundPreloadWork()
+        },
+        onToggleBackgroundPreload = { enabled ->
+            app.preferences.setBackgroundPreloadEnabled(enabled)
+            app.syncBackgroundPreloadWork()
+        },
+        onTogglePreloadWifiOnly = { enabled ->
+            app.preferences.setPreloadWifiOnly(enabled)
+            app.syncBackgroundPreloadWork()
+        },
+        onTogglePreloadLowBattery = { enabled ->
+            app.preferences.setPreloadPauseOnLowBattery(enabled)
+            app.syncBackgroundPreloadWork()
+        },
+        onSelectBackgroundPreloadIntervalHours = { hours ->
+            app.preferences.setBackgroundPreloadIntervalHours(hours)
+            app.syncBackgroundPreloadWork()
+        },
+        onRefreshReserveStats = onRefreshReserveStats,
+        onClearReserveCache = {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                app.contentReserveManager.clearRecommendationReserveCache()
+                onRefreshReserveStats()
+            }
+        },
+        feedSourceStatuses = feedSourceStatuses,
+        zhihuEnabled = FeedPlatform.ZHIHU.id in enabledFeedPlatforms,
+        zhihuHotEnabled = zhihuHotEnabled,
+        zhihuDailyEnabled = zhihuDailyEnabled,
+        zhihuOfficialApiEnabled = zhihuOfficialApiEnabled,
+        zhihuAccessSecret = zhihuAccessSecret,
+        zhihuCustomRssHubUrl = zhihuCustomRssHubUrl,
+        zhihuReadingMode = zhihuReadingMode,
+        zhihuAutoOpenWebOnSummary = zhihuAutoOpenWebOnSummary,
+        zhihuHealthState = app.zhihuFeedProvider.currentStatusSummary(),
+        articleFeedbackProfile = articleFeedback,
+        openFeedSourceManagerInitially = openFeedSourceManagerInitially,
+        onToggleFeedPlatform = { plat, enabled ->
+            app.preferences.setFeedPlatformEnabled(plat.id, enabled)
+            onRefreshFeedSourceStatuses()
+            onReloadUnifiedFeed()
+        },
+        onResetFeedPlatformsDefault = {
+            app.preferences.resetFeedPlatformDefaults()
+            onRefreshFeedSourceStatuses()
+            onReloadUnifiedFeed()
+        },
+        onToggleZhihuHot = { enabled ->
+            app.preferences.setZhihuHotEnabled(enabled)
+            onRefreshFeedSourceStatuses()
+        },
+        onToggleZhihuDaily = { enabled ->
+            app.preferences.setZhihuDailyEnabled(enabled)
+            onRefreshFeedSourceStatuses()
+        },
+        onToggleZhihuOfficialApi = { enabled ->
+            app.preferences.setZhihuOfficialApiEnabled(enabled)
+            onRefreshFeedSourceStatuses()
+        },
+        onSaveZhihuAccessSecret = { secret ->
+            app.preferences.setZhihuAccessSecret(secret)
+            onRefreshFeedSourceStatuses()
+        },
+        onSaveZhihuCustomRssHubUrl = { url ->
+            app.preferences.setZhihuCustomRssHubUrl(url)
+            app.rssHubSourceManager.clearHeaders()
+            onRefreshFeedSourceStatuses()
+        },
+        onSelectZhihuReadingMode = { mode ->
+            app.preferences.setZhihuReadingMode(mode)
+        },
+        onToggleZhihuAutoOpenWebOnSummary = { enabled ->
+            app.preferences.setZhihuAutoOpenWebOnSummary(enabled)
+        },
+        onValidateCustomRssHubUrl = { url ->
+            if (app.rssHubSourceManager.validateCustomBaseUrl(url) == null) {
+                "仅支持合法的公网 HTTPS 地址（不支持 HTTP、本地或内网地址）"
+            } else {
+                null
+            }
+        },
+        onTestZhihuConnection = { secret ->
+            val res = app.zhihuFeedProvider.testOfficialApiConnection(secret)
+            onRefreshFeedSourceStatuses()
+            res
+        },
+        onClearZhihuCacheOnly = {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                app.feedAggregator.clearPlatformCache(FeedPlatform.ZHIHU)
+                app.zhihuFeedProvider.clearDetailCache()
+                app.rssHubSourceManager.clearHeaders()
+                onRefreshFeedSourceStatuses()
+            }
+        },
+        onRemoveFeedBlockedItem = { author, kw ->
+            app.preferences.removeArticleFeedbackItem(dislikedAuthor = author, mutedKeyword = kw)
+        },
+        onResetFeedInterestProfile = {
+            app.aiMusicService.invalidateColumnPrefetch()
+            app.preferences.clearArticleFeedback()
+        },
+        onClearMultiFeedCacheOnly = {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                app.feedAggregator.clearFeedCacheOnly()
+                onRefreshFeedSourceStatuses()
+            }
+        },
+        currentVersionDisplay = currentVersionDisplay,
+        updateAvailableVersion = updateAvailableVersion,
+        isInAppUpdateEnabled = app.appUpdateManager.isInAppUpdateEnabled,
+        autoUpdateCheckEnabled = autoUpdateCheckEnabled,
+        updateSourcePreference = updateSourcePreference,
+        updatePackageVariant = updatePackageVariant,
+        ignoredUpdateVersionCode = ignoredUpdateVersionCode,
+        onToggleAutoUpdateCheck = { app.preferences.setAutoUpdateCheckEnabled(it) },
+        onSelectUpdateSource = { app.preferences.setUpdateSourcePreference(it) },
+        onSelectUpdateVariant = { app.preferences.setUpdatePackageVariant(it) },
+        onClearIgnoredUpdateVersion = { app.appUpdateManager.clearIgnoredVersion() },
+        onOpenGitHubReleasesPage = { app.appUpdateManager.openReleasesPage(context) },
+        onCheckForUpdate = { app.appUpdateManager.checkForUpdateManually() },
+        onBack = onBack,
+    )
+}
+
+@Composable
 private fun BiliPureRootShell(
     app: BiliPureApp,
     incomingSharedText: MutableStateFlow<String?>,
+    incomingEbookUri: MutableStateFlow<android.net.Uri?>,
     showSplash: Boolean,
+    activeBuiltInSplashPreset: BuiltInSplashPreset,
     onRequestPreviewSplash: () -> Unit,
     onSplashFinished: () -> Unit,
 ) {
@@ -405,6 +764,8 @@ private fun BiliPureRootShell(
     val ambientBgEnabled by app.preferences.ambientBgEnabled.collectAsState()
     val glassEffectEnabled by app.preferences.glassEffectEnabled.collectAsState()
     val splashDurationMs by app.preferences.splashDurationMs.collectAsState()
+    val splashBuiltInMode by app.preferences.splashBuiltInMode.collectAsState()
+    val splashRotationIndex by app.preferences.splashRotationIndex.collectAsState()
     val splashCustomImagePath by app.preferences.splashCustomImagePath.collectAsState()
     val splashCustomSlogan by app.preferences.splashCustomSlogan.collectAsState()
     val splashShowLogo by app.preferences.splashShowLogo.collectAsState()
@@ -415,6 +776,7 @@ private fun BiliPureRootShell(
     val searchHistory by app.preferences.searchHistory.collectAsState()
     val articleSearchHistory by app.preferences.articleSearchHistory.collectAsState()
     val videoSearchHistory by app.preferences.videoSearchHistory.collectAsState()
+    val liveSearchHistory by app.preferences.liveSearchHistory.collectAsState()
     val playlistOrder by app.preferences.playlistOrder.collectAsState()
     val articleFeedback by app.preferences.articleFeedback.collectAsState()
     val deepSeekApiKey by app.preferences.deepSeekApiKey.collectAsState()
@@ -446,6 +808,30 @@ private fun BiliPureRootShell(
     val preloadWifiOnly by app.preferences.preloadWifiOnly.collectAsState()
     val preloadPauseOnLowBattery by app.preferences.preloadPauseOnLowBattery.collectAsState()
     val backgroundPreloadIntervalHours by app.preferences.backgroundPreloadIntervalHours.collectAsState()
+    val enabledFeedPlatforms by app.preferences.enabledFeedPlatforms.collectAsState()
+    val selectedFeedFilterPlatforms by app.preferences.selectedFeedFilterPlatforms.collectAsState()
+    val otherChannelPlatformId by app.preferences.otherChannelPlatformId.collectAsState()
+    val selectedOtherPlatform = remember(otherChannelPlatformId, enabledFeedPlatforms) {
+        FeedPlatform.fromId(otherChannelPlatformId)
+            ?.takeIf { it != FeedPlatform.BILIBILI && it.id in enabledFeedPlatforms }
+    }
+    val zhihuAccessSecret by app.preferences.zhihuAccessSecret.collectAsState()
+    val zhihuHotEnabled by app.preferences.zhihuHotEnabled.collectAsState()
+    val zhihuDailyEnabled by app.preferences.zhihuDailyEnabled.collectAsState()
+    val zhihuOfficialApiEnabled by app.preferences.zhihuOfficialApiEnabled.collectAsState()
+    val zhihuCustomRssHubUrl by app.preferences.zhihuCustomRssHubUrl.collectAsState()
+    val zhihuReadingMode by app.preferences.zhihuReadingMode.collectAsState()
+    val zhihuAutoOpenWebOnSummary by app.preferences.zhihuAutoOpenWebOnSummary.collectAsState()
+    var openFeedSourceManagerOnSettings by remember { mutableStateOf(false) }
+    var feedSourceStatuses by remember { mutableStateOf<List<FeedSourceStatusInfo>>(emptyList()) }
+    fun refreshFeedSourceStatuses() {
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            feedSourceStatuses = app.feedAggregator.getAllSourceStatuses(app.preferences.enabledFeedPlatforms.value)
+        }
+    }
+    LaunchedEffect(enabledFeedPlatforms, zhihuAccessSecret, zhihuHotEnabled, zhihuDailyEnabled, zhihuOfficialApiEnabled, zhihuCustomRssHubUrl) {
+        refreshFeedSourceStatuses()
+    }
     var reserveInventory by remember {
         mutableStateOf(
             com.bilipure.music.core.preload.ReserveInventorySnapshot(
@@ -504,18 +890,29 @@ private fun BiliPureRootShell(
     val totalCachedMusicBytes = streamCacheStats.totalBytes + app.libraryRepository.totalOfflineSizeBytes()
 
     val sharedText by incomingSharedText.collectAsState()
+    val pendingEbookUri by incomingEbookUri.collectAsState()
 
     var selectedTab by remember { mutableStateOf(MainTab.HOME) }
     var subPage by remember { mutableStateOf<SubPage?>(null) }
+
+    LaunchedEffect(pendingEbookUri) {
+        if (pendingEbookUri != null) {
+            subPage = SubPage.Novel
+        }
+    }
     var returnSubPageAfterArtist by remember { mutableStateOf<SubPage?>(null) }
     var returnSubPageAfterArticleReader by remember { mutableStateOf<SubPage?>(null) }
     var returnSubPageAfterVideoPlayer by remember { mutableStateOf<SubPage?>(null) }
+    var returnSubPageAfterLivePlayer by remember { mutableStateOf<SubPage?>(null) }
     var returnSubPageAfterMyProfile by remember { mutableStateOf<SubPage?>(null) }
     var returnSubPageAfterRelations by remember { mutableStateOf<SubPage?>(null) }
     var myBiliProfileTab by remember { mutableStateOf(MyBiliProfileTab.HISTORY) }
     var littleTvSelectedTab by remember { mutableStateOf(LittleTvTab.HOME) }
+    var littleTvPagerPage by remember { mutableStateOf(0) }
     val littleTvTabCache = remember { mutableStateMapOf<LittleTvTab, List<BiliVideoItem>>() }
     val littleTvTabScrollPos = remember { mutableStateMapOf<LittleTvTab, Pair<Int, Int>>() }
+    val liveHomeUiCache = remember { LiveHomeUiCache() }
+    var musicWasPlayingBeforeLive by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
 
     // 2-page HorizontalPager on Home: Page 0 = Bilibili Graphic Column (left), Page 1 = Music Home (default)
@@ -524,6 +921,11 @@ private fun BiliPureRootShell(
     // Bilibili Graphic Column (DeepSeek search & curation + infinite scroll & anti-duplicate tracking) state
     var articleTopic by remember { mutableStateOf(ArticleTopicTab.ALL) }
     var articleItems by remember { mutableStateOf<List<BiliArticleItem>>(emptyList()) }
+    var unifiedFeedItems by remember { mutableStateOf<List<FeedItem>>(emptyList()) }
+    // Independent RAM caches per Bilibili channel & per 「其他」 third-party platform (0ms instant tab switching, zero white screen!)
+    val biliTopicMemoryCache = remember { mutableStateMapOf<ArticleTopicTab, List<BiliArticleItem>>() }
+    val otherPlatformMemoryCache = remember { mutableStateMapOf<String, List<FeedItem>>() }
+    var showLocalFeedBookmarksSheet by remember { mutableStateOf(false) }
     var articleSummaryHint by remember { mutableStateOf("") }
     var articleUsedAi by remember { mutableStateOf(false) }
     var isArticlesLoading by remember { mutableStateOf(false) }
@@ -535,10 +937,15 @@ private fun BiliPureRootShell(
     var activeArticleSearch by remember { mutableStateOf("") }
     var articleSearchPage by remember { mutableStateOf(1) }
     var articleRequestSeq by remember { mutableStateOf(0) }
+    var articleFeedAtTop by remember { mutableStateOf(true) }
+    var activeUnifiedFeedJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // Dedicated Post Search screen state (persists seamlessly when reading a post and returning)
     var dedicatedArticleSearchQuery by remember { mutableStateOf("") }
     var dedicatedArticleActiveQuery by remember { mutableStateOf("") }
     var dedicatedArticleSearchResults by remember { mutableStateOf<List<BiliArticleItem>>(emptyList()) }
+    var dedicatedFeedSearchResults by remember { mutableStateOf<List<FeedItem>>(emptyList()) }
+    var dedicatedFeedSearchSort by remember { mutableStateOf(FeedSearchSort.RELEVANCE) }
+    var dedicatedFeedSearchPlatform by remember { mutableStateOf<FeedPlatform?>(null) }
     var dedicatedArticleSearchHint by remember { mutableStateOf("") }
     var dedicatedArticleSearchUsedAi by remember { mutableStateOf(false) }
     var dedicatedArticleSearchLoading by remember { mutableStateOf(false) }
@@ -1084,6 +1491,26 @@ private fun BiliPureRootShell(
         )
     }
 
+    fun resolveActiveFeedPlatforms(topic: ArticleTopicTab): Set<FeedPlatform> {
+        // Strict isolation: ALL Bilibili channels strictly use Bilibili ONLY!
+        if (topic != ArticleTopicTab.OTHER) return setOf(FeedPlatform.BILIBILI)
+        val enabledThirdParty = app.preferences.enabledFeedPlatforms.value
+            .mapNotNull { FeedPlatform.fromId(it) }
+            .filter { it != FeedPlatform.BILIBILI }
+            .toSet()
+        val chosen = FeedPlatform.fromId(app.preferences.otherChannelPlatformId.value)
+            ?.takeIf { it != FeedPlatform.BILIBILI && it in enabledThirdParty }
+        return if (chosen != null) setOf(chosen) else enabledThirdParty.ifEmpty { FeedPlatform.thirdPartyPlatforms.toSet() }
+    }
+
+    fun isMultiPlatformFeedActive(topic: ArticleTopicTab): Boolean = topic == ArticleTopicTab.OTHER
+
+    LaunchedEffect(articleItems, articleTopic) {
+        if (articleTopic != ArticleTopicTab.OTHER && articleItems.isNotEmpty()) {
+            biliTopicMemoryCache[articleTopic] = articleItems
+        }
+    }
+
     fun loadArticleColumn(
         topic: ArticleTopicTab = articleTopic,
         page: Int? = null,
@@ -1166,7 +1593,15 @@ private fun BiliPureRootShell(
             articleDynamicOffset = ""
         }
         if (!sameFeed) {
-            articleItems = emptyList()
+            // Instant RAM cache hit on Bilibili channel switch -> zero white screen!
+            val ramTopicHit = biliTopicMemoryCache[topic].orEmpty()
+            if (ramTopicHit.isNotEmpty() && !advanceCursor && !clearCurrent) {
+                articleItems = ramTopicHit
+                isArticlesLoading = false
+                hasMoreArticles = true
+                return
+            }
+            articleItems = ramTopicHit
         }
         isArticlesLoading = true
         scope.launch {
@@ -1538,6 +1973,256 @@ private fun BiliPureRootShell(
         }
     }
 
+    fun loadUnifiedFeed(
+        topic: ArticleTopicTab = articleTopic,
+        forceRefresh: Boolean = false,
+        clearCurrent: Boolean = false,
+    ) {
+        val activePlatforms = resolveActiveFeedPlatforms(topic)
+        if (activePlatforms.size == 1 && FeedPlatform.BILIBILI in activePlatforms) {
+            activeUnifiedFeedJob?.cancel()
+            loadArticleColumn(
+                topic = topic,
+                clearCurrent = clearCurrent,
+                advanceCursor = forceRefresh,
+            )
+            return
+        }
+        val reqId = ++articleRequestSeq
+        activeUnifiedFeedJob?.cancel()
+        val otherKey = app.preferences.otherChannelPlatformId.value.ifBlank { "all" }
+        val cachedOtherRam = otherPlatformMemoryCache[otherKey].orEmpty()
+        val sameFeed = topic == articleTopic && activeArticleSearch.isBlank()
+        val prevVisibleIds = if (sameFeed && forceRefresh) unifiedFeedItems.map { it.globalId }.toSet() else emptySet()
+        articleTopic = topic
+        activeArticleSearch = ""
+        hasMoreArticles = true
+        isArticlesLoadingMore = false
+        if (!forceRefresh && cachedOtherRam.isNotEmpty() && !clearCurrent) {
+            unifiedFeedItems = cachedOtherRam
+            isArticlesLoading = false
+            return
+        }
+        if (clearCurrent || !sameFeed) {
+            unifiedFeedItems = cachedOtherRam
+        }
+        isArticlesLoading = true
+
+        val tasteHints = (favorites + history)
+            .map { it.artist.trim() }
+            .filter { it.length in 2..16 }
+            .distinct()
+            .take(5)
+        val seedMids = (followings.map { it.mid } + favorites.map { it.artistMid } + history.map { it.artistMid })
+            .filter { it > 0L }.distinct().take(10)
+
+        activeUnifiedFeedJob = scope.launch {
+            var gotFreshUpdate = false
+            var lastResponse: com.bilipure.music.core.feed.AggregatedFeedResponse? = null
+            runCatching {
+                app.feedAggregator.loadFeedProgressive(
+                    topic = topic,
+                    activePlatforms = activePlatforms,
+                    feedback = app.preferences.articleFeedback.value,
+                    tasteHints = tasteHints,
+                    seedDynamicMids = seedMids,
+                    currentlyVisibleIds = prevVisibleIds,
+                    forceRefresh = forceRefresh,
+                    page = if (forceRefresh) (articlePage + 1) else 1,
+                    targetCount = 20,
+                ).collect { res ->
+                    if (reqId != articleRequestSeq) return@collect
+                    lastResponse = res
+                    when (res.stage) {
+                        com.bilipure.music.core.feed.FeedEmissionStage.LOCAL_CACHE -> {
+                            if (res.items.isNotEmpty() && (!forceRefresh || unifiedFeedItems.isEmpty())) {
+                                unifiedFeedItems = res.items
+                                otherPlatformMemoryCache[otherKey] = res.items
+                                hasMoreArticles = res.hasMore
+                                if (!forceRefresh) isArticlesLoading = false
+                            }
+                        }
+                        com.bilipure.music.core.feed.FeedEmissionStage.PROGRESSIVE_FIRST_PAINT -> {
+                            if (res.items.isNotEmpty()) {
+                                gotFreshUpdate = true
+                                unifiedFeedItems = res.items
+                                otherPlatformMemoryCache[otherKey] = res.items
+                                articleSummaryHint = res.summaryHint
+                                articleUsedAi = false
+                                hasMoreArticles = res.hasMore
+                                isArticlesLoading = false
+                            }
+                        }
+                        com.bilipure.music.core.feed.FeedEmissionStage.BACKGROUND_TOPUP -> {
+                            // Never jump scroll position if the user has already scrolled down!
+                            if (res.items.isNotEmpty() && (unifiedFeedItems.isEmpty() || articleFeedAtTop)) {
+                                gotFreshUpdate = true
+                                unifiedFeedItems = res.items
+                                otherPlatformMemoryCache[otherKey] = res.items
+                                articleSummaryHint = res.summaryHint
+                                hasMoreArticles = res.hasMore
+                            }
+                        }
+                        com.bilipure.music.core.feed.FeedEmissionStage.FINAL_SETTLED -> {
+                            if (res.items.isNotEmpty() && (!gotFreshUpdate || unifiedFeedItems.isEmpty() || articleFeedAtTop)) {
+                                gotFreshUpdate = true
+                                unifiedFeedItems = res.items
+                                otherPlatformMemoryCache[otherKey] = res.items
+                                articleSummaryHint = res.summaryHint
+                                articleUsedAi = false
+                                hasMoreArticles = res.hasMore
+                            }
+                        }
+                    }
+                }
+                if (reqId == articleRequestSeq) {
+                    if (gotFreshUpdate && forceRefresh) {
+                        articlePage += 1
+                    }
+                    val finalRes = lastResponse
+                    if (finalRes?.noMoreFreshContent == true && forceRefresh && !gotFreshUpdate && unifiedFeedItems.isNotEmpty()) {
+                        Toast.makeText(context, "暂时没有更多新内容，已保留当前列表", Toast.LENGTH_SHORT).show()
+                    } else if (unifiedFeedItems.isEmpty()) {
+                        articleSummaryHint = finalRes?.summaryHint?.ifBlank { "当前分类暂无更多内容，可稍后下拉重试" } ?: "当前分类暂无更多内容，可稍后下拉重试"
+                    }
+                    isArticlesLoading = false
+                    val biliOnes = unifiedFeedItems.mapNotNull { it.biliExtra }
+                    if (biliOnes.isNotEmpty()) {
+                        scope.launch {
+                            val enriched = runCatching { app.biliApi.enrichArticleAuthors(biliOnes) }.getOrDefault(biliOnes)
+                            if (reqId == articleRequestSeq) {
+                                val byId = enriched.associateBy { it.id }
+                                unifiedFeedItems = unifiedFeedItems.map { fi ->
+                                    val b = fi.biliExtra
+                                    val upd = if (b != null) byId[b.id] else null
+                                    if (upd != null) fi.copy(authorAvatar = upd.authorAvatar.ifBlank { fi.authorAvatar }, biliExtra = upd) else fi
+                                }
+                            }
+                        }
+                    }
+                    refreshFeedSourceStatuses()
+                }
+            }.onFailure { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                if (reqId == articleRequestSeq) {
+                    if (unifiedFeedItems.isEmpty()) {
+                        articleSummaryHint = "当前网络暂不可用，请稍后下拉重试"
+                    } else if (forceRefresh) {
+                        Toast.makeText(context, "网络波动，已保留当前列表", Toast.LENGTH_SHORT).show()
+                    }
+                    isArticlesLoading = false
+                    refreshFeedSourceStatuses()
+                }
+            }
+        }
+    }
+
+    fun loadMoreUnifiedFeed() {
+        val activePlatforms = resolveActiveFeedPlatforms(articleTopic)
+        if (activePlatforms.size == 1 && FeedPlatform.BILIBILI in activePlatforms) {
+            loadMoreArticleColumn()
+            return
+        }
+        if (isArticlesLoading || isArticlesLoadingMore || !hasMoreArticles) return
+        val reqId = articleRequestSeq
+        val existingIds = unifiedFeedItems.map { it.globalId }.toSet()
+        isArticlesLoadingMore = true
+        scope.launch {
+            val nextPage = articlePage + 1
+            val res = runCatching {
+                app.feedAggregator.loadFeed(
+                    topic = articleTopic,
+                    activePlatforms = activePlatforms,
+                    feedback = app.preferences.articleFeedback.value,
+                    excludeGlobalIds = existingIds,
+                    forceRefresh = false,
+                    page = nextPage,
+                    targetCount = 16,
+                )
+            }.getOrNull()
+            if (reqId == articleRequestSeq) {
+                val fresh = res?.items.orEmpty().filterNot { it.globalId in existingIds }
+                if (fresh.isNotEmpty()) {
+                    articlePage = nextPage
+                    unifiedFeedItems = unifiedFeedItems + fresh
+                    hasMoreArticles = res?.hasMore ?: false
+                } else {
+                    hasMoreArticles = false
+                }
+                isArticlesLoadingMore = false
+                refreshFeedSourceStatuses()
+            }
+        }
+    }
+
+    fun toggleUnifiedFeedBookmark(item: FeedItem) {
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val nowBookmarked = app.feedAggregator.toggleLocalBookmark(item)
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                unifiedFeedItems = unifiedFeedItems.map {
+                    if (it.globalId == item.globalId) it.copy(isLocalBookmarked = nowBookmarked) else it
+                }
+                dedicatedFeedSearchResults = dedicatedFeedSearchResults.map {
+                    if (it.globalId == item.globalId) it.copy(isLocalBookmarked = nowBookmarked) else it
+                }
+                Toast.makeText(
+                    context,
+                    if (nowBookmarked) "已收藏至本地书签" else "已取消本地收藏",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    fun applyUnifiedFeedFeedback(
+        item: FeedItem,
+        hideCard: Boolean,
+        likedTags: List<String>,
+        likedAuthors: List<String>,
+        dislikedTags: List<String>,
+        dislikedAuthors: List<String>,
+        reasons: List<String>,
+        mutedKw: String?,
+        reducePlatform: FeedPlatform?,
+        disablePlatform: FeedPlatform?,
+    ) {
+        app.aiMusicService.invalidateColumnPrefetch()
+        if (hideCard) {
+            app.feedAggregator.recordBehavior(item, RecBehaviorType.DISLIKE)
+        } else if (likedTags.isNotEmpty() || likedAuthors.isNotEmpty()) {
+            app.feedAggregator.recordBehavior(item, RecBehaviorType.LIKE)
+        }
+        app.preferences.applyArticleFeedback(
+            hideArticleId = if (hideCard) item.biliExtra?.id else null,
+            hideGlobalId = if (hideCard) item.globalId else null,
+            addLikedTags = likedTags,
+            addLikedAuthors = likedAuthors,
+            addDislikedTags = dislikedTags,
+            addDislikedAuthors = dislikedAuthors,
+            addDislikedReasons = reasons,
+            addMutedKeyword = mutedKw,
+            addReducedPlatform = reducePlatform?.id,
+        )
+        if (disablePlatform != null) {
+            app.preferences.setFeedPlatformEnabled(disablePlatform.id, false)
+            unifiedFeedItems = unifiedFeedItems.filterNot { it.platform == disablePlatform }
+            dedicatedFeedSearchResults = dedicatedFeedSearchResults.filterNot { it.platform == disablePlatform }
+            refreshFeedSourceStatuses()
+            Toast.makeText(context, "已关闭「${disablePlatform.displayName}」内容源，并停止其后台拉取", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (hideCard) {
+            unifiedFeedItems = unifiedFeedItems.filterNot { it.globalId == item.globalId }
+            dedicatedFeedSearchResults = dedicatedFeedSearchResults.filterNot { it.globalId == item.globalId }
+            item.biliExtra?.let { b -> articleItems = articleItems.filterNot { it.id == b.id } }
+            Toast.makeText(context, "已记录反馈，将减少类似内容推荐", Toast.LENGTH_SHORT).show()
+        } else if (reducePlatform != null) {
+            Toast.makeText(context, "已降低「${reducePlatform.displayName}」推荐权重", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "已记住你的偏好，将多推荐此类内容", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     fun searchArticleColumn(query: String) {
         val clean = query.trim()
         if (clean.isBlank()) {
@@ -1588,6 +2273,7 @@ private fun BiliPureRootShell(
         dedicatedArticleSearchQuery = ""
         dedicatedArticleActiveQuery = ""
         dedicatedArticleSearchResults = emptyList()
+        dedicatedFeedSearchResults = emptyList()
         dedicatedArticleSearchHint = ""
         dedicatedArticleSearchUsedAi = false
         dedicatedArticleSearchLoading = false
@@ -1597,7 +2283,11 @@ private fun BiliPureRootShell(
         dedicatedArticleSearchError = null
     }
 
-    fun runDedicatedArticleSearch(query: String) {
+    fun runDedicatedArticleSearch(
+        query: String,
+        sort: FeedSearchSort = dedicatedFeedSearchSort,
+        platformFilter: FeedPlatform? = dedicatedFeedSearchPlatform,
+    ) {
         val clean = query.trim()
         if (clean.isBlank()) {
             clearDedicatedArticleSearch()
@@ -1606,30 +2296,58 @@ private fun BiliPureRootShell(
         val reqId = ++dedicatedArticleSearchSeq
         dedicatedArticleSearchQuery = clean
         dedicatedArticleActiveQuery = clean
+        dedicatedFeedSearchSort = sort
+        dedicatedFeedSearchPlatform = platformFilter
         dedicatedArticleSearchPage = 1
-        dedicatedArticleSearchHasMore = true
+        dedicatedArticleSearchHasMore = false
         dedicatedArticleSearchLoadingMore = false
         dedicatedArticleSearchResults = emptyList()
+        dedicatedFeedSearchResults = emptyList()
         dedicatedArticleSearchError = null
         dedicatedArticleSearchLoading = true
         app.preferences.addArticleSearchQuery(clean)
+        val searchPlatforms = if (platformFilter != null) {
+            setOf(platformFilter)
+        } else if (articleTopic == ArticleTopicTab.OTHER) {
+            app.preferences.enabledFeedPlatforms.value
+                .mapNotNull { FeedPlatform.fromId(it) }
+                .filter { it != FeedPlatform.BILIBILI }
+                .toSet()
+                .ifEmpty { FeedPlatform.thirdPartyPlatforms.toSet() }
+        } else {
+            app.preferences.enabledFeedPlatforms.value.mapNotNull { FeedPlatform.fromId(it) }.toSet()
+                .ifEmpty { setOf(FeedPlatform.BILIBILI) }
+        }
         scope.launch {
             runCatching {
-                app.aiMusicService.aiSearchBiliArticles(query = clean, page = 1, targetCount = 15)
-            }.onSuccess { result ->
+                app.feedAggregator.searchUnified(
+                    query = clean,
+                    activePlatforms = searchPlatforms,
+                    sort = sort,
+                    feedback = app.preferences.articleFeedback.value,
+                    limit = 32,
+                )
+            }.onSuccess { found ->
                 if (reqId == dedicatedArticleSearchSeq) {
-                    dedicatedArticleSearchResults = result.articles
-                    dedicatedArticleSearchHint = result.summaryHint
-                    dedicatedArticleSearchUsedAi = result.usedAi
-                    dedicatedArticleSearchHasMore = result.hasMore && result.articles.isNotEmpty()
+                    dedicatedFeedSearchResults = found
+                    val platformsFound = found.map { it.platform.displayName }.distinct()
+                    dedicatedArticleSearchHint = if (platformsFound.isNotEmpty()) {
+                        "来自 ${platformsFound.joinToString(" · ")}"
+                    } else ""
+                    dedicatedArticleSearchUsedAi = false
+                    dedicatedArticleSearchHasMore = false
                     dedicatedArticleSearchLoading = false
-                    if (result.articles.isNotEmpty()) {
+                    val biliHits = found.mapNotNull { it.biliExtra }
+                    if (biliHits.isNotEmpty()) {
                         scope.launch {
-                            val enriched = runCatching { app.biliApi.enrichArticleAuthors(result.articles) }
-                                .getOrDefault(result.articles)
+                            val enriched = runCatching { app.biliApi.enrichArticleAuthors(biliHits) }.getOrDefault(biliHits)
                             if (reqId == dedicatedArticleSearchSeq) {
                                 val byId = enriched.associateBy { it.id }
-                                dedicatedArticleSearchResults = dedicatedArticleSearchResults.map { byId[it.id] ?: it }
+                                dedicatedFeedSearchResults = dedicatedFeedSearchResults.map { fi ->
+                                    val b = fi.biliExtra
+                                    val upd = if (b != null) byId[b.id] else null
+                                    if (upd != null) fi.copy(authorAvatar = upd.authorAvatar.ifBlank { fi.authorAvatar }, biliExtra = upd) else fi
+                                }
                             }
                         }
                     }
@@ -1778,7 +2496,12 @@ private fun BiliPureRootShell(
         val nextCount = (item.likeCount + if (nextLiked) 1L else -1L).coerceAtLeast(0L)
         val optimistic = item.copy(isLiked = nextLiked, likeCount = nextCount)
         articleItems = articleItems.map { if (it.id == item.id) optimistic else it }
-        dedicatedArticleSearchResults = dedicatedArticleSearchResults.map { if (it.id == item.id) optimistic else it }
+        unifiedFeedItems = unifiedFeedItems.map { fi ->
+            if (fi.biliExtra?.id == item.id) fi.copy(likeCount = nextCount, biliExtra = optimistic) else fi
+        }
+        dedicatedFeedSearchResults = dedicatedFeedSearchResults.map { fi ->
+            if (fi.biliExtra?.id == item.id) fi.copy(likeCount = nextCount, biliExtra = optimistic) else fi
+        }
         scope.launch {
             val res = if (item.isDynamic) {
                 app.biliApi.toggleDynamicLike(dynamicId = item.dynamicId, like = nextLiked)
@@ -1801,16 +2524,23 @@ private fun BiliPureRootShell(
                 }
             }.onFailure { err ->
                 articleItems = articleItems.map { if (it.id == item.id) item else it }
-                dedicatedArticleSearchResults = dedicatedArticleSearchResults.map { if (it.id == item.id) item else it }
+                unifiedFeedItems = unifiedFeedItems.map { fi ->
+                    if (fi.biliExtra?.id == item.id) fi.copy(likeCount = item.likeCount, biliExtra = item) else fi
+                }
+                dedicatedFeedSearchResults = dedicatedFeedSearchResults.map { fi ->
+                    if (fi.biliExtra?.id == item.id) fi.copy(likeCount = item.likeCount, biliExtra = item) else fi
+                }
                 Toast.makeText(context, err.message ?: "点赞失败", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    // Trigger Bilibili Graphic Column loading the instant the user swipes right toward Page 0
+    // Trigger Graphic Post Column loading the instant the user swipes right toward Page 0
+    // (Loads ONLY Bilibili on default channels; third-party sources load ONLY when entering 「其他」!)
     LaunchedEffect(homePagerState.targetPage, selectedTab) {
-        if (selectedTab == MainTab.HOME && homePagerState.targetPage == 0 && articleItems.isEmpty() && !isArticlesLoading) {
-            loadArticleColumn(topic = articleTopic, page = 1, clearCurrent = false)
+        val activeListEmpty = if (articleTopic == ArticleTopicTab.OTHER) unifiedFeedItems.isEmpty() else articleItems.isEmpty()
+        if (selectedTab == MainTab.HOME && homePagerState.targetPage == 0 && activeListEmpty && !isArticlesLoading) {
+            loadUnifiedFeed(topic = articleTopic, forceRefresh = false, clearCurrent = false)
         }
     }
 
@@ -1917,12 +2647,23 @@ private fun BiliPureRootShell(
                 if (subPage is SubPage.Artist && returnSubPageAfterArtist != null) {
                     subPage = returnSubPageAfterArtist
                     returnSubPageAfterArtist = null
-                } else if (subPage is SubPage.ArticleReader && returnSubPageAfterArticleReader != null) {
+                } else if (subPage is SubPage.ZhihuWebReader) {
+                    val webTarget = subPage as SubPage.ZhihuWebReader
+                    subPage = webTarget.returnTo ?: returnSubPageAfterArticleReader
+                    if (webTarget.returnTo == null) returnSubPageAfterArticleReader = null
+                } else if ((subPage is SubPage.ArticleReader || subPage is SubPage.ExternalFeedReader) && returnSubPageAfterArticleReader != null) {
                     subPage = returnSubPageAfterArticleReader
                     returnSubPageAfterArticleReader = null
                 } else if (subPage is SubPage.LittleTvPlayer && returnSubPageAfterVideoPlayer != null) {
                     subPage = returnSubPageAfterVideoPlayer
                     returnSubPageAfterVideoPlayer = null
+                } else if (subPage is SubPage.LivePlayer) {
+                    subPage = returnSubPageAfterLivePlayer ?: SubPage.LittleTv
+                    returnSubPageAfterLivePlayer = null
+                } else if (subPage == SubPage.LiveSearch) {
+                    littleTvPagerPage = 1
+                    returnSubPageAfterLivePlayer = null
+                    subPage = SubPage.LittleTv
                 } else if (subPage == SubPage.LittleTvSearch) {
                     clearDedicatedVideoSearch()
                     returnSubPageAfterVideoPlayer = null
@@ -1955,7 +2696,7 @@ private fun BiliPureRootShell(
     val hasMiniPlayer = playbackState.currentTrack != null
     val bottomBarClearance = PaddingValues(
         bottom = when {
-            palette.isPureWhiteCard && (subPage == SubPage.Settings || subPage == SubPage.Search || subPage is SubPage.ArticleSearch || subPage == SubPage.LittleTvSearch || subPage == SubPage.MyBiliProfile) -> 24.dp
+            palette.isPureWhiteCard && (subPage == SubPage.Settings || subPage == SubPage.Search || subPage is SubPage.ArticleSearch || subPage == SubPage.LittleTvSearch || subPage == SubPage.LiveSearch || subPage == SubPage.Novel || subPage == SubPage.MyBiliProfile) -> 24.dp
             palette.isPureWhiteCard -> 88.dp
             hasMiniPlayer -> 168.dp
             else -> 104.dp
@@ -2128,18 +2869,28 @@ private fun BiliPureRootShell(
                             onBack = { subPage = null },
                         )
 
-                        SubPage.LittleTv -> LittleTvFeedScreen(
+                        SubPage.LittleTv -> VideoLivePagerScreen(
                             biliApi = app.biliApi,
                             aiMusicService = app.aiMusicService,
+                            liveRepository = app.liveRepository,
                             reserveManager = app.contentReserveManager,
-                            initialSelectedTab = littleTvSelectedTab,
-                            onSelectTab = { littleTvSelectedTab = it },
+                            initialPage = littleTvPagerPage,
+                            onPageChanged = { littleTvPagerPage = it },
+                            initialSelectedVideoTab = littleTvSelectedTab,
+                            onSelectVideoTab = { littleTvSelectedTab = it },
                             cachedTabVideos = littleTvTabCache,
                             cachedTabScrollPos = littleTvTabScrollPos,
-                            onOpenSearch = {
+                            liveHomeUiCache = liveHomeUiCache,
+                            isBiliLoggedIn = currentUser != null,
+                            onOpenVideoSearch = {
                                 clearDedicatedVideoSearch()
                                 returnSubPageAfterVideoPlayer = null
                                 subPage = SubPage.LittleTvSearch
+                            },
+                            onOpenLiveSearch = {
+                                littleTvPagerPage = 1
+                                returnSubPageAfterLivePlayer = null
+                                subPage = SubPage.LiveSearch
                             },
                             onOpenMyProfile = {
                                 returnSubPageAfterMyProfile = SubPage.LittleTv
@@ -2153,12 +2904,90 @@ private fun BiliPureRootShell(
                                 returnSubPageAfterVideoPlayer = null
                                 subPage = SubPage.LittleTvPlayer(video)
                             },
+                            onOpenLiveRoom = { room ->
+                                littleTvPagerPage = 1
+                                returnSubPageAfterLivePlayer = SubPage.LittleTv
+                                subPage = SubPage.LivePlayer(room)
+                            },
                             onPlayAudioOnly = { track ->
                                 app.playerController.playTrack(track, listOf(track))
                                 subPage = null
                                 showNowPlaying = true
                             },
-                            onExitToMusic = { subPage = null },
+                            onExitToMusic = {
+                                littleTvPagerPage = 0
+                                subPage = null
+                            },
+                        )
+
+                        SubPage.LiveSearch -> LiveSearchScreen(
+                            liveRepository = app.liveRepository,
+                            searchHistory = liveSearchHistory,
+                            onSaveHistory = { app.preferences.addLiveSearchQuery(it) },
+                            onRemoveHistory = { app.preferences.removeLiveSearchQuery(it) },
+                            onClearHistory = { app.preferences.clearLiveSearchHistory() },
+                            onOpenRoom = { room ->
+                                returnSubPageAfterLivePlayer = SubPage.LiveSearch
+                                subPage = SubPage.LivePlayer(room)
+                            },
+                            onBack = {
+                                littleTvPagerPage = 1
+                                returnSubPageAfterLivePlayer = null
+                                subPage = SubPage.LittleTv
+                            },
+                        )
+
+                        is SubPage.LivePlayer -> LivePlayerScreen(
+                            initialRoom = target.room,
+                            biliHttp = app.httpClient,
+                            liveRepository = app.liveRepository,
+                            preferences = app.preferences,
+                            isBiliLoggedIn = currentUser != null,
+                            onEnterLivePlayback = {
+                                val wasPlaying = app.playerController.state.value.isPlaying
+                                musicWasPlayingBeforeLive = wasPlaying
+                                if (wasPlaying) app.playerController.pause()
+                            },
+                            onExitLivePlayback = {
+                                if (musicWasPlayingBeforeLive) {
+                                    musicWasPlayingBeforeLive = false
+                                    if (!app.playerController.state.value.isPlaying && app.playerController.state.value.currentTrack != null) {
+                                        app.playerController.togglePlayPause()
+                                    }
+                                }
+                            },
+                            onBack = {
+                                subPage = returnSubPageAfterLivePlayer ?: SubPage.LittleTv
+                                returnSubPageAfterLivePlayer = null
+                            },
+                        )
+
+                        SubPage.Novel -> NovelModuleHost(
+                            repository = app.novelRepository,
+                            ebookRepository = app.ebookRepository,
+                            preferences = app.preferences,
+                            playbackState = playbackState,
+                            userPlaylists = localPlaylists,
+                            incomingFileUri = pendingEbookUri,
+                            onConsumeIncomingFileUri = { incomingEbookUri.value = null },
+                            onToggleMusicPlayPause = { app.playerController.togglePlayPause() },
+                            onMusicPrev = { app.playerController.skipPrevious(restartCurrentIfPastIntro = false) },
+                            onMusicNext = { app.playerController.skipNext() },
+                            onPauseMusicForTts = {
+                                if (app.playerController.state.value.isPlaying) {
+                                    app.playerController.pause()
+                                }
+                            },
+                            onPlayCompanionPlaylist = { plIdStr ->
+                                val plId = plIdStr.toLongOrNull() ?: return@NovelModuleHost
+                                scope.launch {
+                                    val tracks = app.libraryRepository.getPlaylistTracks(plId)
+                                    if (tracks.isNotEmpty()) {
+                                        app.playerController.playQueue(tracks, 0, shuffle = false)
+                                    }
+                                }
+                            },
+                            onExitToMusicHome = { subPage = null },
                         )
 
                         SubPage.MyBiliProfile -> MyBiliProfileScreen(
@@ -2262,28 +3091,11 @@ private fun BiliPureRootShell(
                             },
                         )
 
-                        SubPage.Settings -> SettingsScreen(
-                            currentTheme = themeId,
-                            currentLanguage = language,
-                            currentPlayerStyle = playerStyle,
+                        SubPage.Settings -> BoundSettingsScreen(
+                            app = app,
                             currentUser = currentUser,
                             isDeepSeekConfigured = isDeepSeekConfigured,
                             deepSeekModelLabel = deepSeekModelDisplayLabel,
-                            preferredQuality = preferredQuality,
-                            autoPlayNext = autoPlayNext,
-                            cleanTitleEnabled = cleanTitleEnabled,
-                            volumeHapticEnabled = volumeHapticEnabled,
-                            seekHapticEnabled = seekHapticEnabled,
-                            ambientBgEnabled = ambientBgEnabled,
-                            glassEffectEnabled = glassEffectEnabled,
-                            splashDurationMs = splashDurationMs,
-                            splashCustomImagePath = splashCustomImagePath,
-                            splashCustomSlogan = splashCustomSlogan,
-                            splashShowLogo = splashShowLogo,
-                            splashShowSlogan = splashShowSlogan,
-                            splashHapticEnabled = splashHapticEnabled,
-                            showLyricTranslation = showLyricTranslation,
-                            autoAiLyrics = autoAiLyrics,
                             eqEnabled = playbackState.eqEnabled,
                             eqPreset = playbackState.eqPreset,
                             sleepTimerRemainingSec = playbackState.sleepTimerRemainingSec,
@@ -2291,33 +3103,18 @@ private fun BiliPureRootShell(
                             offlineCount = cachedMusicTracks.size,
                             streamCacheBytes = streamCacheStats.totalBytes,
                             streamCacheCount = streamCacheStats.trackCount,
-                            streamCacheLimitMb = streamCacheLimitMb,
                             historyCount = history.size,
                             aiTasteSummary = aiTasteSummary,
                             isAiCurating = isAiCurating,
+                            reserveCacheBytes = reserveInventory.estimatedStorageBytes,
+                            reserveCacheSummary = reserveCacheSummaryText,
+                            feedSourceStatuses = feedSourceStatuses,
+                            openFeedSourceManagerInitially = openFeedSourceManagerOnSettings,
+                            currentVersionDisplay = currentVersionDisplay,
+                            updateAvailableVersion = latestDiscoveredUpdate?.versionName,
                             bottomContentPadding = bottomBarClearance,
                             onOpenThemeSwitcher = { showThemeSwitcher = true },
-                            onSelectLanguage = { app.preferences.setLanguage(it) },
-                            onSelectPlayerStyle = { app.preferences.setPlayerStyle(it) },
-                            onSelectQuality = { q ->
-                                app.preferences.setAudioQuality(q)
-                                app.playerController.reloadCurrentStreamForQualityChange()
-                            },
-                            onToggleAutoPlayNext = { app.preferences.setAutoPlayNext(it) },
-                            onToggleCleanTitle = { app.preferences.setCleanTitleEnabled(it) },
-                            onToggleVolumeHaptic = { app.preferences.setVolumeHapticEnabled(it) },
-                            onToggleSeekHaptic = { app.preferences.setSeekHapticEnabled(it) },
-                            onToggleAmbientBg = { app.preferences.setAmbientBgEnabled(it) },
-                            onToggleGlassEffect = { app.preferences.setGlassEffectEnabled(it) },
-                            onUpdateSplashDuration = { app.preferences.setSplashDurationMs(it) },
-                            onUpdateSplashImagePath = { app.preferences.setSplashCustomImagePath(it) },
-                            onUpdateSplashSlogan = { app.preferences.setSplashCustomSlogan(it) },
-                            onToggleSplashShowLogo = { app.preferences.setSplashShowLogo(it) },
-                            onToggleSplashShowSlogan = { app.preferences.setSplashShowSlogan(it) },
-                            onToggleSplashHaptic = { app.preferences.setSplashHapticEnabled(it) },
                             onPreviewSplash = onRequestPreviewSplash,
-                            onToggleLyricTranslation = { app.playerController.setLyricTranslationEnabled(it) },
-                            onToggleAutoAiLyrics = { app.preferences.setAutoAiLyrics(it) },
                             onOpenDeepSeekConfig = { showDeepSeekConfig = true },
                             onOpenEqualizer = { showEqualizer = true },
                             onOpenSleepTimer = { showSleepTimer = true },
@@ -2325,64 +3122,13 @@ private fun BiliPureRootShell(
                             onRebuildTasteProfile = { runHomeAiCuration(selectedHomeMood, userTriggered = true) },
                             onOpenQrLogin = { showQrLogin = true },
                             onLogout = { performBiliLogout() },
-                            onClearOfflineCache = { app.libraryRepository.clearAllOffline() },
-                            onUpdateStreamCacheLimitMb = { app.preferences.setStreamCacheLimitMb(it) },
-                            onClearStreamCache = { app.streamCacheManager.clearAllCache() },
-                            onClearLyricsCache = { app.lyricsRepository.clearCache() },
-                            onClearHistory = { app.libraryRepository.clearHistory() },
-                            onClearSearchHistory = {
-                            app.preferences.clearSearchHistory()
-                            app.preferences.clearArticleSearchHistory()
-                            app.preferences.clearVideoSearchHistory()
-                        },
-                            smartPreloadEnabled = smartPreloadEnabled,
-                            backgroundPreloadEnabled = backgroundPreloadEnabled,
-                            preloadWifiOnly = preloadWifiOnly,
-                            preloadPauseOnLowBattery = preloadPauseOnLowBattery,
-                            backgroundPreloadIntervalHours = backgroundPreloadIntervalHours,
-                            reserveCacheBytes = reserveInventory.estimatedStorageBytes,
-                            reserveCacheSummary = reserveCacheSummaryText,
-                            onToggleSmartPreload = { enabled ->
-                                app.preferences.setSmartPreloadEnabled(enabled)
-                                app.syncBackgroundPreloadWork()
-                            },
-                            onToggleBackgroundPreload = { enabled ->
-                                app.preferences.setBackgroundPreloadEnabled(enabled)
-                                app.syncBackgroundPreloadWork()
-                            },
-                            onTogglePreloadWifiOnly = { enabled ->
-                                app.preferences.setPreloadWifiOnly(enabled)
-                                app.syncBackgroundPreloadWork()
-                            },
-                            onTogglePreloadLowBattery = { enabled ->
-                                app.preferences.setPreloadPauseOnLowBattery(enabled)
-                                app.syncBackgroundPreloadWork()
-                            },
-                            onSelectBackgroundPreloadIntervalHours = { hours ->
-                                app.preferences.setBackgroundPreloadIntervalHours(hours)
-                                app.syncBackgroundPreloadWork()
-                            },
                             onRefreshReserveStats = { refreshReserveInventoryStats() },
-                            onClearReserveCache = {
-                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    app.contentReserveManager.clearRecommendationReserveCache()
-                                    refreshReserveInventoryStats()
-                                }
+                            onRefreshFeedSourceStatuses = { refreshFeedSourceStatuses() },
+                            onReloadUnifiedFeed = { loadUnifiedFeed(topic = articleTopic, forceRefresh = false, clearCurrent = true) },
+                            onBack = {
+                                openFeedSourceManagerOnSettings = false
+                                subPage = null
                             },
-                            currentVersionDisplay = currentVersionDisplay,
-                            updateAvailableVersion = latestDiscoveredUpdate?.versionName,
-                            isInAppUpdateEnabled = app.appUpdateManager.isInAppUpdateEnabled,
-                            autoUpdateCheckEnabled = autoUpdateCheckEnabled,
-                            updateSourcePreference = updateSourcePreference,
-                            updatePackageVariant = updatePackageVariant,
-                            ignoredUpdateVersionCode = ignoredUpdateVersionCode,
-                            onToggleAutoUpdateCheck = { app.preferences.setAutoUpdateCheckEnabled(it) },
-                            onSelectUpdateSource = { app.preferences.setUpdateSourcePreference(it) },
-                            onSelectUpdateVariant = { app.preferences.setUpdatePackageVariant(it) },
-                            onClearIgnoredUpdateVersion = { app.appUpdateManager.clearIgnoredVersion() },
-                            onOpenGitHubReleasesPage = { app.appUpdateManager.openReleasesPage(context) },
-                            onCheckForUpdate = { app.appUpdateManager.checkForUpdateManually() },
-                            onBack = { subPage = null },
                         )
 
                         SubPage.LocalPlaylistsList -> LocalPlaylistsListScreen(
@@ -2686,7 +3432,9 @@ private fun BiliPureRootShell(
                             api = app.biliApi,
                             query = dedicatedArticleSearchQuery,
                             activeQuery = dedicatedArticleActiveQuery,
-                            results = dedicatedArticleSearchResults,
+                            results = dedicatedFeedSearchResults,
+                            sortMode = dedicatedFeedSearchSort,
+                            selectedPlatformFilter = dedicatedFeedSearchPlatform,
                             summaryHint = dedicatedArticleSearchHint,
                             usedAi = dedicatedArticleSearchUsedAi,
                             isLoading = dedicatedArticleSearchLoading,
@@ -2698,39 +3446,59 @@ private fun BiliPureRootShell(
                             initialQuery = target.initialQuery,
                             bottomContentPadding = bottomBarClearance,
                             onQueryChange = { dedicatedArticleSearchQuery = it },
+                            onSelectSort = { sort ->
+                                dedicatedFeedSearchSort = sort
+                                if (dedicatedArticleActiveQuery.isNotBlank()) {
+                                    runDedicatedArticleSearch(dedicatedArticleActiveQuery, sort = sort, platformFilter = dedicatedFeedSearchPlatform)
+                                }
+                            },
+                            onSelectPlatformFilter = { plat ->
+                                dedicatedFeedSearchPlatform = plat
+                                if (dedicatedArticleActiveQuery.isNotBlank()) {
+                                    runDedicatedArticleSearch(dedicatedArticleActiveQuery, sort = dedicatedFeedSearchSort, platformFilter = plat)
+                                }
+                            },
                             onExecuteSearch = { q -> runDedicatedArticleSearch(q) },
                             onClearSearch = { clearDedicatedArticleSearch() },
                             onLoadMore = { loadMoreDedicatedArticleSearch() },
                             onRemoveHistory = { app.preferences.removeArticleSearchQuery(it) },
                             onClearHistory = { app.preferences.clearArticleSearchHistory() },
-                            onOpenArticle = { item ->
+                            onOpenFeedItem = { feedItem ->
                                 returnSubPageAfterArticleReader = SubPage.ArticleSearch()
-                                subPage = SubPage.ArticleReader(item, scrollToComments = false)
-                            },
-                            onOpenArticleComments = { item ->
-                                returnSubPageAfterArticleReader = SubPage.ArticleSearch()
-                                subPage = SubPage.ArticleReader(item, scrollToComments = true)
-                            },
-                            onToggleArticleLike = { item -> toggleFeedArticleLike(item) },
-                            onSubmitArticleFeedback = { item, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw ->
-                                app.aiMusicService.invalidateColumnPrefetch()
-                                app.preferences.applyArticleFeedback(
-                                    hideArticleId = if (hideCard) item.id else null,
-                                    addLikedTags = likedTags,
-                                    addLikedAuthors = likedAuthors,
-                                    addDislikedTags = dislikedTags,
-                                    addDislikedAuthors = dislikedAuthors,
-                                    addDislikedReasons = reasons,
-                                    addMutedKeyword = mutedKw,
-                                )
-                                scheduleArticlePrefetch(articleTopic, articlePage + 1, articleDynamicOffset)
-                                if (hideCard) {
-                                    dedicatedArticleSearchResults = dedicatedArticleSearchResults.filterNot { it.id == item.id }
-                                    articleItems = articleItems.filterNot { it.id == item.id }
-                                    Toast.makeText(context, "已反馈给 AI，将减少类似内容推荐", Toast.LENGTH_SHORT).show()
+                                val bili = feedItem.biliExtra
+                                if (feedItem.platform == FeedPlatform.BILIBILI && bili != null) {
+                                    subPage = SubPage.ArticleReader(bili, scrollToComments = false)
+                                } else if (feedItem.platform == FeedPlatform.ZHIHU && feedItem.originalUrl.isNotBlank()) {
+                                    when (zhihuReadingMode) {
+                                        com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.NATIVE_FIRST ->
+                                            subPage = SubPage.ExternalFeedReader(feedItem)
+                                        com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.IN_APP_WEB_FIRST ->
+                                            subPage = SubPage.ZhihuWebReader(feedItem.originalUrl, feedItem.title)
+                                        com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.EXTERNAL_BROWSER ->
+                                            openExternalUrlInCustomTab(context, feedItem.originalUrl)
+                                        com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.ZHIHU_APP ->
+                                            openZhihuUrlPreferringApp(context, feedItem.originalUrl)
+                                    }
                                 } else {
-                                    Toast.makeText(context, "已记住你的喜好，AI 将多推荐此类图文", Toast.LENGTH_SHORT).show()
+                                    subPage = SubPage.ExternalFeedReader(feedItem)
                                 }
+                            },
+                            onOpenFeedComments = { feedItem ->
+                                returnSubPageAfterArticleReader = SubPage.ArticleSearch()
+                                val bili = feedItem.biliExtra
+                                if (feedItem.platform == FeedPlatform.BILIBILI && bili != null) {
+                                    subPage = SubPage.ArticleReader(bili, scrollToComments = true)
+                                } else {
+                                    subPage = SubPage.ExternalFeedReader(feedItem)
+                                }
+                            },
+                            onToggleFeedLike = { feedItem ->
+                                feedItem.biliExtra?.let { toggleFeedArticleLike(it) }
+                            },
+                            onToggleFeedBookmark = { feedItem -> toggleUnifiedFeedBookmark(feedItem) },
+                            onOpenAnimeHub = { app.kazumiCompanionManager.onAnimeEntryClicked(context) },
+                            onSubmitFeedFeedback = { item, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw, reducePlat, disablePlat ->
+                                applyUnifiedFeedFeedback(item, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw, reducePlat, disablePlat)
                             },
                             onRemoveFeedbackItem = { likedTag, dislikedTag, dislikedAuthor, mutedKw ->
                                 app.aiMusicService.invalidateColumnPrefetch()
@@ -2752,6 +3520,66 @@ private fun BiliPureRootShell(
                             },
                         )
 
+                        is SubPage.ExternalFeedReader -> {
+                            if (target.item.platform == FeedPlatform.ZHIHU) {
+                                ZhihuReaderScreen(
+                                    item = target.item,
+                                    zhihuProvider = app.zhihuFeedProvider,
+                                    feedAggregator = app.feedAggregator,
+                                    readingMode = zhihuReadingMode,
+                                    autoOpenWebOnSummary = zhihuAutoOpenWebOnSummary,
+                                    bottomBarClearance = bottomBarClearance.calculateBottomPadding(),
+                                    onToggleBookmark = { toggleUnifiedFeedBookmark(it) },
+                                    onOpenInAppWeb = { webUrl, webTitle ->
+                                        subPage = SubPage.ZhihuWebReader(
+                                            url = webUrl,
+                                            title = webTitle,
+                                            returnTo = target,
+                                        )
+                                    },
+                                    onBack = {
+                                        if (returnSubPageAfterArticleReader != null) {
+                                            subPage = returnSubPageAfterArticleReader
+                                            returnSubPageAfterArticleReader = null
+                                        } else {
+                                            subPage = null
+                                        }
+                                    },
+                                )
+                            } else {
+                                ExternalFeedReaderScreen(
+                                    item = target.item,
+                                    feedAggregator = app.feedAggregator,
+                                    bottomBarClearance = bottomBarClearance.calculateBottomPadding(),
+                                    onToggleBookmark = { toggleUnifiedFeedBookmark(it) },
+                                    onOpenAnimeHub = { app.kazumiCompanionManager.onAnimeEntryClicked(context) },
+                                    onBack = {
+                                        if (returnSubPageAfterArticleReader != null) {
+                                            subPage = returnSubPageAfterArticleReader
+                                            returnSubPageAfterArticleReader = null
+                                        } else {
+                                            subPage = null
+                                        }
+                                    },
+                                )
+                            }
+                        }
+
+                        is SubPage.ZhihuWebReader -> ZhihuWebReaderScreen(
+                            url = target.url,
+                            title = target.title,
+                            onBack = {
+                                if (target.returnTo != null) {
+                                    subPage = target.returnTo
+                                } else if (returnSubPageAfterArticleReader != null) {
+                                    subPage = returnSubPageAfterArticleReader
+                                    returnSubPageAfterArticleReader = null
+                                } else {
+                                    subPage = null
+                                }
+                            },
+                        )
+
                         is SubPage.ArticleReader -> BiliArticleReaderScreen(
                             article = target.article,
                             biliApi = app.biliApi,
@@ -2760,7 +3588,12 @@ private fun BiliPureRootShell(
                             scrollToCommentsInitially = target.scrollToComments,
                             onArticleUpdated = { updated ->
                                 articleItems = articleItems.map { if (it.id == updated.id) updated else it }
-                                dedicatedArticleSearchResults = dedicatedArticleSearchResults.map { if (it.id == updated.id) updated else it }
+                                unifiedFeedItems = unifiedFeedItems.map { fi ->
+                                    if (fi.biliExtra?.id == updated.id) fi.copy(likeCount = updated.likeCount, biliExtra = updated) else fi
+                                }
+                                dedicatedFeedSearchResults = dedicatedFeedSearchResults.map { fi ->
+                                    if (fi.biliExtra?.id == updated.id) fi.copy(likeCount = updated.likeCount, biliExtra = updated) else fi
+                                }
                             },
                             onOpenAuthorProfile = { mid ->
                                 returnSubPageAfterArtist = target
@@ -2848,7 +3681,11 @@ private fun BiliPureRootShell(
                                 if (page == 0) {
                                     BiliArticleColumnScreen(
                                         selectedTopic = articleTopic,
-                                        articles = articleItems,
+                                        biliArticles = articleItems,
+                                        otherFeedItems = unifiedFeedItems,
+                                        selectedOtherPlatform = selectedOtherPlatform,
+                                        enabledPlatformIds = enabledFeedPlatforms,
+                                        sourceStatuses = feedSourceStatuses,
                                         summaryHint = articleSummaryHint,
                                         usedAi = articleUsedAi,
                                         isLoading = isArticlesLoading,
@@ -2864,11 +3701,17 @@ private fun BiliPureRootShell(
                                         onClearSearch = {
                                             articleSearchInput = ""
                                             if (activeArticleSearch.isNotBlank()) {
-                                                loadArticleColumn(topic = articleTopic, clearCurrent = true)
+                                                loadUnifiedFeed(topic = articleTopic, forceRefresh = false, clearCurrent = false)
                                             }
                                         },
                                         onOpenSearch = {
                                             clearDedicatedArticleSearch()
+                                            // Context-aware search scope: Bilibili channels -> Bilibili only; 其他 -> 综合 or selected third-party platform!
+                                            dedicatedFeedSearchPlatform = if (articleTopic == ArticleTopicTab.OTHER) {
+                                                selectedOtherPlatform
+                                            } else {
+                                                FeedPlatform.BILIBILI
+                                            }
                                             returnSubPageAfterArticleReader = null
                                             subPage = SubPage.ArticleSearch()
                                         },
@@ -2876,130 +3719,159 @@ private fun BiliPureRootShell(
                                             returnSubPageAfterMyProfile = null
                                             subPage = SubPage.MyBiliProfile
                                         },
+                                        onOpenAuthorProfile = { mid ->
+                                            if (mid > 0L) {
+                                                returnSubPageAfterArtist = null
+                                                subPage = SubPage.Artist(mid)
+                                            }
+                                        },
+                                        onOpenSourceManager = {
+                                            openFeedSourceManagerOnSettings = true
+                                            refreshFeedSourceStatuses()
+                                            subPage = SubPage.Settings
+                                        },
+                                        onOpenLocalBookmarks = {
+                                            showLocalFeedBookmarksSheet = true
+                                        },
+                                        onSelectOtherPlatform = { plat ->
+                                            app.preferences.setOtherChannelPlatformId(plat?.id.orEmpty())
+                                            loadUnifiedFeed(topic = ArticleTopicTab.OTHER, forceRefresh = false, clearCurrent = false)
+                                        },
                                         onSelectTopic = { tab ->
                                             articleSearchInput = ""
-                                            loadArticleColumn(topic = tab, clearCurrent = true)
+                                            loadUnifiedFeed(topic = tab, forceRefresh = false, clearCurrent = false)
                                         },
                                         onRefresh = {
                                             if (activeArticleSearch.isNotBlank()) {
                                                 searchArticleColumn(activeArticleSearch)
                                             } else {
-                                                loadArticleColumn(
+                                                loadUnifiedFeed(
                                                     topic = articleTopic,
+                                                    forceRefresh = true,
                                                     clearCurrent = false,
-                                                    advanceCursor = true,
                                                 )
                                             }
                                         },
-                                        onLoadMore = { loadMoreArticleColumn() },
-                                        onOpenArticle = { item ->
+                                        onLoadMore = { loadMoreUnifiedFeed() },
+                                        onOpenBiliArticle = { bili ->
                                             app.recommendationEngine.recordBehavior(
                                                 type = RecContentType.ARTICLE,
-                                                contentId = item.canonicalRecId,
+                                                contentId = bili.canonicalRecId,
                                                 behavior = RecBehaviorType.CLICK,
-                                                title = item.title,
-                                                authorMid = item.authorMid,
-                                                category = item.categoryName.ifBlank { articleTopic.label },
-                                                secondaryId = item.secondaryRecId,
-                                                coverUrl = item.coverUrl,
-                                                tags = item.tags,
+                                                title = bili.title,
+                                                authorMid = bili.authorMid,
+                                                category = articleTopic.id,
+                                                secondaryId = bili.secondaryRecId,
+                                                coverUrl = bili.coverUrl,
                                             )
                                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                                app.contentReserveManager.onArticleOpened(articleTopic, item)
+                                                app.contentReserveManager.onArticleOpened(articleTopic, bili)
                                             }
-                                            subPage = SubPage.ArticleReader(item, scrollToComments = false)
+                                            subPage = SubPage.ArticleReader(bili, scrollToComments = false)
                                         },
-                                        onOpenArticleComments = { item ->
+                                        onOpenBiliComments = { bili ->
                                             app.recommendationEngine.recordBehavior(
                                                 type = RecContentType.ARTICLE,
-                                                contentId = item.canonicalRecId,
+                                                contentId = bili.canonicalRecId,
                                                 behavior = RecBehaviorType.OPEN_COMMENTS,
-                                                title = item.title,
-                                                authorMid = item.authorMid,
-                                                category = item.categoryName.ifBlank { articleTopic.label },
-                                                secondaryId = item.secondaryRecId,
-                                                coverUrl = item.coverUrl,
-                                                tags = item.tags,
+                                                title = bili.title,
+                                                authorMid = bili.authorMid,
+                                                category = articleTopic.id,
+                                                secondaryId = bili.secondaryRecId,
+                                                coverUrl = bili.coverUrl,
                                             )
                                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                                app.contentReserveManager.onArticleOpened(articleTopic, item)
+                                                app.contentReserveManager.onArticleOpened(articleTopic, bili)
                                             }
-                                            subPage = SubPage.ArticleReader(item, scrollToComments = true)
+                                            subPage = SubPage.ArticleReader(bili, scrollToComments = true)
                                         },
-                                        onToggleArticleLike = { item -> toggleFeedArticleLike(item) },
-                                        onArticleGenuineExposure = { item ->
-                                            app.recommendationEngine.recordGenuineExposure(
-                                                type = RecContentType.ARTICLE,
-                                                contentId = item.canonicalRecId,
-                                                title = item.title,
-                                                authorMid = item.authorMid,
-                                                category = item.categoryName.ifBlank { articleTopic.label },
-                                                secondaryId = item.secondaryRecId,
-                                                coverUrl = item.coverUrl,
-                                            )
+                                        onToggleBiliLike = { bili -> toggleFeedArticleLike(bili) },
+                                        onBiliGenuineExposure = { bili ->
                                             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                                app.contentReserveManager.onArticleGenuineExposure(articleTopic, item)
+                                                app.contentReserveManager.onArticleGenuineExposure(articleTopic, bili)
                                             }
                                         },
-                                        onArticleDwell3s = { item ->
+                                        onBiliDwell3s = { bili ->
                                             app.recommendationEngine.recordBehavior(
                                                 type = RecContentType.ARTICLE,
-                                                contentId = item.canonicalRecId,
+                                                contentId = bili.canonicalRecId,
                                                 behavior = RecBehaviorType.DWELL_3S,
-                                                title = item.title,
-                                                authorMid = item.authorMid,
-                                                category = item.categoryName.ifBlank { articleTopic.label },
-                                                secondaryId = item.secondaryRecId,
-                                                coverUrl = item.coverUrl,
+                                                title = bili.title,
+                                                authorMid = bili.authorMid,
+                                                category = articleTopic.id,
                                                 dwellMs = RecommendationConfig.DWELL_POSITIVE_DURATION_MS,
-                                                tags = item.tags,
                                             )
                                         },
-                                        onArticleFastSwipe = { item ->
+                                        onBiliFastSwipe = { bili ->
                                             app.recommendationEngine.recordBehavior(
                                                 type = RecContentType.ARTICLE,
-                                                contentId = item.canonicalRecId,
+                                                contentId = bili.canonicalRecId,
                                                 behavior = RecBehaviorType.FAST_SWIPE,
-                                                title = item.title,
-                                                authorMid = item.authorMid,
-                                                category = item.categoryName.ifBlank { articleTopic.label },
-                                                secondaryId = item.secondaryRecId,
-                                                coverUrl = item.coverUrl,
-                                                tags = item.tags,
+                                                title = bili.title,
+                                                authorMid = bili.authorMid,
+                                                category = articleTopic.id,
                                             )
                                         },
-                                        onSubmitArticleFeedback = { item, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw ->
-                                            app.aiMusicService.invalidateColumnPrefetch()
-                                            if (hideCard) {
-                                                app.recommendationEngine.recordBehavior(
-                                                    type = RecContentType.ARTICLE,
-                                                    contentId = item.canonicalRecId,
-                                                    behavior = RecBehaviorType.DISLIKE,
-                                                    title = item.title,
-                                                    authorMid = item.authorMid,
-                                                    category = item.categoryName.ifBlank { articleTopic.label },
-                                                    secondaryId = item.secondaryRecId,
-                                                    coverUrl = item.coverUrl,
-                                                    tags = item.tags,
-                                                )
-                                            }
-                                            app.preferences.applyArticleFeedback(
-                                                hideArticleId = if (hideCard) item.id else null,
-                                                addLikedTags = likedTags,
-                                                addLikedAuthors = likedAuthors,
-                                                addDislikedTags = dislikedTags,
-                                                addDislikedAuthors = dislikedAuthors,
-                                                addDislikedReasons = reasons,
-                                                addMutedKeyword = mutedKw,
+                                        onSubmitBiliFeedback = { bili, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw ->
+                                            val asFeed = FeedItem.fromBilibiliArticle(bili, defaultTopic = articleTopic)
+                                            applyUnifiedFeedFeedback(
+                                                item = asFeed,
+                                                hideCard = hideCard,
+                                                likedTags = likedTags,
+                                                likedAuthors = likedAuthors,
+                                                dislikedTags = dislikedTags,
+                                                dislikedAuthors = dislikedAuthors,
+                                                reasons = reasons,
+                                                mutedKw = mutedKw,
+                                                reducePlatform = null,
+                                                disablePlatform = null,
                                             )
-                                            // Immediately refill the 45-post reservoir using the new AI preferences
-                                            scheduleArticlePrefetch(articleTopic, articlePage + 1, articleDynamicOffset)
                                             if (hideCard) {
-                                                articleItems = articleItems.filterNot { it.id == item.id }
-                                                Toast.makeText(context, "已反馈给 AI，将减少类似内容推荐", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                Toast.makeText(context, "已记住你的喜好，AI 将多推荐此类图文", Toast.LENGTH_SHORT).show()
+                                                biliTopicMemoryCache[articleTopic] = articleItems
                                             }
+                                        },
+                                        onOpenFeedItem = { feedItem ->
+                                            app.feedAggregator.recordBehavior(feedItem, RecBehaviorType.CLICK)
+                                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                app.feedAggregator.recordGenuineExposure(feedItem, viewed = true)
+                                            }
+                                            if (feedItem.platform == FeedPlatform.ZHIHU && feedItem.originalUrl.isNotBlank()) {
+                                                when (zhihuReadingMode) {
+                                                    com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.NATIVE_FIRST ->
+                                                        subPage = SubPage.ExternalFeedReader(feedItem)
+                                                    com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.IN_APP_WEB_FIRST ->
+                                                        subPage = SubPage.ZhihuWebReader(feedItem.originalUrl, feedItem.title)
+                                                    com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.EXTERNAL_BROWSER ->
+                                                        openExternalUrlInCustomTab(context, feedItem.originalUrl)
+                                                    com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.ZHIHU_APP ->
+                                                        openZhihuUrlPreferringApp(context, feedItem.originalUrl)
+                                                }
+                                            } else {
+                                                subPage = SubPage.ExternalFeedReader(feedItem)
+                                            }
+                                        },
+                                        onOpenFeedComments = { feedItem ->
+                                            app.feedAggregator.recordBehavior(feedItem, RecBehaviorType.OPEN_COMMENTS)
+                                            subPage = SubPage.ExternalFeedReader(feedItem)
+                                        },
+                                        onToggleFeedLike = { feedItem ->
+                                            feedItem.biliExtra?.let { toggleFeedArticleLike(it) }
+                                        },
+                                        onToggleFeedBookmark = { feedItem -> toggleUnifiedFeedBookmark(feedItem) },
+                                        onOpenAnimeHub = { app.kazumiCompanionManager.onAnimeEntryClicked(context) },
+                                        onFeedGenuineExposure = { feedItem ->
+                                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                app.feedAggregator.recordGenuineExposure(feedItem, viewed = false)
+                                            }
+                                        },
+                                        onFeedDwell3s = { feedItem ->
+                                            app.feedAggregator.recordBehavior(feedItem, RecBehaviorType.DWELL_3S, RecommendationConfig.DWELL_POSITIVE_DURATION_MS)
+                                        },
+                                        onFeedFastSwipe = { feedItem ->
+                                            app.feedAggregator.recordBehavior(feedItem, RecBehaviorType.FAST_SWIPE)
+                                        },
+                                        onSubmitFeedFeedback = { item, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw, reducePlat, disablePlat ->
+                                            applyUnifiedFeedFeedback(item, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw, reducePlat, disablePlat)
                                         },
                                         onRemoveFeedbackItem = { likedTag, dislikedTag, dislikedAuthor, mutedKw ->
                                             app.aiMusicService.invalidateColumnPrefetch()
@@ -3014,6 +3886,7 @@ private fun BiliPureRootShell(
                                             app.aiMusicService.invalidateColumnPrefetch()
                                             app.preferences.clearArticleFeedback()
                                         },
+                                        onScrollTopChanged = { atTop -> articleFeedAtTop = atTop },
                                         onOpenDeepSeekConfig = { showDeepSeekConfig = true },
                                         onSwipeBackToHome = {
                                             scope.launch { homePagerState.animateScrollToPage(1) }
@@ -3075,6 +3948,7 @@ private fun BiliPureRootShell(
                                         onRefreshInstrumental = { refreshInstrumentalBatch() },
                                         onRefreshChinese = { refreshChineseBatch() },
                                         onOpenAiMatch = { subPage = SubPage.AiMatch },
+                                        onOpenNovel = { subPage = SubPage.Novel },
                                         onOpenSearch = { subPage = SubPage.Search },
                                         onOpenCuratedPlaylist = { card -> subPage = SubPage.CuratedPlaylist(card) },
                                         onPlayCuratedPlaylist = { card ->
@@ -3226,28 +4100,11 @@ private fun BiliPureRootShell(
                             },
                         )
 
-                        MainTab.SETTINGS -> SettingsScreen(
-                            currentTheme = themeId,
-                            currentLanguage = language,
-                            currentPlayerStyle = playerStyle,
+                        MainTab.SETTINGS -> BoundSettingsScreen(
+                            app = app,
                             currentUser = currentUser,
                             isDeepSeekConfigured = isDeepSeekConfigured,
                             deepSeekModelLabel = deepSeekModelDisplayLabel,
-                            preferredQuality = preferredQuality,
-                            autoPlayNext = autoPlayNext,
-                            cleanTitleEnabled = cleanTitleEnabled,
-                            volumeHapticEnabled = volumeHapticEnabled,
-                            seekHapticEnabled = seekHapticEnabled,
-                            ambientBgEnabled = ambientBgEnabled,
-                            glassEffectEnabled = glassEffectEnabled,
-                            splashDurationMs = splashDurationMs,
-                            splashCustomImagePath = splashCustomImagePath,
-                            splashCustomSlogan = splashCustomSlogan,
-                            splashShowLogo = splashShowLogo,
-                            splashShowSlogan = splashShowSlogan,
-                            splashHapticEnabled = splashHapticEnabled,
-                            showLyricTranslation = showLyricTranslation,
-                            autoAiLyrics = autoAiLyrics,
                             eqEnabled = playbackState.eqEnabled,
                             eqPreset = playbackState.eqPreset,
                             sleepTimerRemainingSec = playbackState.sleepTimerRemainingSec,
@@ -3255,106 +4112,28 @@ private fun BiliPureRootShell(
                             offlineCount = cachedMusicTracks.size,
                             streamCacheBytes = streamCacheStats.totalBytes,
                             streamCacheCount = streamCacheStats.trackCount,
-                            streamCacheLimitMb = streamCacheLimitMb,
                             historyCount = history.size,
                             aiTasteSummary = aiTasteSummary,
                             isAiCurating = isAiCurating,
+                            reserveCacheBytes = reserveInventory.estimatedStorageBytes,
+                            reserveCacheSummary = reserveCacheSummaryText,
+                            feedSourceStatuses = feedSourceStatuses,
+                            openFeedSourceManagerInitially = openFeedSourceManagerOnSettings,
+                            currentVersionDisplay = currentVersionDisplay,
+                            updateAvailableVersion = latestDiscoveredUpdate?.versionName,
                             bottomContentPadding = bottomBarClearance,
                             onOpenThemeSwitcher = { showThemeSwitcher = true },
-                            onSelectLanguage = { app.preferences.setLanguage(it) },
-                            onSelectPlayerStyle = { app.preferences.setPlayerStyle(it) },
-                            onSelectQuality = { q ->
-                                app.preferences.setAudioQuality(q)
-                                app.playerController.reloadCurrentStreamForQualityChange()
-                            },
-                            onToggleAutoPlayNext = { app.preferences.setAutoPlayNext(it) },
-                            onToggleCleanTitle = { app.preferences.setCleanTitleEnabled(it) },
-                            onToggleVolumeHaptic = { app.preferences.setVolumeHapticEnabled(it) },
-                            onToggleSeekHaptic = { app.preferences.setSeekHapticEnabled(it) },
-                            onToggleAmbientBg = { app.preferences.setAmbientBgEnabled(it) },
-                            onToggleGlassEffect = { app.preferences.setGlassEffectEnabled(it) },
-                            onUpdateSplashDuration = { app.preferences.setSplashDurationMs(it) },
-                            onUpdateSplashImagePath = { app.preferences.setSplashCustomImagePath(it) },
-                            onUpdateSplashSlogan = { app.preferences.setSplashCustomSlogan(it) },
-                            onToggleSplashShowLogo = { app.preferences.setSplashShowLogo(it) },
-                            onToggleSplashShowSlogan = { app.preferences.setSplashShowSlogan(it) },
-                            onToggleSplashHaptic = { app.preferences.setSplashHapticEnabled(it) },
                             onPreviewSplash = onRequestPreviewSplash,
-                            onToggleLyricTranslation = { app.playerController.setLyricTranslationEnabled(it) },
-                            onToggleAutoAiLyrics = { app.preferences.setAutoAiLyrics(it) },
                             onOpenDeepSeekConfig = { showDeepSeekConfig = true },
                             onOpenEqualizer = { showEqualizer = true },
                             onOpenSleepTimer = { showSleepTimer = true },
                             onOpenOffline = { subPage = SubPage.Offline },
                             onRebuildTasteProfile = { runHomeAiCuration(selectedHomeMood, userTriggered = true) },
                             onOpenQrLogin = { showQrLogin = true },
-                            onLogout = {
-                                scope.launch {
-                                    app.passportService.logout()
-                                    currentUser = null
-                                    biliFavFolders = emptyList()
-                                    followings = emptyList()
-            followers = emptyList()
-                                    Toast.makeText(context, "已退出 B 站账号登录", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            onClearOfflineCache = { app.libraryRepository.clearAllOffline() },
-                            onUpdateStreamCacheLimitMb = { app.preferences.setStreamCacheLimitMb(it) },
-                            onClearStreamCache = { app.streamCacheManager.clearAllCache() },
-                            onClearLyricsCache = { app.lyricsRepository.clearCache() },
-                            onClearHistory = { app.libraryRepository.clearHistory() },
-                            onClearSearchHistory = {
-                            app.preferences.clearSearchHistory()
-                            app.preferences.clearArticleSearchHistory()
-                            app.preferences.clearVideoSearchHistory()
-                        },
-                            smartPreloadEnabled = smartPreloadEnabled,
-                            backgroundPreloadEnabled = backgroundPreloadEnabled,
-                            preloadWifiOnly = preloadWifiOnly,
-                            preloadPauseOnLowBattery = preloadPauseOnLowBattery,
-                            backgroundPreloadIntervalHours = backgroundPreloadIntervalHours,
-                            reserveCacheBytes = reserveInventory.estimatedStorageBytes,
-                            reserveCacheSummary = reserveCacheSummaryText,
-                            onToggleSmartPreload = { enabled ->
-                                app.preferences.setSmartPreloadEnabled(enabled)
-                                app.syncBackgroundPreloadWork()
-                            },
-                            onToggleBackgroundPreload = { enabled ->
-                                app.preferences.setBackgroundPreloadEnabled(enabled)
-                                app.syncBackgroundPreloadWork()
-                            },
-                            onTogglePreloadWifiOnly = { enabled ->
-                                app.preferences.setPreloadWifiOnly(enabled)
-                                app.syncBackgroundPreloadWork()
-                            },
-                            onTogglePreloadLowBattery = { enabled ->
-                                app.preferences.setPreloadPauseOnLowBattery(enabled)
-                                app.syncBackgroundPreloadWork()
-                            },
-                            onSelectBackgroundPreloadIntervalHours = { hours ->
-                                app.preferences.setBackgroundPreloadIntervalHours(hours)
-                                app.syncBackgroundPreloadWork()
-                            },
+                            onLogout = { performBiliLogout() },
                             onRefreshReserveStats = { refreshReserveInventoryStats() },
-                            onClearReserveCache = {
-                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                                    app.contentReserveManager.clearRecommendationReserveCache()
-                                    refreshReserveInventoryStats()
-                                }
-                            },
-                            currentVersionDisplay = currentVersionDisplay,
-                            updateAvailableVersion = latestDiscoveredUpdate?.versionName,
-                            isInAppUpdateEnabled = app.appUpdateManager.isInAppUpdateEnabled,
-                            autoUpdateCheckEnabled = autoUpdateCheckEnabled,
-                            updateSourcePreference = updateSourcePreference,
-                            updatePackageVariant = updatePackageVariant,
-                            ignoredUpdateVersionCode = ignoredUpdateVersionCode,
-                            onToggleAutoUpdateCheck = { app.preferences.setAutoUpdateCheckEnabled(it) },
-                            onSelectUpdateSource = { app.preferences.setUpdateSourcePreference(it) },
-                            onSelectUpdateVariant = { app.preferences.setUpdatePackageVariant(it) },
-                            onClearIgnoredUpdateVersion = { app.appUpdateManager.clearIgnoredVersion() },
-                            onOpenGitHubReleasesPage = { app.appUpdateManager.openReleasesPage(context) },
-                            onCheckForUpdate = { app.appUpdateManager.checkForUpdateManually() },
+                            onRefreshFeedSourceStatuses = { refreshFeedSourceStatuses() },
+                            onReloadUnifiedFeed = { loadUnifiedFeed(topic = articleTopic, forceRefresh = false, clearCurrent = true) },
                         )
                     }
                 }
@@ -3414,7 +4193,7 @@ private fun BiliPureRootShell(
                     )
                 }
             }
-            if (subPage != null && subPage != SubPage.Settings && subPage != SubPage.Search && subPage !is SubPage.ArticleSearch && subPage !is SubPage.ArticleReader && subPage != SubPage.LittleTv && subPage != SubPage.LittleTvSearch && subPage != SubPage.MyBiliProfile && subPage !is SubPage.LittleTvPlayer && playbackState.currentTrack != null) {
+            if (subPage != null && subPage != SubPage.Settings && subPage != SubPage.Search && subPage !is SubPage.ArticleSearch && subPage !is SubPage.ArticleReader && subPage != SubPage.LittleTv && subPage != SubPage.LittleTvSearch && subPage != SubPage.LiveSearch && subPage != SubPage.Novel && subPage != SubPage.MyBiliProfile && subPage !is SubPage.LittleTvPlayer && subPage !is SubPage.LivePlayer && playbackState.currentTrack != null) {
                 // Subpages (AI Match, Collections): centered compact pure-white Mini Player pill only (hidden on Search & Settings!)
                 Box(
                     modifier = Modifier
@@ -3528,6 +4307,7 @@ private fun BiliPureRootShell(
         if (showSplash) {
             MajorSplashOverlay(
                 durationMs = splashDurationMs,
+                builtInPreset = activeBuiltInSplashPreset,
                 customImagePath = splashCustomImagePath,
                 customSlogan = splashCustomSlogan,
                 showLogoOnCustom = splashShowLogo,
@@ -3784,6 +4564,30 @@ private fun BiliPureRootShell(
                     }
                 }
             },
+        )
+    }
+
+    if (showLocalFeedBookmarksSheet) {
+        LocalFeedBookmarksSheet(
+            feedAggregator = app.feedAggregator,
+            onOpenItem = { bm ->
+                if (bm.platform == FeedPlatform.ZHIHU && bm.originalUrl.isNotBlank()) {
+                    when (zhihuReadingMode) {
+                        com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.NATIVE_FIRST ->
+                            subPage = SubPage.ExternalFeedReader(bm)
+                        com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.IN_APP_WEB_FIRST ->
+                            subPage = SubPage.ZhihuWebReader(bm.originalUrl, bm.title)
+                        com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.EXTERNAL_BROWSER ->
+                            openExternalUrlInCustomTab(context, bm.originalUrl)
+                        com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.ZHIHU_APP ->
+                            openZhihuUrlPreferringApp(context, bm.originalUrl)
+                    }
+                } else {
+                    subPage = SubPage.ExternalFeedReader(bm)
+                }
+            },
+            onBookmarkToggled = { bm -> toggleUnifiedFeedBookmark(bm) },
+            onDismiss = { showLocalFeedBookmarksSheet = false },
         )
     }
 

@@ -261,6 +261,15 @@ fun AppUpdateDialogHost(
                                 color = palette.textMuted,
                             )
                         }
+
+                        if (!state.isOfficialReleaseBuild) {
+                            Text(
+                                text = "提示：当前运行本地测试包，点击「立即更新」将下载官方正式版（${UpdateConstants.OFFICIAL_PACKAGE_NAME}）并独立安装，不会影响当前测试版数据。",
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                                color = palette.textMuted,
+                            )
+                        }
                     }
                 },
                 dismissButton = {
@@ -491,7 +500,11 @@ fun AppUpdateDialogHost(
                 },
                 text = {
                     Text(
-                        text = "MikuMiku v${state.update.versionName}（${state.activeVariant.labelZh}）已通过 SHA-256 与官方正式签名校验。请在系统安装器中确认覆盖更新，原有歌单、收藏、历史与登录状态都会完整保留。",
+                        text = if (state.isOfficialReleaseBuild) {
+                            "MikuMiku v${state.update.versionName}（${state.activeVariant.labelZh}）已通过 SHA-256 与官方正式签名校验。请在系统安装器中确认覆盖更新，原有歌单、收藏、历史与登录状态都会完整保留。"
+                        } else {
+                            "MikuMiku v${state.update.versionName}（${state.activeVariant.labelZh}）已通过 SHA-256 与官方正式签名校验。当前为测试版环境，系统安装器将安装官方正式版，不会清除测试版原有数据。"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         lineHeight = 20.sp,
                         color = palette.textSecondary,
@@ -527,11 +540,25 @@ fun AppUpdateDialogHost(
                 title = { Text("已是最新版本", style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)) },
                 text = {
                     Text(
-                        text = "当前已安装最新正式版 MikuMiku v${state.currentVersionName}（构建号 ${state.currentVersionCode}）。\n检查线路：${state.resolvedViaRoute.displayLabel}",
+                        text = if (state.isOfficialReleaseBuild) {
+                            "当前已安装最新正式版 MikuMiku v${state.currentVersionName}（构建号 ${state.currentVersionCode}）。\n检查线路：${state.resolvedViaRoute.displayLabel}"
+                        } else {
+                            "当前版本 MikuMiku v${state.currentVersionName}（构建号 ${state.currentVersionCode}）已与远端最新正式版 v${state.latestVersionName} 同步。\n检查线路：${state.resolvedViaRoute.displayLabel}"
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         lineHeight = 20.sp,
                         color = palette.textSecondary,
                     )
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenReleasesPage(UpdateConstants.RELEASES_PAGE_URL)
+                        }
+                    ) {
+                        Text("查看发布页", color = palette.textSecondary)
+                    }
                 },
                 confirmButton = {
                     TextButton(onClick = onDismiss) {

@@ -380,7 +380,7 @@ class SmartContentReserveTest {
 
     @Test
     fun clearReserveCacheEmptiesOnlyReserveTablesAndSchemaIsV4() {
-        assertEquals(4, BiliPureDatabase.DB_VERSION)
+        assertTrue(BiliPureDatabase.DB_VERSION >= 4)
         val (mgr, _) = createHarness()
         mgr.ingestArticles(ArticleTopicTab.ALL, (1..30).map { makeArticle(it) })
         mgr.ingestVideos(LittleTvTab.HOME, (1..30).map { makeVideo(it) })

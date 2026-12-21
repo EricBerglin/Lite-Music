@@ -126,6 +126,15 @@ class AppPreferences(context: Context) {
     private val _splashHapticEnabled = MutableStateFlow(prefs.getBoolean(KEY_SPLASH_HAPTIC, true))
     val splashHapticEnabled: StateFlow<Boolean> = _splashHapticEnabled.asStateFlow()
 
+    private val _splashBuiltInMode = MutableStateFlow(
+        prefs.getString(KEY_SPLASH_BUILTIN_MODE, DEFAULT_SPLASH_BUILTIN_MODE).orEmpty()
+            .ifBlank { DEFAULT_SPLASH_BUILTIN_MODE }
+    )
+    val splashBuiltInMode: StateFlow<String> = _splashBuiltInMode.asStateFlow()
+
+    private val _splashRotationIndex = MutableStateFlow(prefs.getInt(KEY_SPLASH_ROTATION_INDEX, 0).coerceAtLeast(0))
+    val splashRotationIndex: StateFlow<Int> = _splashRotationIndex.asStateFlow()
+
     private val _playMode = MutableStateFlow(
         PlayMode.entries.getOrElse(prefs.getInt(KEY_PLAY_MODE, 0)) { PlayMode.SEQUENCE }
     )
@@ -202,6 +211,55 @@ class AppPreferences(context: Context) {
         sanitizePreloadIntervalHours(prefs.getInt(KEY_BG_PRELOAD_INTERVAL_HOURS, DEFAULT_BG_PRELOAD_INTERVAL_HOURS))
     )
     val backgroundPreloadIntervalHours: StateFlow<Int> = _backgroundPreloadIntervalHours.asStateFlow()
+
+    // Multi-platform Graphic Feed settings
+    private val _enabledFeedPlatforms = MutableStateFlow(loadEnabledFeedPlatforms())
+    val enabledFeedPlatforms: StateFlow<Set<String>> = _enabledFeedPlatforms.asStateFlow()
+
+    // Empty set = "All enabled platforms"; non-empty = specific filtered platform subset
+    private val _selectedFeedFilterPlatforms = MutableStateFlow(loadSelectedFeedFilterPlatforms())
+    val selectedFeedFilterPlatforms: StateFlow<Set<String>> = _selectedFeedFilterPlatforms.asStateFlow()
+
+    // Last selected platform inside the dedicated 「其他」 third-party channel ("" = 综合)
+    private val _otherChannelPlatformId = MutableStateFlow(prefs.getString(KEY_OTHER_CHANNEL_PLATFORM_ID, "").orEmpty())
+    val otherChannelPlatformId: StateFlow<String> = _otherChannelPlatformId.asStateFlow()
+
+    // Optional user-configured Zhihu Open Platform Access Secret (NEVER hardcoded!)
+    private val _zhihuAccessSecret = MutableStateFlow(prefs.getString(KEY_ZHIHU_ACCESS_SECRET, "").orEmpty())
+    val zhihuAccessSecret: StateFlow<String> = _zhihuAccessSecret.asStateFlow()
+
+    private val _zhihuHotEnabled = MutableStateFlow(prefs.getBoolean(KEY_ZHIHU_HOT_ENABLED, true))
+    val zhihuHotEnabled: StateFlow<Boolean> = _zhihuHotEnabled.asStateFlow()
+
+    private val _zhihuDailyEnabled = MutableStateFlow(prefs.getBoolean(KEY_ZHIHU_DAILY_ENABLED, true))
+    val zhihuDailyEnabled: StateFlow<Boolean> = _zhihuDailyEnabled.asStateFlow()
+
+    private val _zhihuOfficialApiEnabled = MutableStateFlow(prefs.getBoolean(KEY_ZHIHU_OFFICIAL_API_ENABLED, false))
+    val zhihuOfficialApiEnabled: StateFlow<Boolean> = _zhihuOfficialApiEnabled.asStateFlow()
+
+    private val _zhihuCustomRssHubUrl = MutableStateFlow(prefs.getString(KEY_ZHIHU_CUSTOM_RSSHUB_URL, "").orEmpty())
+    val zhihuCustomRssHubUrl: StateFlow<String> = _zhihuCustomRssHubUrl.asStateFlow()
+
+    private val _zhihuReadingMode = MutableStateFlow(
+        com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.fromId(
+            prefs.getString(KEY_ZHIHU_READING_MODE, com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.NATIVE_FIRST.id)
+        )
+    )
+    val zhihuReadingMode: StateFlow<com.bilipure.music.core.feed.zhihu.ZhihuReadingMode> = _zhihuReadingMode.asStateFlow()
+
+    private val _zhihuAutoOpenWebOnSummary = MutableStateFlow(prefs.getBoolean(KEY_ZHIHU_AUTO_OPEN_WEB_ON_SUMMARY, false))
+    val zhihuAutoOpenWebOnSummary: StateFlow<Boolean> = _zhihuAutoOpenWebOnSummary.asStateFlow()
+
+    // Live Streaming Preferences (isolated from video & graphic search/danmaku)
+    private val _liveSearchHistory = MutableStateFlow(loadLiveSearchHistory())
+    val liveSearchHistory: StateFlow<List<String>> = _liveSearchHistory.asStateFlow()
+
+    private val _liveDanmakuConfig = MutableStateFlow(loadLiveDanmakuConfig())
+    val liveDanmakuConfig: StateFlow<com.bilipure.music.core.live.LiveDanmakuConfig> = _liveDanmakuConfig.asStateFlow()
+
+    // Novel Reader Preferences (isolated typography, theme, TTS, and background update settings)
+    private val _novelReaderConfig = MutableStateFlow(loadNovelReaderConfig())
+    val novelReaderConfig: StateFlow<com.bilipure.music.core.novel.NovelReaderConfig> = _novelReaderConfig.asStateFlow()
 
     // In-App Self-Update Preferences
     private val _autoUpdateCheckEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_UPDATE_CHECK_ENABLED, true))
@@ -342,6 +400,25 @@ class AppPreferences(context: Context) {
     fun setSplashHapticEnabled(enabled: Boolean) {
         _splashHapticEnabled.value = enabled
         prefs.edit().putBoolean(KEY_SPLASH_HAPTIC, enabled).apply()
+    }
+
+    fun setSplashBuiltInMode(mode: String) {
+        val clean = mode.trim().ifBlank { DEFAULT_SPLASH_BUILTIN_MODE }
+        _splashBuiltInMode.value = clean
+        prefs.edit().putString(KEY_SPLASH_BUILTIN_MODE, clean).apply()
+    }
+
+    /**
+     * Atomically returns the current splash rotation index and advances the persisted pointer
+     * for the next launch / preview so all built-in splashes play in turn.
+     */
+    fun consumeNextSplashRotationIndex(total: Int): Int {
+        if (total <= 1) return 0
+        val current = prefs.getInt(KEY_SPLASH_ROTATION_INDEX, 0).let { ((it % total) + total) % total }
+        val next = (current + 1) % total
+        _splashRotationIndex.value = next
+        prefs.edit().putInt(KEY_SPLASH_ROTATION_INDEX, next).apply()
+        return current
     }
 
     fun setPlayMode(mode: PlayMode) {
@@ -551,12 +628,14 @@ class AppPreferences(context: Context) {
 
     fun applyArticleFeedback(
         hideArticleId: Long? = null,
+        hideGlobalId: String? = null,
         addLikedTags: List<String> = emptyList(),
         addLikedAuthors: List<String> = emptyList(),
         addDislikedTags: List<String> = emptyList(),
         addDislikedAuthors: List<String> = emptyList(),
         addDislikedReasons: List<String> = emptyList(),
         addMutedKeyword: String? = null,
+        addReducedPlatform: String? = null,
     ) {
         val cur = _articleFeedback.value
         val cleanLikedTags = addLikedTags.map { it.trim() }.filter { it.isNotBlank() }
@@ -565,6 +644,7 @@ class AppPreferences(context: Context) {
         val cleanDislikedAuthors = addDislikedAuthors.map { it.trim() }.filter { it.isNotBlank() }
         val cleanReasons = addDislikedReasons.map { it.trim() }.filter { it.isNotBlank() }
         val cleanKeyword = addMutedKeyword?.trim()?.take(20)?.takeIf { it.isNotBlank() }
+        val cleanReducedPlat = addReducedPlatform?.trim()?.takeIf { it.isNotBlank() }
 
         val newLikedTags = (cleanLikedTags + cur.likedTags.filterNot { it in cleanDislikedTags }).distinct().take(24)
         val newLikedAuthors = (cleanLikedAuthors + cur.likedAuthors.filterNot { it in cleanDislikedAuthors }).distinct().take(20)
@@ -573,6 +653,8 @@ class AppPreferences(context: Context) {
         val newReasons = (cleanReasons + cur.dislikedReasons).distinct().take(12)
         val newKeywords = (listOfNotNull(cleanKeyword) + cur.mutedKeywords).distinct().take(30)
         val newHidden = (listOfNotNull(hideArticleId) + cur.hiddenArticleIds).distinct().take(120)
+        val newHiddenGlobals = (listOfNotNull(hideGlobalId?.takeIf { it.isNotBlank() }) + cur.hiddenGlobalIds).distinct().take(240)
+        val newReducedPlatforms = (listOfNotNull(cleanReducedPlat) + cur.reducedPlatforms).distinct().take(8)
 
         persistArticleFeedback(
             ArticleFeedbackProfile(
@@ -583,6 +665,8 @@ class AppPreferences(context: Context) {
                 mutedKeywords = newKeywords,
                 dislikedReasons = newReasons,
                 hiddenArticleIds = newHidden,
+                hiddenGlobalIds = newHiddenGlobals,
+                reducedPlatforms = newReducedPlatforms,
             )
         )
     }
@@ -735,6 +819,166 @@ class AppPreferences(context: Context) {
         prefs.edit().putInt(KEY_BG_PRELOAD_INTERVAL_HOURS, clean).apply()
     }
 
+    private fun loadEnabledFeedPlatforms(): Set<String> {
+        val raw = prefs.getString(KEY_ENABLED_FEED_PLATFORMS, null)
+        if (raw.isNullOrBlank()) return com.bilipure.music.core.feed.FeedPlatform.allIds
+        val parsed = raw.split(',').map { it.trim() }.filter { it in com.bilipure.music.core.feed.FeedPlatform.allIds }.toSet()
+        return parsed.ifEmpty { setOf(com.bilipure.music.core.feed.FeedPlatform.BILIBILI.id) }
+    }
+
+    private fun loadSelectedFeedFilterPlatforms(): Set<String> {
+        val raw = prefs.getString(KEY_SELECTED_FEED_FILTER_PLATFORMS, null).orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return raw.split(',').map { it.trim() }.filter { it in com.bilipure.music.core.feed.FeedPlatform.allIds }.toSet()
+    }
+
+    fun setFeedPlatformEnabled(platformId: String, enabled: Boolean) {
+        val current = _enabledFeedPlatforms.value.toMutableSet()
+        if (enabled) {
+            current += platformId
+        } else if (current.size > 1) {
+            // Keep at least one source enabled so the feed can never become permanently empty
+            current -= platformId
+        }
+        _enabledFeedPlatforms.value = current
+        prefs.edit().putString(KEY_ENABLED_FEED_PLATFORMS, current.joinToString(",")).apply()
+        // Prune disabled platform from active filter subset
+        val filtered = _selectedFeedFilterPlatforms.value.intersect(current)
+        if (filtered != _selectedFeedFilterPlatforms.value) {
+            setSelectedFeedFilterPlatforms(filtered)
+        }
+    }
+
+    fun setSelectedFeedFilterPlatforms(platformIds: Set<String>) {
+        val clean = platformIds.intersect(_enabledFeedPlatforms.value)
+        _selectedFeedFilterPlatforms.value = clean
+        prefs.edit().putString(KEY_SELECTED_FEED_FILTER_PLATFORMS, clean.joinToString(",")).apply()
+    }
+
+    fun setOtherChannelPlatformId(platformId: String) {
+        val clean = platformId.trim().takeIf { it in com.bilipure.music.core.feed.FeedPlatform.thirdPartyIds }.orEmpty()
+        _otherChannelPlatformId.value = clean
+        prefs.edit().putString(KEY_OTHER_CHANNEL_PLATFORM_ID, clean).apply()
+    }
+
+    fun resetFeedPlatformDefaults() {
+        val all = com.bilipure.music.core.feed.FeedPlatform.allIds
+        _enabledFeedPlatforms.value = all
+        _selectedFeedFilterPlatforms.value = emptySet()
+        prefs.edit()
+            .putString(KEY_ENABLED_FEED_PLATFORMS, all.joinToString(","))
+            .remove(KEY_SELECTED_FEED_FILTER_PLATFORMS)
+            .apply()
+    }
+
+    fun setZhihuAccessSecret(secret: String) {
+        val clean = secret.trim()
+        _zhihuAccessSecret.value = clean
+        prefs.edit().putString(KEY_ZHIHU_ACCESS_SECRET, clean).apply()
+    }
+
+    fun setZhihuHotEnabled(enabled: Boolean) {
+        _zhihuHotEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_ZHIHU_HOT_ENABLED, enabled).apply()
+    }
+
+    fun setZhihuDailyEnabled(enabled: Boolean) {
+        _zhihuDailyEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_ZHIHU_DAILY_ENABLED, enabled).apply()
+    }
+
+    fun setZhihuOfficialApiEnabled(enabled: Boolean) {
+        _zhihuOfficialApiEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_ZHIHU_OFFICIAL_API_ENABLED, enabled).apply()
+    }
+
+    fun setZhihuCustomRssHubUrl(url: String) {
+        val clean = url.trim().trimEnd('/')
+        _zhihuCustomRssHubUrl.value = clean
+        prefs.edit().putString(KEY_ZHIHU_CUSTOM_RSSHUB_URL, clean).apply()
+    }
+
+    fun setZhihuReadingMode(mode: com.bilipure.music.core.feed.zhihu.ZhihuReadingMode) {
+        _zhihuReadingMode.value = mode
+        prefs.edit().putString(KEY_ZHIHU_READING_MODE, mode.id).apply()
+    }
+
+    fun setZhihuAutoOpenWebOnSummary(enabled: Boolean) {
+        _zhihuAutoOpenWebOnSummary.value = enabled
+        prefs.edit().putBoolean(KEY_ZHIHU_AUTO_OPEN_WEB_ON_SUMMARY, enabled).apply()
+    }
+
+    fun addLiveSearchQuery(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isBlank()) return
+        val updated = (listOf(trimmed) + _liveSearchHistory.value.filterNot { it.equals(trimmed, ignoreCase = true) })
+            .take(15)
+        _liveSearchHistory.value = updated
+        prefs.edit().putString(KEY_LIVE_SEARCH_HISTORY, json.encodeToString(updated)).apply()
+    }
+
+    fun removeLiveSearchQuery(query: String) {
+        val updated = _liveSearchHistory.value.filterNot { it == query }
+        _liveSearchHistory.value = updated
+        prefs.edit().putString(KEY_LIVE_SEARCH_HISTORY, json.encodeToString(updated)).apply()
+    }
+
+    fun clearLiveSearchHistory() {
+        _liveSearchHistory.value = emptyList()
+        prefs.edit().remove(KEY_LIVE_SEARCH_HISTORY).apply()
+    }
+
+    fun updateLiveDanmakuConfig(config: com.bilipure.music.core.live.LiveDanmakuConfig) {
+        val sanitized = config.copy(
+            areaFraction = config.areaFraction.coerceIn(0.25f, 1.0f),
+            fontScale = config.fontScale.coerceIn(0.65f, 1.5f),
+            opacity = config.opacity.coerceIn(0.15f, 1.0f),
+            speedMultiplier = config.speedMultiplier.coerceIn(0.5f, 2.0f),
+            maxActiveCount = config.maxActiveCount.coerceIn(10, 80),
+            blockedKeywords = config.blockedKeywords.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(30),
+        )
+        _liveDanmakuConfig.value = sanitized
+        prefs.edit().putString(KEY_LIVE_DANMAKU_CONFIG, json.encodeToString(sanitized)).apply()
+    }
+
+    private fun loadLiveSearchHistory(): List<String> {
+        val raw = prefs.getString(KEY_LIVE_SEARCH_HISTORY, null) ?: return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun loadLiveDanmakuConfig(): com.bilipure.music.core.live.LiveDanmakuConfig {
+        val raw = prefs.getString(KEY_LIVE_DANMAKU_CONFIG, null)
+            ?: return com.bilipure.music.core.live.LiveDanmakuConfig()
+        return runCatching {
+            json.decodeFromString<com.bilipure.music.core.live.LiveDanmakuConfig>(raw)
+        }.getOrDefault(com.bilipure.music.core.live.LiveDanmakuConfig())
+    }
+
+    fun updateNovelReaderConfig(config: com.bilipure.music.core.novel.NovelReaderConfig) {
+        val sanitized = config.copy(
+            fontSizeSp = config.fontSizeSp.coerceIn(12f, 34f),
+            lineHeightMultiplier = config.lineHeightMultiplier.coerceIn(1.2f, 2.5f),
+            paragraphSpacingDp = config.paragraphSpacingDp.coerceIn(2f, 32f),
+            letterSpacingEm = config.letterSpacingEm.coerceIn(0f, 0.25f),
+            firstLineIndentChars = config.firstLineIndentChars.coerceIn(0, 4),
+            paddingHorizontalDp = config.paddingHorizontalDp.coerceIn(8f, 48f),
+            ttsSpeechRate = config.ttsSpeechRate.coerceIn(0.5f, 2.5f),
+            ttsPitch = config.ttsPitch.coerceIn(0.5f, 1.8f),
+            updateIntervalHours = config.updateIntervalHours.coerceIn(1, 24),
+            maxCacheMb = config.maxCacheMb.coerceIn(20, 1024),
+        )
+        _novelReaderConfig.value = sanitized
+        prefs.edit().putString(KEY_NOVEL_READER_CONFIG, json.encodeToString(sanitized)).apply()
+    }
+
+    private fun loadNovelReaderConfig(): com.bilipure.music.core.novel.NovelReaderConfig {
+        val raw = prefs.getString(KEY_NOVEL_READER_CONFIG, null)
+            ?: return com.bilipure.music.core.novel.NovelReaderConfig()
+        return runCatching {
+            json.decodeFromString<com.bilipure.music.core.novel.NovelReaderConfig>(raw)
+        }.getOrDefault(com.bilipure.music.core.novel.NovelReaderConfig())
+    }
+
     private fun sanitizePreloadIntervalHours(hours: Int): Int =
         if (hours in setOf(1, 2, 4, 8)) hours else DEFAULT_BG_PRELOAD_INTERVAL_HOURS
 
@@ -764,6 +1008,9 @@ class AppPreferences(context: Context) {
         private const val KEY_SPLASH_SHOW_LOGO = "splash_show_logo"
         private const val KEY_SPLASH_SHOW_SLOGAN = "splash_show_slogan"
         private const val KEY_SPLASH_HAPTIC = "splash_haptic_enabled"
+        private const val KEY_SPLASH_BUILTIN_MODE = "splash_builtin_mode_v1"
+        private const val KEY_SPLASH_ROTATION_INDEX = "splash_rotation_index_v1"
+        const val DEFAULT_SPLASH_BUILTIN_MODE = "rotate"
         private const val KEY_PLAY_MODE = "play_mode"
         private const val KEY_ROAM_MODE = "roam_mode"
         private const val KEY_EQ_ENABLED = "eq_enabled"
@@ -800,6 +1047,19 @@ class AppPreferences(context: Context) {
         private const val KEY_PRELOAD_WIFI_ONLY = "preload_wifi_only_v1"
         private const val KEY_PRELOAD_PAUSE_LOW_BATTERY = "preload_pause_low_battery_v1"
         private const val KEY_BG_PRELOAD_INTERVAL_HOURS = "bg_preload_interval_hours_v1"
+        private const val KEY_ENABLED_FEED_PLATFORMS = "enabled_feed_platforms_v1"
+        private const val KEY_SELECTED_FEED_FILTER_PLATFORMS = "selected_feed_filter_platforms_v1"
+        private const val KEY_OTHER_CHANNEL_PLATFORM_ID = "other_channel_platform_id_v1"
+        private const val KEY_ZHIHU_ACCESS_SECRET = "zhihu_open_access_secret_v1"
+        private const val KEY_ZHIHU_HOT_ENABLED = "zhihu_hot_rss_enabled_v1"
+        private const val KEY_ZHIHU_DAILY_ENABLED = "zhihu_daily_rss_enabled_v1"
+        private const val KEY_ZHIHU_OFFICIAL_API_ENABLED = "zhihu_official_api_enabled_v1"
+        private const val KEY_ZHIHU_CUSTOM_RSSHUB_URL = "zhihu_custom_rsshub_url_v1"
+        private const val KEY_ZHIHU_READING_MODE = "zhihu_reading_mode_v1"
+        private const val KEY_ZHIHU_AUTO_OPEN_WEB_ON_SUMMARY = "zhihu_auto_open_web_on_summary_v1"
+        private const val KEY_LIVE_SEARCH_HISTORY = "bili_live_search_history_v1"
+        private const val KEY_LIVE_DANMAKU_CONFIG = "bili_live_danmaku_config_v1"
+        private const val KEY_NOVEL_READER_CONFIG = "mikumi_novel_reader_config_v1"
         const val DEFAULT_BG_PRELOAD_INTERVAL_HOURS = 2
         const val DEFAULT_STREAM_CACHE_LIMIT_MB = 500
         const val DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"

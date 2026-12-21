@@ -282,6 +282,7 @@ sealed class UpdateUiState {
         val selectedVariant: UpdatePackageVariant = UpdatePackageVariant.LITE,
         val selectedSource: UpdateSourcePreference = UpdateSourcePreference.AUTO,
         val isAutoCheck: Boolean = false,
+        val isOfficialReleaseBuild: Boolean = true,
     ) : UpdateUiState()
 
     data class Downloading(
@@ -304,6 +305,7 @@ sealed class UpdateUiState {
         val update: AvailableUpdateInfo,
         val activeVariant: UpdatePackageVariant = UpdatePackageVariant.LITE,
         val apkFile: File,
+        val isOfficialReleaseBuild: Boolean = true,
     ) : UpdateUiState()
 
     data class NeedInstallPermission(
@@ -317,6 +319,7 @@ sealed class UpdateUiState {
         val currentVersionCode: Long,
         val latestVersionName: String,
         val resolvedViaRoute: UpdateRouteKind = UpdateRouteKind.OFFICIAL_API,
+        val isOfficialReleaseBuild: Boolean = true,
     ) : UpdateUiState()
 
     data class ManifestMissing(

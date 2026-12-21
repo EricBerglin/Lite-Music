@@ -550,10 +550,13 @@ class AppUpdateTest {
     @Test
     fun scenarios15_16_18_autoCheck24hThrottle_ignoreVersion_andTestBuildIsolation() {
         val now = 1_800_000_000_000L
-        // 15. 24-hour throttle
+        // 15. 24-hour throttle & auto-update switch gating
         assertTrue(AppUpdateManager.shouldRunAutoCheck(0L, now))
         assertFalse(AppUpdateManager.shouldRunAutoCheck(now - 23L * 3_600_000L, now))
         assertTrue(AppUpdateManager.shouldRunAutoCheck(now - 24L * 3_600_000L, now))
+        assertTrue(AppUpdateManager.shouldRunAutoCheckOnLaunch(autoCheckEnabled = true, lastCheckMs = 0L, nowMs = now))
+        assertFalse(AppUpdateManager.shouldRunAutoCheckOnLaunch(autoCheckEnabled = false, lastCheckMs = 0L, nowMs = now))
+        assertFalse(AppUpdateManager.shouldRunAutoCheckOnLaunch(autoCheckEnabled = true, lastCheckMs = now - 3_600_000L, nowMs = now))
 
         // 16. Ignore specific versionCode, auto-resume on newer versionCode
         assertTrue(AppUpdateManager.shouldSuppressAutoPrompt(remoteVersionCode = 3L, ignoredVersionCode = 3L))

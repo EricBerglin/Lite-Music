@@ -10,7 +10,32 @@ import com.bilipure.music.core.ai.DeepSeekClient
 import com.bilipure.music.core.ai.ExternalMusicAuthService
 import com.bilipure.music.core.ai.ExternalPlaylistImporter
 import com.bilipure.music.core.ai.PlaylistMatchStore
+import com.bilipure.music.core.feed.FeedAggregator
+import com.bilipure.music.core.feed.FeedPlatform
+import com.bilipure.music.core.feed.FeedSourceHealthManager
+import com.bilipure.music.core.feed.RssHubSourceManager
+import com.bilipure.music.core.feed.SqliteFeedStore
+import com.bilipure.music.core.feed.providers.BangumiFeedProvider
+import com.bilipure.music.core.feed.providers.BilibiliFeedProvider
+import com.bilipure.music.core.feed.providers.ChuappFeedProvider
+import com.bilipure.music.core.feed.providers.GcoresFeedProvider
+import com.bilipure.music.core.feed.providers.ITHomeFeedProvider
+import com.bilipure.music.core.feed.providers.IfanrFeedProvider
+import com.bilipure.music.core.feed.providers.V2exFeedProvider
+import com.bilipure.music.core.feed.providers.ZhihuFeedProvider
+import com.bilipure.music.core.ebook.EbookAiAssistant
+import com.bilipure.music.core.ebook.EbookLibraryDatabase
+import com.bilipure.music.core.ebook.EbookRepository
+import com.bilipure.music.core.ebook.EbookSourceManager
 import com.bilipure.music.core.kazumi.KazumiCompanionManager
+import com.bilipure.music.core.live.LiveRepository
+import com.bilipure.music.core.live.SqliteLiveLocalStore
+import com.bilipure.music.core.live.bilibili.BiliLiveProvider
+import com.bilipure.music.core.novel.NovelAiAssistant
+import com.bilipure.music.core.novel.NovelDatabase
+import com.bilipure.music.core.novel.NovelHttpClient
+import com.bilipure.music.core.novel.NovelRepository
+import com.bilipure.music.core.novel.NovelSourceManager
 import com.bilipure.music.core.lyrics.LyricsRepository
 import com.bilipure.music.core.music.DailyRecommendationEngine
 import com.bilipure.music.core.music.FileZoneHistoryStore
@@ -116,6 +141,51 @@ class BiliPureApp : Application(), ImageLoaderFactory {
     val kazumiCompanionManager: KazumiCompanionManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         KazumiCompanionManager(this)
     }
+    val liveProvider: BiliLiveProvider by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        BiliLiveProvider(httpClient)
+    }
+    val liveRepository: LiveRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        LiveRepository(liveProvider, SqliteLiveLocalStore(database))
+    }
+    val novelDatabase: NovelDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        NovelDatabase(this)
+    }
+    val novelHttpClient: NovelHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        NovelHttpClient(httpClient.smartDns)
+    }
+    val novelSourceManager: NovelSourceManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        NovelSourceManager(novelDatabase, novelHttpClient)
+    }
+    val novelAiAssistant: NovelAiAssistant by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        NovelAiAssistant(deepSeekClient)
+    }
+    val novelRepository: NovelRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        NovelRepository(
+            database = novelDatabase,
+            http = novelHttpClient,
+            sourceManager = novelSourceManager,
+            aiAssistant = novelAiAssistant,
+            configProvider = { preferences.novelReaderConfig.value },
+        )
+    }
+    val ebookDatabase: EbookLibraryDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        EbookLibraryDatabase(this)
+    }
+    val ebookSourceManager: EbookSourceManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        EbookSourceManager(ebookDatabase)
+    }
+    val ebookAiAssistant: EbookAiAssistant by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        EbookAiAssistant(deepSeekClient)
+    }
+    val ebookRepository: EbookRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        EbookRepository(
+            database = ebookDatabase,
+            http = novelHttpClient,
+            sourceManager = ebookSourceManager,
+            novelRepository = novelRepository,
+            aiAssistant = ebookAiAssistant,
+        )
+    }
     lateinit var recommendationEngine: RecommendationEngine
         private set
     lateinit var aiMusicService: BiliAiMusicService
@@ -141,6 +211,12 @@ class BiliPureApp : Application(), ImageLoaderFactory {
     lateinit var preloadScheduler: PreloadScheduler
         private set
     lateinit var contentReserveManager: ContentReserveManager
+        private set
+    lateinit var rssHubSourceManager: RssHubSourceManager
+        private set
+    lateinit var zhihuFeedProvider: ZhihuFeedProvider
+        private set
+    lateinit var feedAggregator: FeedAggregator
         private set
     lateinit var reserveWorkScheduler: ReserveWorkScheduler
         private set
@@ -211,6 +287,36 @@ class BiliPureApp : Application(), ImageLoaderFactory {
             backgroundScope = appScope,
         )
         aiMusicService.attachHeartbeatEngine(heartbeatEngine)
+        val feedStore = SqliteFeedStore(database)
+        val feedHealthManager = FeedSourceHealthManager(feedStore)
+        rssHubSourceManager = RssHubSourceManager(
+            baseClient = httpClient.externalClient,
+            customBaseUrlProvider = { preferences.zhihuCustomRssHubUrl.value },
+        )
+        zhihuFeedProvider = ZhihuFeedProvider(
+            officialApiClient = httpClient.externalClient,
+            rssHubManager = rssHubSourceManager,
+            detailCacheStore = com.bilipure.music.core.feed.zhihu.SqliteZhihuDetailCacheStore(database),
+            accessSecretProvider = { preferences.zhihuAccessSecret.value },
+            officialApiEnabledProvider = { preferences.zhihuOfficialApiEnabled.value },
+            hotRssEnabledProvider = { preferences.zhihuHotEnabled.value },
+            dailyRssEnabledProvider = { preferences.zhihuDailyEnabled.value },
+        )
+        feedAggregator = FeedAggregator(
+            providersList = listOf(
+                BilibiliFeedProvider(aiMusicService, biliApi),
+                zhihuFeedProvider,
+                GcoresFeedProvider(httpClient.externalClient),
+                ChuappFeedProvider(httpClient.externalClient),
+                ITHomeFeedProvider(httpClient.externalClient),
+                IfanrFeedProvider(httpClient.externalClient),
+                V2exFeedProvider(httpClient.externalClient),
+                BangumiFeedProvider(httpClient.externalClient),
+            ),
+            store = feedStore,
+            healthManager = feedHealthManager,
+            recommendationEngine = recommendationEngine,
+        )
         preloadScheduler = PreloadScheduler(
             envProvider = AndroidPreloadEnvironmentProvider(
                 context = this,
@@ -269,6 +375,24 @@ class BiliPureApp : Application(), ImageLoaderFactory {
                         isAppend = false,
                         isBackgroundPrefetch = true,
                     )
+                    // Also silently warm enabled non-Bilibili platforms during background refill (strictly zero paid AI!)
+                    if (topic == ArticleTopicTab.ALL) {
+                        val enabledOthers = preferences.enabledFeedPlatforms.value
+                            .mapNotNull { FeedPlatform.fromId(it) }
+                            .filter { it != FeedPlatform.BILIBILI }
+                            .toSet()
+                        if (enabledOthers.isNotEmpty()) {
+                            runCatching {
+                                feedAggregator.loadFeed(
+                                    topic = topic,
+                                    activePlatforms = enabledOthers,
+                                    feedback = preferences.articleFeedback.value,
+                                    isBackground = true,
+                                    targetCount = 20,
+                                )
+                            }
+                        }
+                    }
                     return res.articles to res.nextDynamicOffset
                 }
 

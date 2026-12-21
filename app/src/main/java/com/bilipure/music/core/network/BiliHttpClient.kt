@@ -46,6 +46,7 @@ class BiliHttpClient(
 
     private val apiPool = ConnectionPool(8, 3, TimeUnit.MINUTES)
     private val mediaPool = ConnectionPool(10, 5, TimeUnit.MINUTES)
+    private val livePool = ConnectionPool(6, 3, TimeUnit.MINUTES)
     private val imagePool = ConnectionPool(8, 3, TimeUnit.MINUTES)
     private val externalPool = ConnectionPool(6, 2, TimeUnit.MINUTES)
 
@@ -110,6 +111,31 @@ class BiliHttpClient(
         .build()
 
     /**
+     * Dedicated cookie-free OkHttpClient for live video CDN playback (HLS/FLV).
+     * Explicitly strips account cookies so third-party live CDN hosts never receive SESSDATA or credentials.
+     */
+    val liveStreamClient: OkHttpClient = OkHttpClient.Builder()
+        .dns(smartDns)
+        .connectionPool(livePool)
+        .dispatcher(Dispatcher().apply { maxRequests = 20; maxRequestsPerHost = 8 })
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .addInterceptor { chain ->
+            val orig = chain.request()
+            val builder = orig.newBuilder()
+                .removeHeader("Cookie")
+                .header("User-Agent", DESKTOP_UA)
+                .header("Referer", "https://live.bilibili.com/")
+                .header("Origin", "https://live.bilibili.com")
+            chain.proceed(builder.build())
+        }
+        .build()
+
+    /**
      * Dedicated OkHttpClient for Coil image loading (covers, avatars, article photos).
      * Separate dispatcher & pool prevents heavy image grids from delaying music/video playback.
      */
@@ -151,6 +177,7 @@ class BiliHttpClient(
         smartDns.evictAll()
         apiPool.evictAll()
         mediaPool.evictAll()
+        livePool.evictAll()
         imagePool.evictAll()
         externalPool.evictAll()
     }

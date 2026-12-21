@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.graphics.Path
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.ChatBubble
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -62,6 +64,7 @@ import androidx.compose.material.icons.rounded.ReportProblem
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.ThumbUp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -103,6 +106,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.bilipure.music.core.feed.FeedItem
+import com.bilipure.music.core.feed.FeedPlatform
+import com.bilipure.music.core.feed.FeedSourceStatusInfo
 import com.bilipure.music.core.util.Formatters
 import com.bilipure.music.domain.model.ArticleFeedbackProfile
 import com.bilipure.music.domain.model.ArticleTopicTab
@@ -111,8 +118,12 @@ import com.bilipure.music.ui.components.AnimatedLikeCountText
 import com.bilipure.music.ui.components.BiliLevelBadge
 import com.bilipure.music.ui.components.BiliLikeBurstIcon
 import com.bilipure.music.ui.components.LazyListExposureTracker
+import com.bilipure.music.ui.components.MultiPlatformFeedbackSheet
 import com.bilipure.music.ui.components.SpinningRefreshArrow
+import com.bilipure.music.ui.components.UnifiedFeedCard
 import com.bilipure.music.ui.components.WhiteCardRefreshLoader
+import com.bilipure.music.ui.components.formatRelativeFeedTime
+import com.bilipure.music.ui.components.openExternalUrlInCustomTab
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import com.bilipure.music.ui.theme.comicPaperBackground
 import com.bilipure.music.ui.theme.pressableScale
@@ -135,7 +146,11 @@ import java.util.Locale
 @Composable
 fun BiliArticleColumnScreen(
     selectedTopic: ArticleTopicTab,
-    articles: List<BiliArticleItem>,
+    biliArticles: List<BiliArticleItem>,
+    otherFeedItems: List<FeedItem>,
+    selectedOtherPlatform: FeedPlatform? = null,
+    enabledPlatformIds: Set<String> = FeedPlatform.allIds,
+    sourceStatuses: List<FeedSourceStatusInfo> = emptyList(),
     summaryHint: String,
     usedAi: Boolean,
     isLoading: Boolean,
@@ -151,16 +166,20 @@ fun BiliArticleColumnScreen(
     onClearSearch: () -> Unit,
     onOpenSearch: () -> Unit = {},
     onOpenMyProfile: () -> Unit = {},
+    onOpenAuthorProfile: (Long) -> Unit = {},
+    onOpenSourceManager: () -> Unit = {},
+    onOpenLocalBookmarks: () -> Unit = {},
+    onSelectOtherPlatform: (FeedPlatform?) -> Unit = {},
     onSelectTopic: (ArticleTopicTab) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
-    onOpenArticle: (BiliArticleItem) -> Unit,
-    onOpenArticleComments: (BiliArticleItem) -> Unit,
-    onToggleArticleLike: (BiliArticleItem) -> Unit,
-    onArticleGenuineExposure: (BiliArticleItem) -> Unit = {},
-    onArticleDwell3s: (BiliArticleItem) -> Unit = {},
-    onArticleFastSwipe: (BiliArticleItem) -> Unit = {},
-    onSubmitArticleFeedback: (
+    onOpenBiliArticle: (BiliArticleItem) -> Unit,
+    onOpenBiliComments: (BiliArticleItem) -> Unit,
+    onToggleBiliLike: (BiliArticleItem) -> Unit,
+    onBiliGenuineExposure: (BiliArticleItem) -> Unit = {},
+    onBiliDwell3s: (BiliArticleItem) -> Unit = {},
+    onBiliFastSwipe: (BiliArticleItem) -> Unit = {},
+    onSubmitBiliFeedback: (
         article: BiliArticleItem,
         hideCard: Boolean,
         likedTags: List<String>,
@@ -170,6 +189,26 @@ fun BiliArticleColumnScreen(
         dislikedReasons: List<String>,
         mutedKeyword: String?,
     ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onOpenFeedItem: (FeedItem) -> Unit,
+    onOpenFeedComments: (FeedItem) -> Unit,
+    onToggleFeedLike: (FeedItem) -> Unit,
+    onToggleFeedBookmark: (FeedItem) -> Unit = {},
+    onOpenAnimeHub: () -> Unit = {},
+    onFeedGenuineExposure: (FeedItem) -> Unit = {},
+    onFeedDwell3s: (FeedItem) -> Unit = {},
+    onFeedFastSwipe: (FeedItem) -> Unit = {},
+    onSubmitFeedFeedback: (
+        item: FeedItem,
+        hideCard: Boolean,
+        likedTags: List<String>,
+        likedAuthors: List<String>,
+        dislikedTags: List<String>,
+        dislikedAuthors: List<String>,
+        dislikedReasons: List<String>,
+        mutedKeyword: String?,
+        reducePlatform: FeedPlatform?,
+        disablePlatform: FeedPlatform?,
+    ) -> Unit = { _, _, _, _, _, _, _, _, _, _ -> },
     onRemoveFeedbackItem: (
         likedTag: String?,
         dislikedTag: String?,
@@ -177,35 +216,63 @@ fun BiliArticleColumnScreen(
         mutedKeyword: String?,
     ) -> Unit = { _, _, _, _ -> },
     onClearFeedbackProfile: () -> Unit = {},
+    onScrollTopChanged: (Boolean) -> Unit = {},
     onOpenDeepSeekConfig: () -> Unit,
     onSwipeBackToHome: () -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val pullState = rememberPullToRefreshState()
-    val listState = rememberLazyListState()
+    val isOtherChannel = selectedTopic == ArticleTopicTab.OTHER
+    val channelListStates = remember { mutableMapOf<String, LazyListState>() }
+    val activeChannelKey = remember(selectedTopic, selectedOtherPlatform) {
+        if (selectedTopic == ArticleTopicTab.OTHER) {
+            "other:${selectedOtherPlatform?.id ?: "all"}"
+        } else {
+            "bili:${selectedTopic.id}"
+        }
+    }
+    val listState = remember(activeChannelKey) {
+        channelListStates.getOrPut(activeChannelKey) { LazyListState() }
+    }
     val feedBg = palette.feedPageBg
     var showMoreTopics by remember { mutableStateOf(false) }
-    var feedbackTargetArticle by remember { mutableStateOf<BiliArticleItem?>(null) }
+    var feedbackTargetBili by remember { mutableStateOf<BiliArticleItem?>(null) }
+    var feedbackTargetOther by remember { mutableStateOf<FeedItem?>(null) }
 
-    // Real viewport exposure tracking (>=50% visible >=1s) — disabled during search!
-    LazyListExposureTracker(
-        listState = listState,
-        enabled = activeSearchQuery.isBlank(),
-        items = articles,
-        itemKey = { it.id },
-        onGenuineExposure = onArticleGenuineExposure,
-        onDwell3s = onArticleDwell3s,
-        onFastSwipe = onArticleFastSwipe,
-    )
+    val activeItemCount = if (isOtherChannel) otherFeedItems.size else biliArticles.size
 
-    // Continuous infinite-scroll auto-load when user scrolls near the bottom (no manual button needed!)
+    // Real viewport exposure tracking (>=50% visible >=1s), strictly isolated per channel!
+    if (isOtherChannel) {
+        LazyListExposureTracker(
+            listState = listState,
+            enabled = activeSearchQuery.isBlank(),
+            items = otherFeedItems,
+            itemKey = { it.globalId },
+            onGenuineExposure = onFeedGenuineExposure,
+            onDwell3s = onFeedDwell3s,
+            onFastSwipe = onFeedFastSwipe,
+        )
+    } else {
+        LazyListExposureTracker(
+            listState = listState,
+            enabled = activeSearchQuery.isBlank(),
+            items = biliArticles,
+            itemKey = { it.canonicalRecId },
+            onGenuineExposure = onBiliGenuineExposure,
+            onDwell3s = onBiliDwell3s,
+            onFastSwipe = onBiliFastSwipe,
+        )
+    }
+
+    // Continuous infinite-scroll auto-load when user scrolls near the bottom
     val currentIsLoading by rememberUpdatedState(isLoading)
     val currentIsLoadingMore by rememberUpdatedState(isLoadingMore)
     val currentHasMore by rememberUpdatedState(hasMoreArticles)
-    val currentArticleCount by rememberUpdatedState(articles.size)
+    val currentItemCount by rememberUpdatedState(activeItemCount)
     val currentOnLoadMore by rememberUpdatedState(onLoadMore)
 
     LaunchedEffect(listState) {
@@ -220,18 +287,21 @@ fun BiliArticleColumnScreen(
                 total > 2 && lastVisible >= total - 4
             }
             .collect {
-                if (!currentIsLoading && !currentIsLoadingMore && currentHasMore && currentArticleCount > 0) {
+                if (!currentIsLoading && !currentIsLoadingMore && currentHasMore && currentItemCount > 0) {
                     currentOnLoadMore()
                 }
             }
     }
 
-    // Unified Lite Music pull-to-refresh physics: real-time rotating pink arrow + silky spring whitespace
-    val isPullRefreshing = isLoading && articles.isNotEmpty()
+    // Unified pull-to-refresh physics
+    val isPullRefreshing = isLoading && activeItemCount > 0
     val isScrolledDown by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8
         }
+    }
+    LaunchedEffect(isScrolledDown) {
+        onScrollTopChanged(!isScrolledDown)
     }
     val pullFraction = pullState.distanceFraction.coerceIn(0f, 1.5f)
     val iconRotation = remember { Animatable(0f) }
@@ -301,6 +371,7 @@ fun BiliArticleColumnScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            // Restored Original Top-Left 「帖子专栏」 pill -> taps straight into user's Bilibili personal homepage!
             Box(
                 modifier = Modifier
                     .height(32.dp)
@@ -314,6 +385,7 @@ fun BiliArticleColumnScreen(
                     )
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        focusManager.clearFocus()
                         onOpenMyProfile()
                     }
                     .padding(horizontal = 12.dp),
@@ -321,7 +393,7 @@ fun BiliArticleColumnScreen(
             ) {
                 Text(
                     text = "帖子专栏",
-                    fontSize = 14.5.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = if (palette.isDark) palette.accent else palette.roseChipText,
                     letterSpacing = 0.2.sp,
@@ -487,83 +559,78 @@ fun BiliArticleColumnScreen(
                     // Page-Top-Only Topic Recommendation Pills (scrolls cleanly out of view, never pops out mid-scroll!)
                     item(key = "column_top_controls") {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            // Compact Heybox-Style Minimalist Text Tab Bar (zero bulky pill whitespace)
+                            // Compact Horizontal Category Bar (Bilibili channels + 「其他」 at the end!) + Right Expand Icon
                             val visibleRowTabs = remember(selectedTopic) {
-                                val base = ArticleTopicTab.primaryTabs
-                                if (selectedTopic.isMoreCategory) base + selectedTopic else base
+                                val biliBase = ArticleTopicTab.biliPrimaryTabs
+                                val withExtended = if (selectedTopic.isMoreCategory) biliBase + selectedTopic else biliBase
+                                withExtended + ArticleTopicTab.OTHER
                             }
-                            LazyRow(
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 3.dp),
-                                horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                items(visibleRowTabs, key = { it.id }) { tab ->
-                                    val selected = activeSearchQuery.isBlank() && tab == selectedTopic
-                                    Box(
-                                        modifier = Modifier
-                                            .clickable(
-                                                interactionSource = null,
-                                                indication = null,
-                                            ) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                focusManager.clearFocus()
-                                                showMoreTopics = false
-                                                onSelectTopic(tab)
-                                            }
-                                            .padding(vertical = 3.dp),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            text = tab.label,
-                                            fontSize = if (selected) 14.5.sp else 13.5.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (selected) {
-                                                if (palette.isDark) palette.textPrimary else Color(0xFF14161A)
-                                            } else {
-                                                palette.textSecondary
-                                            },
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
+                                LazyRow(
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(start = 16.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    items(visibleRowTabs, key = { it.id }) { tab ->
+                                        val selected = activeSearchQuery.isBlank() && tab == selectedTopic
+                                        Box(
+                                            modifier = Modifier
+                                                .clickable(
+                                                    interactionSource = null,
+                                                    indication = null,
+                                                ) {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    focusManager.clearFocus()
+                                                    showMoreTopics = false
+                                                    onSelectTopic(tab)
+                                                }
+                                                .padding(vertical = 3.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = tab.label,
+                                                fontSize = if (selected) 14.5.sp else 13.5.sp,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (selected) {
+                                                    if (palette.isDark) palette.textPrimary else Color(0xFF14161A)
+                                                } else {
+                                                    palette.textSecondary
+                                                },
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
                                     }
                                 }
 
-                                // Compact 「更多」 text trigger for 9 additional official Bilibili column zones
-                                item(key = "more_topics_pill") {
-                                    Row(
-                                        modifier = Modifier
-                                            .clickable(
-                                                interactionSource = null,
-                                                indication = null,
-                                            ) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                focusManager.clearFocus()
-                                                showMoreTopics = !showMoreTopics
-                                            }
-                                            .padding(vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(1.dp),
-                                    ) {
-                                        Text(
-                                            text = if (showMoreTopics) "收起" else "更多",
-                                            fontSize = 13.5.sp,
-                                            fontWeight = if (showMoreTopics) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (showMoreTopics) palette.accent else palette.textSecondary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                        Icon(
-                                            imageVector = if (showMoreTopics) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                                            contentDescription = "展开更多分区",
-                                            tint = if (showMoreTopics) palette.accent else palette.textSecondary,
-                                            modifier = Modifier.size(15.dp),
-                                        )
-                                    }
+                                // Fixed minimal right expand icon for the 3-column full channel drawer
+                                Box(
+                                    modifier = Modifier
+                                        .padding(end = 10.dp)
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(if (showMoreTopics) palette.accentSoft else Color.Transparent)
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            focusManager.clearFocus()
+                                            showMoreTopics = !showMoreTopics
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = if (showMoreTopics) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "展开全部频道",
+                                        tint = if (showMoreTopics) palette.accent else palette.textSecondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                 }
                             }
 
-                            // Expandable 3x3 Grid of 9 Additional Official Bilibili Categories
+                            // Expandable 3-Column All-Channels Panel
                             AnimatedVisibility(
                                 visible = showMoreTopics,
                                 enter = expandVertically(tween(220)) + fadeIn(tween(180)),
@@ -574,18 +641,18 @@ fun BiliArticleColumnScreen(
                                         .fillMaxWidth()
                                         .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
                                         .clip(RoundedCornerShape(14.dp))
-                                        .background(palette.bgElevated.copy(alpha = if (palette.isDark) 0.75f else 0.72f))
+                                        .background(palette.bgElevated.copy(alpha = if (palette.isDark) 0.78f else 0.76f))
                                         .padding(10.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Text(
-                                        text = "更多 B 站专栏分区",
+                                        text = "全部频道",
                                         fontSize = 11.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = palette.textMuted,
                                         modifier = Modifier.padding(horizontal = 2.dp),
                                     )
-                                    ArticleTopicTab.moreTabs.chunked(3).forEach { rowTabs ->
+                                    ArticleTopicTab.entries.chunked(3).forEach { rowTabs ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -620,6 +687,136 @@ fun BiliArticleColumnScreen(
                                                     )
                                                 }
                                             }
+                                            repeat(3 - rowTabs.size) {
+                                                Spacer(Modifier.weight(1f))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Lightweight Horizontal Platform Selector Bar — SHOWN STRICTLY ONLY inside 「其他」 channel!
+                            if (isOtherChannel) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp, bottom = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    LazyRow(
+                                        modifier = Modifier.weight(1f),
+                                        contentPadding = PaddingValues(start = 14.dp, end = 6.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        item(key = "other_plat_all") {
+                                            val active = selectedOtherPlatform == null
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(if (active) palette.accentSoft else palette.bgElevated)
+                                                    .border(
+                                                        width = if (active) 0.9.dp else 0.5.dp,
+                                                        color = if (active) palette.accent.copy(alpha = 0.55f) else palette.divider,
+                                                        shape = RoundedCornerShape(50),
+                                                    )
+                                                    .clickable {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onSelectOtherPlatform(null)
+                                                    }
+                                                    .padding(horizontal = 11.dp, vertical = 4.5.dp),
+                                            ) {
+                                                Text(
+                                                    text = "综合",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (active) palette.accent else palette.textSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                        items(FeedPlatform.thirdPartyPlatforms, key = { "other_plat_${it.id}" }) { plat ->
+                                            val active = selectedOtherPlatform == plat
+                                            val enabled = plat.id in enabledPlatformIds
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(
+                                                        when {
+                                                            active -> palette.accentSoft
+                                                            !enabled -> palette.bgElevated.copy(alpha = 0.45f)
+                                                            else -> palette.bgElevated
+                                                        }
+                                                    )
+                                                    .border(
+                                                        width = if (active) 0.9.dp else 0.5.dp,
+                                                        color = if (active) palette.accent.copy(alpha = 0.55f) else palette.divider,
+                                                        shape = RoundedCornerShape(50),
+                                                    )
+                                                    .clickable(enabled = enabled) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        onSelectOtherPlatform(plat)
+                                                    }
+                                                    .padding(horizontal = 11.dp, vertical = 4.5.dp),
+                                            ) {
+                                                Text(
+                                                    text = plat.displayName,
+                                                    fontSize = 12.sp,
+                                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                    color = when {
+                                                        active -> palette.accent
+                                                        !enabled -> palette.textMuted.copy(alpha = 0.55f)
+                                                        else -> palette.textSecondary
+                                                    },
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // Compact Bookmark & Source Manager icon buttons on the far right of 「其他」 bar
+                                    Row(
+                                        modifier = Modifier.padding(end = 10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(palette.bgElevated)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onOpenLocalBookmarks()
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.BookmarkBorder,
+                                                contentDescription = "本地收藏",
+                                                tint = palette.textSecondary,
+                                                modifier = Modifier.size(15.dp),
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .size(28.dp)
+                                                .clip(CircleShape)
+                                                .background(palette.bgElevated)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    onOpenSourceManager()
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Tune,
+                                                contentDescription = "来源管理",
+                                                tint = palette.textSecondary,
+                                                modifier = Modifier.size(15.dp),
+                                            )
                                         }
                                     }
                                 }
@@ -632,7 +829,7 @@ fun BiliArticleColumnScreen(
                         }
                     }
 
-                    if (isLoading && articles.isEmpty()) {
+                    if (isLoading && activeItemCount == 0) {
                         item(key = "initial_loading") {
                             Column(
                                 modifier = Modifier
@@ -645,9 +842,9 @@ fun BiliArticleColumnScreen(
                                 Spacer(Modifier.height(14.dp))
                                 Text(
                                     text = if (activeSearchQuery.isNotBlank()) {
-                                        "DeepSeek 正在检索「$activeSearchQuery」优质图文…"
-                                    } else if (hasDeepSeekKey) {
-                                        "DeepSeek 正在精选 B 站高质图文专栏…"
+                                        "正在检索「$activeSearchQuery」优质图文…"
+                                    } else if (isOtherChannel) {
+                                        "正在聚合${selectedOtherPlatform?.displayName ?: "第三方"}精选图文内容…"
                                     } else {
                                         "正在加载 B 站精选图文专栏…"
                                     },
@@ -656,7 +853,7 @@ fun BiliArticleColumnScreen(
                                 )
                             }
                         }
-                    } else if (articles.isEmpty()) {
+                    } else if (activeItemCount == 0) {
                         item(key = "empty_state") {
                             Column(
                                 modifier = Modifier
@@ -666,7 +863,10 @@ fun BiliArticleColumnScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
                                 Text(
-                                    text = summaryHint.ifBlank { "暂无匹配的 B 站图文专栏" },
+                                    text = summaryHint.ifBlank {
+                                        if (isOtherChannel) "暂无匹配的第三方内容，试试下拉刷新或切换平台"
+                                        else "暂无更多 B 站图文，试试下拉刷新"
+                                    },
                                     fontSize = 14.sp,
                                     color = palette.textSecondary,
                                 )
@@ -689,8 +889,8 @@ fun BiliArticleColumnScreen(
                             }
                         }
                     } else {
-                        // Compact DeepSeek editorial bar when active search or AI summary is present
-                        if (summaryHint.isNotBlank() && (usedAi || activeSearchQuery.isNotBlank())) {
+                        // Subtle status hint bar when searching or showing offline fallback
+                        if (summaryHint.isNotBlank() && (usedAi || activeSearchQuery.isNotBlank() || summaryHint.contains("离线"))) {
                             item(key = "summary_hint") {
                                 Row(
                                     modifier = Modifier
@@ -733,19 +933,48 @@ fun BiliArticleColumnScreen(
                             }
                         }
 
-                        items(articles, key = { it.id }) { article ->
-                            HeyboxStyleArticleCard(
-                                article = article,
-                                usedAi = usedAi,
-                                onClick = { onOpenArticle(article) },
-                                onCommentClick = { onOpenArticleComments(article) },
-                                onLikeClick = { onToggleArticleLike(article) },
-                                onMoreClick = { feedbackTargetArticle = article },
-                            )
-                            HorizontalDivider(
-                                color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark) palette.divider else Color(0xFFF5F7FA),
-                                thickness = if (palette.isComicCard) 1.6.dp else 3.5.dp,
-                            )
+                        if (isOtherChannel) {
+                            items(
+                                items = otherFeedItems,
+                                key = { it.globalId },
+                                contentType = { it.resolveCardLayout() },
+                            ) { feedItem ->
+                                UnifiedFeedCard(
+                                    item = feedItem,
+                                    onClick = { onOpenFeedItem(feedItem) },
+                                    onCommentClick = { onOpenFeedComments(feedItem) },
+                                    onLikeClick = { onToggleFeedLike(feedItem) },
+                                    onBookmarkClick = { onToggleFeedBookmark(feedItem) },
+                                    onOpenAnimeHub = onOpenAnimeHub,
+                                    onMoreClick = { feedbackTargetOther = feedItem },
+                                )
+                                HorizontalDivider(
+                                    color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark) palette.divider else Color(0xFFF5F7FA),
+                                    thickness = if (palette.isComicCard) 1.6.dp else 3.5.dp,
+                                )
+                            }
+                        } else {
+                            items(
+                                items = biliArticles,
+                                key = { "bili_${it.canonicalRecId}" },
+                                contentType = { "bili_img_${it.imageUrls.size.coerceAtMost(3)}" },
+                            ) { article ->
+                                HeyboxStyleArticleCard(
+                                    article = article,
+                                    usedAi = usedAi,
+                                    onClick = { onOpenBiliArticle(article) },
+                                    onAuthorClick = {
+                                        if (article.authorMid > 0L) onOpenAuthorProfile(article.authorMid)
+                                    },
+                                    onCommentClick = { onOpenBiliComments(article) },
+                                    onLikeClick = { onToggleBiliLike(article) },
+                                    onMoreClick = { feedbackTargetBili = article },
+                                )
+                                HorizontalDivider(
+                                    color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark) palette.divider else Color(0xFFF5F7FA),
+                                    thickness = if (palette.isComicCard) 1.6.dp else 3.5.dp,
+                                )
+                            }
                         }
 
                         // Seamless infinite-scroll footer (auto-loads 15 new posts when scrolling down!)
@@ -797,28 +1026,58 @@ fun BiliArticleColumnScreen(
         }
     }
 
-    // Heybox-style AI Taste Feedback & Report Bottom Sheet (triggered by card's top-right `···`)
-    val targetForFeedback = feedbackTargetArticle
-    if (targetForFeedback != null) {
+    // Restored Full Bilibili Feedback Sheet (for pure Bilibili channels!)
+    val targetBili = feedbackTargetBili
+    if (targetBili != null) {
         ArticleFeedbackSheet(
-            article = targetForFeedback,
+            article = targetBili,
             feedbackProfile = feedbackProfile,
-            onDismiss = { feedbackTargetArticle = null },
+            onDismiss = { feedbackTargetBili = null },
             onSubmit = { hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw ->
-                feedbackTargetArticle = null
-                onSubmitArticleFeedback(
-                    targetForFeedback,
-                    hideCard,
-                    likedTags,
-                    likedAuthors,
-                    dislikedTags,
-                    dislikedAuthors,
-                    reasons,
-                    mutedKw,
-                )
+                onSubmitBiliFeedback(targetBili, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw)
+                feedbackTargetBili = null
             },
             onRemoveFeedbackItem = onRemoveFeedbackItem,
             onClearFeedbackProfile = onClearFeedbackProfile,
+        )
+    }
+
+    // Third-Party Platform Feedback Sheet (strictly for 「其他」 channel!)
+    val targetForFeedback = feedbackTargetOther
+    if (targetForFeedback != null) {
+        MultiPlatformFeedbackSheet(
+            item = targetForFeedback,
+            onDismiss = { feedbackTargetOther = null },
+            onLikeSimilar = { tag ->
+                onSubmitFeedFeedback(targetForFeedback, false, listOf(tag), emptyList(), emptyList(), emptyList(), emptyList(), null, null, null)
+            },
+            onDislikeItem = {
+                onSubmitFeedFeedback(targetForFeedback, true, emptyList(), emptyList(), emptyList(), emptyList(), listOf("不感兴趣"), null, null, null)
+            },
+            onDislikeTopic = { tag ->
+                onSubmitFeedFeedback(targetForFeedback, true, emptyList(), emptyList(), listOf(tag), emptyList(), emptyList(), null, null, null)
+            },
+            onBlockAuthor = { author ->
+                onSubmitFeedFeedback(targetForFeedback, true, emptyList(), emptyList(), emptyList(), listOf(author), emptyList(), null, null, null)
+            },
+            onReducePlatform = { plat ->
+                onSubmitFeedFeedback(targetForFeedback, false, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), null, plat, null)
+            },
+            onDisablePlatform = { plat ->
+                onSubmitFeedFeedback(targetForFeedback, true, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), null, null, plat)
+            },
+            onSubmitContentReasons = { reasons ->
+                onSubmitFeedFeedback(targetForFeedback, true, emptyList(), emptyList(), emptyList(), emptyList(), reasons, null, null, null)
+            },
+            onMuteKeyword = { keyword ->
+                onSubmitFeedFeedback(targetForFeedback, true, emptyList(), emptyList(), emptyList(), emptyList(), emptyList(), keyword, null, null)
+            },
+            onToggleBookmark = { onToggleFeedBookmark(targetForFeedback) },
+            onOpenOriginal = {
+                if (targetForFeedback.originalUrl.isNotBlank()) {
+                    onOpenFeedItem(targetForFeedback)
+                }
+            },
         )
     }
 }
@@ -836,13 +1095,16 @@ internal fun HeyboxStyleArticleCard(
     article: BiliArticleItem,
     usedAi: Boolean,
     onClick: () -> Unit,
+    onAuthorClick: () -> Unit = {},
     onCommentClick: () -> Unit,
     onLikeClick: () -> Unit,
     onMoreClick: () -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
+    val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val displayImages = rememberCleanArticleImages(article)
+    val relTime = remember(article.publishTimeSec) { formatRelativeFeedTime(article.publishTimeSec) }
 
     Column(
         modifier = Modifier
@@ -850,7 +1112,7 @@ internal fun HeyboxStyleArticleCard(
             .clickable(onClick = onClick)
             .padding(horizontal = 15.dp, vertical = 10.dp),
     ) {
-        // Row 1: Author Avatar + Name + User Level (Lv.X) + More (`···`)
+        // Row 1: Author Avatar (with Pendant + Official V Badge, clickable to UP profile!) + Name + Lv.X + Publish Time + More (`···`)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -859,7 +1121,12 @@ internal fun HeyboxStyleArticleCard(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(enabled = article.authorMid > 0L) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onAuthorClick()
+                    },
             ) {
                 BiliAuthorAvatarWithFrame(
                     avatarUrl = article.authorAvatar,
@@ -879,6 +1146,15 @@ internal fun HeyboxStyleArticleCard(
                 )
                 if (article.authorLevel > 0) {
                     BiliLevelBadge(level = article.authorLevel)
+                }
+                if (relTime.isNotBlank()) {
+                    Text(
+                        text = "· $relTime",
+                        fontSize = 10.5.sp,
+                        color = palette.textMuted.copy(alpha = 0.82f),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
                 }
             }
 
@@ -914,8 +1190,15 @@ internal fun HeyboxStyleArticleCard(
             Spacer(Modifier.height(7.dp))
             when (displayImages.size) {
                 1 -> {
+                    val req = remember(displayImages[0]) {
+                        ImageRequest.Builder(context)
+                            .data(displayImages[0])
+                            .size(480, 480)
+                            .crossfade(false)
+                            .build()
+                    }
                     AsyncImage(
-                        model = displayImages[0],
+                        model = req,
                         contentDescription = article.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
@@ -929,8 +1212,15 @@ internal fun HeyboxStyleArticleCard(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         displayImages.forEach { imgUrl ->
+                            val req = remember(imgUrl) {
+                                ImageRequest.Builder(context)
+                                    .data(imgUrl)
+                                    .size(420, 420)
+                                    .crossfade(false)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = imgUrl,
+                                model = req,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
@@ -947,6 +1237,13 @@ internal fun HeyboxStyleArticleCard(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         displayImages.take(3).forEachIndexed { idx, imgUrl ->
+                            val req = remember(imgUrl) {
+                                ImageRequest.Builder(context)
+                                    .data(imgUrl)
+                                    .size(360, 360)
+                                    .crossfade(false)
+                                    .build()
+                            }
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
@@ -955,7 +1252,7 @@ internal fun HeyboxStyleArticleCard(
                                     .background(palette.bgElevated),
                             ) {
                                 AsyncImage(
-                                    model = imgUrl,
+                                    model = req,
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize(),
@@ -1194,12 +1491,14 @@ internal fun ArticleFeedbackSheet(
     val selectedDislikedTags = remember(article.id) { mutableStateListOf<String>() }
     var dislikeAuthor by remember(article.id) { mutableStateOf(false) }
     val selectedReasons = remember(article.id) { mutableStateListOf<String>() }
+    var customMutedKeyword by remember(article.id) { mutableStateOf("") }
 
     val hasSelection = selectedLikedTags.isNotEmpty() ||
         likeAuthor ||
         selectedDislikedTags.isNotEmpty() ||
         dislikeAuthor ||
-        selectedReasons.isNotEmpty()
+        selectedReasons.isNotEmpty() ||
+        customMutedKeyword.isNotBlank()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1217,6 +1516,25 @@ internal fun ArticleFeedbackSheet(
                 .padding(bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // Optional Recommendation Reason Banner
+            if (article.aiReason.isNotBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.accentSoft.copy(alpha = if (palette.isDark) 0.45f else 0.7f))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                    Column {
+                        Text("推荐原因", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = palette.accent)
+                        Text(article.aiReason, fontSize = 12.5.sp, color = palette.textPrimary)
+                    }
+                }
+            }
+
             // Section 1: 喜欢同类内容（AI 将多推荐）
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -1396,6 +1714,66 @@ internal fun ArticleFeedbackSheet(
                 }
             }
 
+            // Section 4: 手动输入屏蔽关键词 + 已保存偏好芯片管理
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "屏蔽关键词",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(palette.bgElevated)
+                        .border(0.7.dp, palette.divider, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (customMutedKeyword.isEmpty()) {
+                        Text(
+                            text = "输入不想看到的词（例如「抽卡」「某游戏名」）",
+                            fontSize = 12.sp,
+                            color = palette.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = customMutedKeyword,
+                        onValueChange = { customMutedKeyword = it.take(24) },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 13.sp, color = palette.textPrimary),
+                        cursorBrush = SolidColor(palette.accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (feedbackProfile.mutedKeywords.isNotEmpty() || feedbackProfile.dislikedAuthors.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        feedbackProfile.mutedKeywords.take(8).forEach { kw ->
+                            RemovablePrefChip(
+                                label = "词：$kw",
+                                isPositive = false,
+                                onRemove = { onRemoveFeedbackItem(null, null, null, kw) },
+                            )
+                        }
+                        feedbackProfile.dislikedAuthors.take(6).forEach { auth ->
+                            RemovablePrefChip(
+                                label = "屏蔽：$auth",
+                                isPositive = false,
+                                onRemove = { onRemoveFeedbackItem(null, null, auth, null) },
+                            )
+                        }
+                    }
+                }
+            }
+
             // Bottom Row: Left ⚠ 举报 + Right Full-Width 「提交」
             Row(
                 modifier = Modifier
@@ -1446,9 +1824,11 @@ internal fun ArticleFeedbackSheet(
                         .background(if (hasSelection) palette.accentFill else palette.bgElevated)
                         .clickable(enabled = hasSelection) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val trimmedKw = customMutedKeyword.trim().takeIf { it.isNotBlank() }
                             val isNegative = selectedDislikedTags.isNotEmpty() ||
                                 dislikeAuthor ||
-                                selectedReasons.isNotEmpty()
+                                selectedReasons.isNotEmpty() ||
+                                trimmedKw != null
                             onSubmit(
                                 isNegative,
                                 selectedLikedTags.toList(),
@@ -1456,7 +1836,7 @@ internal fun ArticleFeedbackSheet(
                                 selectedDislikedTags.toList(),
                                 if (dislikeAuthor && article.authorName.isNotBlank()) listOf(article.authorName) else emptyList(),
                                 selectedReasons.toList(),
-                                null,
+                                trimmedKw,
                             )
                         },
                     contentAlignment = Alignment.Center,
@@ -1554,7 +1934,7 @@ private fun rememberCleanArticleImages(article: BiliArticleItem): List<String> {
     return if (article.coverUrl.isNotBlank()) listOf(article.coverUrl) else emptyList()
 }
 
-private fun buildHeyboxHeatBadge(article: BiliArticleItem): String {
+internal fun buildHeyboxHeatBadge(article: BiliArticleItem): String {
     return when {
         article.favoriteCount >= 10_000L -> "${Formatters.formatPlayCount(article.favoriteCount)}收藏"
         article.favoriteCount >= 1_000L -> "${(article.favoriteCount / 1000L) * 1000}+收藏"

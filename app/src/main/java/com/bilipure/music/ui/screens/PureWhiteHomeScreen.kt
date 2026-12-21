@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -144,6 +145,7 @@ fun PureWhiteHomeScreen(
     onRefreshInstrumental: () -> Unit,
     onRefreshChinese: () -> Unit,
     onOpenAiMatch: () -> Unit,
+    onOpenNovel: () -> Unit = {},
     onOpenSearch: () -> Unit,
     onOpenCuratedPlaylist: (HomeCuratedPlaylist) -> Unit,
     onPlayCuratedPlaylist: (HomeCuratedPlaylist) -> Unit,
@@ -345,7 +347,7 @@ fun PureWhiteHomeScreen(
             .comicPaperBackground(palette)
             .statusBarsPadding(),
     ) {
-        // 1. Pinned Minimal Top Bar: Left 「歌单」 pill + Right search bar
+        // 1. Pinned Minimal Top Bar: Left 「歌单」 + 「小说」 pills + Right search bar
         val matchPillShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(50)
         val searchPillShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(50)
         Row(
@@ -353,48 +355,92 @@ fun PureWhiteHomeScreen(
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(top = 12.dp, bottom = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(
-                modifier = Modifier
-                    .height(38.dp)
-                    .pressableScale()
-                    .comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
-                    .clip(matchPillShape)
-                    .background(if (palette.isComicCard) palette.accentFill else palette.accentSoft)
-                    .then(
-                        if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, matchPillShape) else Modifier
-                    )
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onOpenAiMatch()
-                    }
-                    .padding(horizontal = 15.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
-                    contentDescription = tr("歌单", "Match"),
-                    tint = if (palette.isComicCard) palette.onAccentFill else palette.accent,
-                    modifier = Modifier.size(18.dp),
-                )
-                Text(
-                    text = tr("歌单", "Match"),
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                    ),
-                    color = if (palette.isComicCard) palette.onAccentFill else palette.accent,
-                    maxLines = 1,
-                    softWrap = false,
-                )
+                Row(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .pressableScale()
+                        .comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
+                        .clip(matchPillShape)
+                        .background(if (palette.isComicCard) palette.accentFill else palette.accentSoft)
+                        .then(
+                            if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, matchPillShape) else Modifier
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenAiMatch()
+                        }
+                        .padding(horizontal = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                        contentDescription = tr("歌单", "Match"),
+                        tint = if (palette.isComicCard) palette.onAccentFill else palette.accent,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Text(
+                        text = tr("歌单", "Match"),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = if (palette.isComicCard) palette.onAccentFill else palette.accent,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+
+                // Novel Reader Entry Pill (matches 「歌单」 height, corner radius, surface, typography & theme)
+                Row(
+                    modifier = Modifier
+                        .height(38.dp)
+                        .pressableScale()
+                        .comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
+                        .clip(matchPillShape)
+                        .background(if (palette.isComicCard) palette.accentFill else palette.accentSoft)
+                        .then(
+                            if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, matchPillShape) else Modifier
+                        )
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenNovel()
+                        }
+                        .padding(horizontal = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                        contentDescription = tr("小说", "Novel"),
+                        tint = if (palette.isComicCard) palette.onAccentFill else palette.accent,
+                        modifier = Modifier.size(17.dp),
+                    )
+                    Text(
+                        text = tr("小说", "Novel"),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        ),
+                        color = if (palette.isComicCard) palette.onAccentFill else palette.accent,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
+
+            Spacer(modifier = Modifier.weight(1f))
 
             Row(
                 modifier = Modifier
-                    .fillMaxWidth(0.46f)
+                    .fillMaxWidth(0.42f)
                     .height(38.dp)
                     .pressableScale(0.98f)
                     .then(
@@ -415,15 +461,15 @@ fun PureWhiteHomeScreen(
                         if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, searchPillShape) else Modifier
                     )
                     .clickable(onClick = onOpenSearch)
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = tr("搜索", "Search"),
                     tint = palette.textSecondary,
-                    modifier = Modifier.size(17.dp),
+                    modifier = Modifier.size(16.dp),
                 )
                 Text(
                     text = tr("搜索歌曲", "Search"),

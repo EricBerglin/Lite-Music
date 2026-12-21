@@ -61,14 +61,63 @@ import java.io.File
 import java.io.FileOutputStream
 
 /**
+ * Built-in phone-adapted (1280×2772, 19.5:9) HD splash artworks.
+ */
+enum class BuiltInSplashPreset(
+    val id: String,
+    val drawableRes: Int,
+    val labelZh: String,
+    val labelEn: String,
+    val useLightStatusBar: Boolean,
+    val fallbackColor: Color,
+) {
+    CLASSIC_WHITE(
+        id = "classic_white",
+        drawableRes = R.drawable.miku_splash_poster,
+        labelZh = "纯白初音",
+        labelEn = "Pure White",
+        useLightStatusBar = true,
+        fallbackColor = Color.White,
+    ),
+    SNOWBOARD(
+        id = "snowboard",
+        drawableRes = R.drawable.miku_splash_snowboard,
+        labelZh = "雪山单板",
+        labelEn = "Snowboard",
+        useLightStatusBar = false,
+        fallbackColor = Color(0xFF333F6A),
+    ),
+    CHRISTMAS(
+        id = "christmas",
+        drawableRes = R.drawable.miku_splash_christmas,
+        labelZh = "圣诞礼盒",
+        labelEn = "Christmas",
+        useLightStatusBar = true,
+        fallbackColor = Color.White,
+    ),
+}
+
+const val SPLASH_MODE_ROTATE = "rotate"
+
+fun resolveBuiltInSplashPreset(mode: String, rotationIndex: Int): BuiltInSplashPreset {
+    val entries = BuiltInSplashPreset.entries
+    if (mode == SPLASH_MODE_ROTATE || mode.isBlank()) {
+        val safeIdx = ((rotationIndex % entries.size) + entries.size) % entries.size
+        return entries[safeIdx]
+    }
+    return entries.firstOrNull { it.id == mode } ?: BuiltInSplashPreset.CLASSIC_WHITE
+}
+
+/**
  * MikuMiku Cold-Start Splash:
- * - Default mode: Full-bleed phone-adapted winter flute illustration (`miku_splash_poster.jpg`),
- *   2.2s duration with gentle settle zoom, dual-stage X-axis linear motor haptics, tap anywhere to skip.
+ * - Built-in mode: Full-bleed phone-adapted HD illustration (supports 3-artwork rotation or single pinned artwork),
+ *   gentle settle zoom, dual-stage X-axis linear motor haptics, 4-corner rounding, tap anywhere to skip.
  * - Custom wallpaper mode: User's chosen gallery image full-bleed with subtle bottom readability scrim & slogan.
  */
 @Composable
 fun MajorSplashOverlay(
     durationMs: Int = 2200,
+    builtInPreset: BuiltInSplashPreset = BuiltInSplashPreset.CLASSIC_WHITE,
     customImagePath: String = "",
     customSlogan: String = "",
     showLogoOnCustom: Boolean = true,
@@ -106,7 +155,7 @@ fun MajorSplashOverlay(
     }
 
     LaunchedEffect(Unit) {
-        val totalMs = (if (hasCustomImage) durationMs.coerceIn(900, 4000) else 2200).toLong()
+        val totalMs = durationMs.coerceIn(900, 4000).toLong()
         val exitMs = 260L
 
         if (reducedMotion) {
@@ -169,7 +218,7 @@ fun MajorSplashOverlay(
             .fillMaxSize()
             .graphicsLayer { alpha = overlayAlpha.value }
             .clip(RoundedCornerShape(36.dp))
-            .background(if (hasCustomImage) Color(0xFF152546) else Color.White)
+            .background(if (hasCustomImage) Color(0xFF152546) else builtInPreset.fallbackColor)
             .clickable(
                 interactionSource = null,
                 indication = null,
@@ -204,10 +253,10 @@ fun MajorSplashOverlay(
                     ),
             )
         } else {
-            // Default Phone-Adapted Full-Bleed Illustration Splash (2.2s)
+            // Built-in Phone-Adapted Full-Bleed HD Illustration Splash
             Image(
-                painter = painterResource(id = R.drawable.miku_splash_poster),
-                contentDescription = "MikuMiku",
+                painter = painterResource(id = builtInPreset.drawableRes),
+                contentDescription = "MikuMiku · ${builtInPreset.labelZh}",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()

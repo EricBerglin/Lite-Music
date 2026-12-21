@@ -155,6 +155,9 @@ class BiliPureDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
         createRecommendationTables(db)
         createMusicRecV3Tables(db)
         createContentReserveV4Tables(db)
+        createMultiPlatformFeedV5Tables(db)
+        createLiveStreamingV6Tables(db)
+        createZhihuDetailV7Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -167,6 +170,138 @@ class BiliPureDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
         if (oldVersion < 4) {
             createContentReserveV4Tables(db)
         }
+        if (oldVersion < 5) {
+            createMultiPlatformFeedV5Tables(db)
+        }
+        if (oldVersion < 6) {
+            createLiveStreamingV6Tables(db)
+        }
+        if (oldVersion < 7) {
+            createZhihuDetailV7Tables(db)
+        }
+    }
+
+    private fun createZhihuDetailV7Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS zhihu_detail_cache (
+                cache_key TEXT PRIMARY KEY,
+                content_type TEXT NOT NULL,
+                content_id TEXT NOT NULL,
+                completeness TEXT NOT NULL DEFAULT 'summary',
+                content_source TEXT NOT NULL DEFAULT 'unknown',
+                cache_version INTEGER NOT NULL DEFAULT 2,
+                fetched_at INTEGER NOT NULL DEFAULT 0,
+                expires_at INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_zhihu_detail_fetched ON zhihu_detail_cache(fetched_at DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_zhihu_detail_expires ON zhihu_detail_cache(expires_at)")
+    }
+
+    private fun createLiveStreamingV6Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS live_followed_anchors (
+                global_id TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                anchor_uid INTEGER NOT NULL DEFAULT 0,
+                room_id TEXT NOT NULL,
+                short_id TEXT NOT NULL DEFAULT '',
+                anchor_name TEXT NOT NULL,
+                anchor_avatar TEXT NOT NULL DEFAULT '',
+                last_title TEXT NOT NULL DEFAULT '',
+                area_name TEXT NOT NULL DEFAULT '',
+                last_live_status INTEGER NOT NULL DEFAULT -1,
+                followed_at INTEGER NOT NULL,
+                last_watched_at INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_live_follow_order ON live_followed_anchors(last_live_status DESC, followed_at DESC)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS live_watch_history (
+                global_id TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                room_id TEXT NOT NULL,
+                anchor_uid INTEGER NOT NULL DEFAULT 0,
+                anchor_name TEXT NOT NULL,
+                anchor_avatar TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                cover_url TEXT NOT NULL DEFAULT '',
+                area_name TEXT NOT NULL DEFAULT '',
+                watched_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_live_history_time ON live_watch_history(watched_at DESC)")
+    }
+
+    private fun createMultiPlatformFeedV5Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS multi_feed_items (
+                global_id TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                original_id TEXT NOT NULL,
+                canonical_url TEXT NOT NULL DEFAULT '',
+                primary_category TEXT NOT NULL DEFAULT 'all',
+                secondary_category TEXT NOT NULL DEFAULT '',
+                title TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT '',
+                publish_time_sec INTEGER NOT NULL DEFAULT 0,
+                quality_score REAL NOT NULL DEFAULT 70.0,
+                popularity_score REAL NOT NULL DEFAULT 0.0,
+                ingested_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                exposed INTEGER NOT NULL DEFAULT 0,
+                viewed INTEGER NOT NULL DEFAULT 0,
+                payload_json TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_mfeed_plat_cat_time ON multi_feed_items(platform, primary_category, publish_time_sec DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_mfeed_cat_qual ON multi_feed_items(primary_category, exposed, quality_score DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_mfeed_url ON multi_feed_items(canonical_url)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_mfeed_expires ON multi_feed_items(expires_at)")
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS multi_feed_source_state (
+                platform TEXT PRIMARY KEY,
+                etag TEXT NOT NULL DEFAULT '',
+                last_modified TEXT NOT NULL DEFAULT '',
+                last_success_at INTEGER NOT NULL DEFAULT 0,
+                last_error_at INTEGER NOT NULL DEFAULT 0,
+                last_error_msg TEXT NOT NULL DEFAULT '',
+                consecutive_failures INTEGER NOT NULL DEFAULT 0,
+                cooldown_until INTEGER NOT NULL DEFAULT 0,
+                cursor_page INTEGER NOT NULL DEFAULT 1,
+                cursor_token TEXT NOT NULL DEFAULT ''
+            )
+            """.trimIndent()
+        )
+
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS multi_feed_bookmarks (
+                global_id TEXT PRIMARY KEY,
+                platform TEXT NOT NULL,
+                title TEXT NOT NULL,
+                author TEXT NOT NULL DEFAULT '',
+                cover_url TEXT NOT NULL DEFAULT '',
+                original_url TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL,
+                saved_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_mfeed_bm_time ON multi_feed_bookmarks(saved_at DESC)")
     }
 
     private fun createContentReserveV4Tables(db: SQLiteDatabase) {
@@ -1294,11 +1429,592 @@ class BiliPureDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, nu
         return list
     }
 
+    // =========================================================================
+    // Multi-Platform Feed V5 Persistence (Non-destructive incremental tables)
+    // =========================================================================
+
+    fun loadMultiFeedPayloads(globalIds: Collection<String>): Map<String, String> {
+        if (globalIds.isEmpty()) return emptyMap()
+        val ids = globalIds.distinct()
+        val placeholders = ids.joinToString(",") { "?" }
+        val out = HashMap<String, String>(ids.size)
+        readableDatabase.rawQuery(
+            "SELECT global_id, payload_json FROM multi_feed_items WHERE global_id IN ($placeholders)",
+            ids.toTypedArray(),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out[c.getString(0)] = c.getString(1)
+            }
+        }
+        return out
+    }
+
+    fun upsertMultiFeedRows(rows: List<MultiFeedDbRow>, maxRowsPerPlatform: Int = 220) {
+        if (rows.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val touchedPlatforms = HashSet<String>()
+            for (r in rows) {
+                touchedPlatforms += r.platform
+                val cv = ContentValues().apply {
+                    put("global_id", r.globalId)
+                    put("platform", r.platform)
+                    put("content_type", r.contentType)
+                    put("original_id", r.originalId)
+                    put("canonical_url", r.canonicalUrl)
+                    put("primary_category", r.primaryCategory)
+                    put("secondary_category", r.secondaryCategory)
+                    put("title", r.title)
+                    put("author", r.author)
+                    put("publish_time_sec", r.publishTimeSec)
+                    put("quality_score", r.qualityScore)
+                    put("popularity_score", r.popularityScore)
+                    put("expires_at", r.expiresAtMs)
+                    put("payload_json", r.payloadJson)
+                }
+                // Preserve first-discovered ingested_at + exposed/viewed flags when refreshing existing items!
+                val updated = db.update("multi_feed_items", cv, "global_id = ?", arrayOf(r.globalId))
+                if (updated == 0) {
+                    cv.put("ingested_at", r.ingestedAtMs)
+                    cv.put("exposed", if (r.exposed) 1 else 0)
+                    cv.put("viewed", if (r.viewed) 1 else 0)
+                    db.insertWithOnConflict("multi_feed_items", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                }
+            }
+            for (plat in touchedPlatforms) {
+                db.execSQL(
+                    """
+                    DELETE FROM multi_feed_items
+                    WHERE platform = ? AND global_id NOT IN (
+                        SELECT global_id FROM multi_feed_items
+                        WHERE platform = ?
+                        ORDER BY exposed ASC, publish_time_sec DESC, quality_score DESC
+                        LIMIT ?
+                    )
+                    """.trimIndent(),
+                    arrayOf(plat, plat, maxRowsPerPlatform.toString()),
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun queryMultiFeedRows(
+        platforms: Set<String>,
+        categoryId: String?,
+        includeExpired: Boolean,
+        nowMs: Long,
+        limit: Int = 180,
+    ): List<MultiFeedDbRow> {
+        if (platforms.isEmpty()) return emptyList()
+        val placeholders = platforms.joinToString(",") { "?" }
+        val args = ArrayList<String>(platforms.size + 4)
+        args.addAll(platforms)
+        val where = StringBuilder("platform IN ($placeholders)")
+        if (!categoryId.isNullOrBlank() && categoryId != "all" && categoryId != "hot_list") {
+            where.append(" AND primary_category = ?")
+            args.add(categoryId)
+        }
+        if (!includeExpired) {
+            where.append(" AND expires_at > ?")
+            args.add(nowMs.toString())
+        }
+        args.add(limit.toString())
+
+        val out = ArrayList<MultiFeedDbRow>()
+        readableDatabase.rawQuery(
+            """
+            SELECT global_id, platform, content_type, original_id, canonical_url,
+                   primary_category, secondary_category, title, author,
+                   publish_time_sec, quality_score, popularity_score,
+                   ingested_at, expires_at, exposed, viewed, payload_json
+            FROM multi_feed_items
+            WHERE $where
+            ORDER BY exposed ASC, quality_score DESC, publish_time_sec DESC
+            LIMIT ?
+            """.trimIndent(),
+            args.toTypedArray(),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += readMultiFeedRow(c)
+            }
+        }
+        return out
+    }
+
+    fun searchMultiFeedLocal(
+        query: String,
+        platforms: Set<String>,
+        limit: Int = 40,
+    ): List<MultiFeedDbRow> {
+        val clean = query.trim()
+        if (clean.isBlank() || platforms.isEmpty()) return emptyList()
+        val placeholders = platforms.joinToString(",") { "?" }
+        val like = "%$clean%"
+        val args = ArrayList<String>(platforms.size + 4)
+        args.addAll(platforms)
+        args.add(like)
+        args.add(like)
+        args.add(like)
+        args.add(limit.toString())
+
+        val out = ArrayList<MultiFeedDbRow>()
+        readableDatabase.rawQuery(
+            """
+            SELECT global_id, platform, content_type, original_id, canonical_url,
+                   primary_category, secondary_category, title, author,
+                   publish_time_sec, quality_score, popularity_score,
+                   ingested_at, expires_at, exposed, viewed, payload_json
+            FROM multi_feed_items
+            WHERE platform IN ($placeholders)
+              AND (title LIKE ? OR author LIKE ? OR payload_json LIKE ?)
+            ORDER BY quality_score DESC, publish_time_sec DESC
+            LIMIT ?
+            """.trimIndent(),
+            args.toTypedArray(),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += readMultiFeedRow(c)
+            }
+        }
+        return out
+    }
+
+    fun markMultiFeedExposed(globalId: String, viewed: Boolean) {
+        val cv = ContentValues().apply {
+            put("exposed", 1)
+            if (viewed) put("viewed", 1)
+        }
+        writableDatabase.update("multi_feed_items", cv, "global_id = ?", arrayOf(globalId))
+    }
+
+    fun deleteExpiredMultiFeedItems(nowMs: Long): Int =
+        writableDatabase.delete("multi_feed_items", "expires_at < ?", arrayOf((nowMs - 48L * 3600_000L).toString()))
+
+    fun loadExposedMultiFeedIds(platforms: Set<String>): Set<String> {
+        if (platforms.isEmpty()) return emptySet()
+        val placeholders = platforms.joinToString(",") { "?" }
+        val out = HashSet<String>()
+        readableDatabase.rawQuery(
+            "SELECT global_id FROM multi_feed_items WHERE exposed = 1 AND platform IN ($placeholders)",
+            platforms.toTypedArray(),
+        ).use { c ->
+            while (c.moveToNext()) out += c.getString(0)
+        }
+        return out
+    }
+
+    fun loadViewedMultiFeedIds(platforms: Set<String>): Set<String> {
+        if (platforms.isEmpty()) return emptySet()
+        val placeholders = platforms.joinToString(",") { "?" }
+        val out = HashSet<String>()
+        readableDatabase.rawQuery(
+            "SELECT global_id FROM multi_feed_items WHERE viewed = 1 AND platform IN ($placeholders)",
+            platforms.toTypedArray(),
+        ).use { c ->
+            while (c.moveToNext()) out += c.getString(0)
+        }
+        return out
+    }
+
+    fun clearMultiFeedCacheForPlatform(platformId: String) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("multi_feed_items", "platform = ?", arrayOf(platformId))
+            db.delete("multi_feed_source_state", "platform = ?", arrayOf(platformId))
+            if (platformId == "zhihu") {
+                db.delete("zhihu_detail_cache", null, null)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun clearAllMultiFeedCache() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("multi_feed_items", null, null)
+            db.delete("multi_feed_source_state", null, null)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun countMultiFeedByPlatform(nowMs: Long): Map<String, Int> {
+        val map = HashMap<String, Int>()
+        readableDatabase.rawQuery(
+            "SELECT platform, COUNT(*) FROM multi_feed_items WHERE expires_at > ? GROUP BY platform",
+            arrayOf(nowMs.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                map[c.getString(0)] = c.getInt(1)
+            }
+        }
+        return map
+    }
+
+    fun loadAllMultiFeedSourceStates(): Map<String, com.bilipure.music.core.feed.FeedSourceStateRecord> {
+        val map = HashMap<String, com.bilipure.music.core.feed.FeedSourceStateRecord>()
+        readableDatabase.rawQuery(
+            """
+            SELECT platform, etag, last_modified, last_success_at, last_error_at,
+                   last_error_msg, consecutive_failures, cooldown_until, cursor_page, cursor_token
+            FROM multi_feed_source_state
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val p = c.getString(0)
+                map[p] = com.bilipure.music.core.feed.FeedSourceStateRecord(
+                    platformId = p,
+                    etag = c.getString(1).orEmpty(),
+                    lastModified = c.getString(2).orEmpty(),
+                    lastSuccessAtMs = c.getLong(3),
+                    lastErrorAtMs = c.getLong(4),
+                    lastErrorMessage = c.getString(5).orEmpty(),
+                    consecutiveFailures = c.getInt(6),
+                    cooldownUntilMs = c.getLong(7),
+                    cursorPage = c.getInt(8).coerceAtLeast(1),
+                    cursorToken = c.getString(9).orEmpty(),
+                )
+            }
+        }
+        return map
+    }
+
+    fun upsertMultiFeedSourceState(state: com.bilipure.music.core.feed.FeedSourceStateRecord) {
+        val cv = ContentValues().apply {
+            put("platform", state.platformId)
+            put("etag", state.etag)
+            put("last_modified", state.lastModified)
+            put("last_success_at", state.lastSuccessAtMs)
+            put("last_error_at", state.lastErrorAtMs)
+            put("last_error_msg", state.lastErrorMessage)
+            put("consecutive_failures", state.consecutiveFailures)
+            put("cooldown_until", state.cooldownUntilMs)
+            put("cursor_page", state.cursorPage)
+            put("cursor_token", state.cursorToken)
+        }
+        writableDatabase.insertWithOnConflict("multi_feed_source_state", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun toggleMultiFeedBookmark(
+        globalId: String,
+        platform: String,
+        title: String,
+        author: String,
+        coverUrl: String,
+        originalUrl: String,
+        payloadJson: String,
+        nowMs: Long,
+    ): Boolean {
+        val db = writableDatabase
+        val exists = db.rawQuery("SELECT 1 FROM multi_feed_bookmarks WHERE global_id = ?", arrayOf(globalId)).use { it.moveToFirst() }
+        return if (exists) {
+            db.delete("multi_feed_bookmarks", "global_id = ?", arrayOf(globalId))
+            false
+        } else {
+            val cv = ContentValues().apply {
+                put("global_id", globalId)
+                put("platform", platform)
+                put("title", title)
+                put("author", author)
+                put("cover_url", coverUrl)
+                put("original_url", originalUrl)
+                put("payload_json", payloadJson)
+                put("saved_at", nowMs)
+            }
+            db.insertWithOnConflict("multi_feed_bookmarks", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            true
+        }
+    }
+
+    fun loadBookmarkedGlobalIds(): Set<String> {
+        val out = HashSet<String>()
+        readableDatabase.rawQuery("SELECT global_id FROM multi_feed_bookmarks", null).use { c ->
+            while (c.moveToNext()) out += c.getString(0)
+        }
+        return out
+    }
+
+    fun loadBookmarkedMultiFeedPayloads(
+        platformFilter: String? = null,
+        query: String = "",
+        limit: Int = 120,
+    ): List<Pair<String, Long>> {
+        val where = ArrayList<String>()
+        val args = ArrayList<String>()
+        if (!platformFilter.isNullOrBlank()) {
+            where += "platform = ?"
+            args += platformFilter.trim()
+        }
+        val cleanQ = query.trim()
+        if (cleanQ.isNotBlank()) {
+            val like = "%$cleanQ%"
+            where += "(title LIKE ? OR author LIKE ?)"
+            args += like
+            args += like
+        }
+        args += limit.coerceAtLeast(10).toString()
+        val whereSql = if (where.isEmpty()) "" else "WHERE ${where.joinToString(" AND ")}"
+        val out = ArrayList<Pair<String, Long>>()
+        readableDatabase.rawQuery(
+            "SELECT payload_json, saved_at FROM multi_feed_bookmarks $whereSql ORDER BY saved_at DESC LIMIT ?",
+            args.toTypedArray(),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += (c.getString(0) to c.getLong(1))
+            }
+        }
+        return out
+    }
+
+    private fun readMultiFeedRow(c: Cursor): MultiFeedDbRow = MultiFeedDbRow(
+        globalId = c.getString(0),
+        platform = c.getString(1),
+        contentType = c.getString(2),
+        originalId = c.getString(3),
+        canonicalUrl = c.getString(4).orEmpty(),
+        primaryCategory = c.getString(5).orEmpty(),
+        secondaryCategory = c.getString(6).orEmpty(),
+        title = c.getString(7).orEmpty(),
+        author = c.getString(8).orEmpty(),
+        publishTimeSec = c.getLong(9),
+        qualityScore = c.getDouble(10),
+        popularityScore = c.getDouble(11),
+        ingestedAtMs = c.getLong(12),
+        expiresAtMs = c.getLong(13),
+        exposed = c.getInt(14) != 0,
+        viewed = c.getInt(15) != 0,
+        payloadJson = c.getString(16).orEmpty(),
+    )
+
+    // =========================================================================
+    // Live Streaming Local Favorites & Watch History (V6)
+    // =========================================================================
+
+    fun upsertLiveFollow(anchor: com.bilipure.music.core.live.LiveFollowedAnchor) {
+        val cv = ContentValues().apply {
+            put("global_id", anchor.globalId)
+            put("platform", anchor.platform.id)
+            put("anchor_uid", anchor.anchorUid)
+            put("room_id", anchor.roomId)
+            put("short_id", anchor.shortId)
+            put("anchor_name", anchor.anchorName)
+            put("anchor_avatar", anchor.anchorAvatar)
+            put("last_title", anchor.lastTitle)
+            put("area_name", anchor.areaName)
+            put("last_live_status", anchor.lastLiveStatus.code)
+            put("followed_at", anchor.followedAtMs)
+            put("last_watched_at", anchor.lastWatchedAtMs)
+        }
+        writableDatabase.insertWithOnConflict("live_followed_anchors", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun removeLiveFollow(globalId: String) {
+        writableDatabase.delete("live_followed_anchors", "global_id = ?", arrayOf(globalId))
+    }
+
+    fun updateLiveFollowStatus(
+        globalId: String,
+        statusCode: Int,
+        lastTitle: String? = null,
+        areaName: String? = null,
+        watchedAtMs: Long? = null,
+    ) {
+        val cv = ContentValues().apply {
+            put("last_live_status", statusCode)
+            if (!lastTitle.isNullOrBlank()) put("last_title", lastTitle)
+            if (!areaName.isNullOrBlank()) put("area_name", areaName)
+            if (watchedAtMs != null && watchedAtMs > 0L) put("last_watched_at", watchedAtMs)
+        }
+        writableDatabase.update("live_followed_anchors", cv, "global_id = ?", arrayOf(globalId))
+    }
+
+    fun loadAllLiveFollows(): List<com.bilipure.music.core.live.LiveFollowedAnchor> {
+        val out = ArrayList<com.bilipure.music.core.live.LiveFollowedAnchor>()
+        readableDatabase.rawQuery(
+            """
+            SELECT global_id, platform, anchor_uid, room_id, short_id, anchor_name,
+                   anchor_avatar, last_title, area_name, last_live_status, followed_at, last_watched_at
+            FROM live_followed_anchors
+            ORDER BY CASE WHEN last_live_status = 1 THEN 0 ELSE 1 END, last_watched_at DESC, followed_at DESC
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += com.bilipure.music.core.live.LiveFollowedAnchor(
+                    globalId = c.getString(0),
+                    platform = com.bilipure.music.core.live.LivePlatform.fromId(c.getString(1)),
+                    anchorUid = c.getLong(2),
+                    roomId = c.getString(3),
+                    shortId = c.getString(4),
+                    anchorName = c.getString(5),
+                    anchorAvatar = c.getString(6),
+                    lastTitle = c.getString(7),
+                    areaName = c.getString(8),
+                    lastLiveStatus = com.bilipure.music.core.live.LiveRoomStatus.fromBiliCode(c.getInt(9)),
+                    followedAtMs = c.getLong(10),
+                    lastWatchedAtMs = c.getLong(11),
+                )
+            }
+        }
+        return out
+    }
+
+    fun upsertLiveHistory(entry: com.bilipure.music.core.live.LiveHistoryEntry, maxRows: Int = 100) {
+        val cv = ContentValues().apply {
+            put("global_id", entry.globalId)
+            put("platform", entry.platform.id)
+            put("room_id", entry.roomId)
+            put("anchor_uid", entry.anchorUid)
+            put("anchor_name", entry.anchorName)
+            put("anchor_avatar", entry.anchorAvatar)
+            put("title", entry.title)
+            put("cover_url", entry.coverUrl)
+            put("area_name", entry.areaName)
+            put("watched_at", entry.watchedAtMs)
+        }
+        val db = writableDatabase
+        db.insertWithOnConflict("live_watch_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        db.execSQL(
+            """
+            DELETE FROM live_watch_history
+            WHERE global_id NOT IN (
+                SELECT global_id FROM live_watch_history ORDER BY watched_at DESC LIMIT ?
+            )
+            """.trimIndent(),
+            arrayOf(maxRows.coerceAtLeast(20)),
+        )
+    }
+
+    fun loadLiveHistory(limit: Int = 60): List<com.bilipure.music.core.live.LiveHistoryEntry> {
+        val out = ArrayList<com.bilipure.music.core.live.LiveHistoryEntry>()
+        readableDatabase.rawQuery(
+            """
+            SELECT global_id, platform, room_id, anchor_uid, anchor_name,
+                   anchor_avatar, title, cover_url, area_name, watched_at
+            FROM live_watch_history
+            ORDER BY watched_at DESC
+            LIMIT ?
+            """.trimIndent(),
+            arrayOf(limit.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += com.bilipure.music.core.live.LiveHistoryEntry(
+                    globalId = c.getString(0),
+                    platform = com.bilipure.music.core.live.LivePlatform.fromId(c.getString(1)),
+                    roomId = c.getString(2),
+                    anchorUid = c.getLong(3),
+                    anchorName = c.getString(4),
+                    anchorAvatar = c.getString(5),
+                    title = c.getString(6),
+                    coverUrl = c.getString(7),
+                    areaName = c.getString(8),
+                    watchedAtMs = c.getLong(9),
+                )
+            }
+        }
+        return out
+    }
+
+    fun clearLiveHistory() {
+        writableDatabase.delete("live_watch_history", null, null)
+    }
+
+    // =========================================================================
+    // Zhihu Detail Cache V7 (Separated from feed summary cache; anti-clobber)
+    // =========================================================================
+
+    fun loadZhihuDetailPayload(cacheKey: String): String? {
+        readableDatabase.rawQuery(
+            "SELECT payload_json FROM zhihu_detail_cache WHERE cache_key = ? LIMIT 1",
+            arrayOf(cacheKey),
+        ).use { c ->
+            return if (c.moveToFirst()) c.getString(0) else null
+        }
+    }
+
+    fun upsertZhihuDetailRow(
+        cacheKey: String,
+        contentType: String,
+        contentId: String,
+        completeness: String,
+        contentSource: String,
+        cacheVersion: Int,
+        fetchedAtMs: Long,
+        expiresAtMs: Long,
+        payloadJson: String,
+        maxRows: Int = 260,
+    ) {
+        val db = writableDatabase
+        val cv = ContentValues().apply {
+            put("cache_key", cacheKey)
+            put("content_type", contentType)
+            put("content_id", contentId)
+            put("completeness", completeness)
+            put("content_source", contentSource)
+            put("cache_version", cacheVersion)
+            put("fetched_at", fetchedAtMs)
+            put("expires_at", expiresAtMs)
+            put("payload_json", payloadJson)
+        }
+        db.insertWithOnConflict("zhihu_detail_cache", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        db.execSQL(
+            """
+            DELETE FROM zhihu_detail_cache
+            WHERE cache_key NOT IN (
+                SELECT cache_key FROM zhihu_detail_cache
+                ORDER BY CASE WHEN completeness = 'full' THEN 0 ELSE 1 END, fetched_at DESC
+                LIMIT ?
+            )
+            """.trimIndent(),
+            arrayOf(maxRows.coerceAtLeast(40).toString()),
+        )
+    }
+
+    fun clearZhihuDetailCache() {
+        writableDatabase.delete("zhihu_detail_cache", null, null)
+    }
+
+    fun countZhihuDetailCache(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM zhihu_detail_cache", null).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
     companion object {
-        private const val DB_NAME = "bilipure_music.db"
-        internal const val DB_VERSION = 4
+        internal const val DB_NAME = "bilipure_music.db"
+        internal const val DB_VERSION = 7
     }
 }
+
+data class MultiFeedDbRow(
+    val globalId: String,
+    val platform: String,
+    val contentType: String,
+    val originalId: String,
+    val canonicalUrl: String,
+    val primaryCategory: String,
+    val secondaryCategory: String,
+    val title: String,
+    val author: String,
+    val publishTimeSec: Long,
+    val qualityScore: Double,
+    val popularityScore: Double,
+    val ingestedAtMs: Long,
+    val expiresAtMs: Long,
+    val exposed: Boolean = false,
+    val viewed: Boolean = false,
+    val payloadJson: String,
+)
 
 data class ReservePoolRow(
     val accountId: Long,

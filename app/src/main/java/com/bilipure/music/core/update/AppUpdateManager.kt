@@ -140,16 +140,16 @@ class AppUpdateManager(
 
     /**
      * Background check after app startup:
-     * - Runs ONLY on official release builds when `autoUpdateCheckEnabled == true`
+     * - Runs whenever `autoUpdateCheckEnabled == true` (controlled by Settings -> 自动检查更新)
      * - Throttled to at most once every 24 hours
      * - Respects ignored versionCode (automatically resumes notifying when a newer versionCode arrives!)
      * - Silent on failure / missing update.json / up-to-date.
      */
     fun checkForUpdateOnLaunch() {
-        if (!isInAppUpdateEnabled) return
-        if (!prefs.autoUpdateCheckEnabled.value) return
         val now = System.currentTimeMillis()
-        if (!shouldRunAutoCheck(prefs.getLastAutoUpdateCheckMs(), now)) return
+        if (!shouldRunAutoCheckOnLaunch(prefs.autoUpdateCheckEnabled.value, prefs.getLastAutoUpdateCheckMs(), now)) {
+            return
+        }
         if (checkJob?.isActive == true || downloadJob?.isActive == true) return
 
         prefs.setLastAutoUpdateCheckMs(now)
@@ -174,6 +174,7 @@ class AppUpdateManager(
                         selectedVariant = preferredVariant,
                         selectedSource = sourcePref,
                         isAutoCheck = true,
+                        isOfficialReleaseBuild = isInAppUpdateEnabled,
                     )
                 }
             }
@@ -182,17 +183,10 @@ class AppUpdateManager(
 
     /**
      * User-initiated manual check from Settings -> About -> Check for Updates.
-     * Bypasses 24h auto-check throttle and ignored-version suppression.
+     * Works on all builds (both official release and local optimized/test builds),
+     * bypassing the 24h auto-check throttle and ignored-version suppression.
      */
     fun checkForUpdateManually() {
-        if (!isInAppUpdateEnabled) {
-            _uiState.value = UpdateUiState.DisabledInTestBuild(
-                currentVersionName = currentVersionName,
-                currentVersionCode = currentVersionCode,
-                packageName = context.packageName,
-            )
-            return
-        }
         if (downloadJob?.isActive == true) return
 
         checkJob?.cancel()
@@ -215,6 +209,7 @@ class AppUpdateManager(
                         selectedVariant = preferredVariant,
                         selectedSource = sourcePref,
                         isAutoCheck = false,
+                        isOfficialReleaseBuild = isInAppUpdateEnabled,
                     )
                 }
                 is UpdateCheckOutcome.UpToDate -> {
@@ -224,6 +219,7 @@ class AppUpdateManager(
                         currentVersionCode = outcome.currentVersionCode,
                         latestVersionName = outcome.latestVersionName,
                         resolvedViaRoute = outcome.resolvedViaRoute,
+                        isOfficialReleaseBuild = isInAppUpdateEnabled,
                     )
                 }
                 is UpdateCheckOutcome.ManifestMissing -> {
@@ -285,7 +281,6 @@ class AppUpdateManager(
         variant: UpdatePackageVariant = prefs.updatePackageVariant.value,
         sourcePreference: UpdateSourcePreference = prefs.updateSourcePreference.value,
     ) {
-        if (!isInAppUpdateEnabled) return
         downloadJob?.cancel()
 
         val asset = update.assetFor(variant)
@@ -388,6 +383,7 @@ class AppUpdateManager(
                 selectedVariant = cur.activeVariant,
                 selectedSource = prefs.updateSourcePreference.value,
                 isAutoCheck = false,
+                isOfficialReleaseBuild = isInAppUpdateEnabled,
             )
         } else {
             _uiState.value = UpdateUiState.Idle
@@ -425,7 +421,6 @@ class AppUpdateManager(
      * user grants "Allow from this source" without re-downloading!
      */
     fun onHostActivityResumed(hostContext: Context) {
-        if (!isInAppUpdateEnabled) return
         val pendingUpdate = pendingPermissionUpdate ?: return
         val pendingVariant = pendingPermissionVariant
         val pendingApk = pendingPermissionApkFile ?: return
@@ -443,13 +438,19 @@ class AppUpdateManager(
                     currentVersionCode = currentVersionCode,
                     selectedVariant = pendingVariant,
                     selectedSource = prefs.updateSourcePreference.value,
+                    isOfficialReleaseBuild = isInAppUpdateEnabled,
                 )
                 return@launch
             }
             val asset = pendingUpdate.assetFor(pendingVariant)
             when (val verify = verifyDownloadedApk(pendingApk, pendingUpdate, asset)) {
                 ApkVerificationResult.Valid -> {
-                    _uiState.value = UpdateUiState.ReadyToInstall(pendingUpdate, pendingVariant, pendingApk)
+                    _uiState.value = UpdateUiState.ReadyToInstall(
+                        update = pendingUpdate,
+                        activeVariant = pendingVariant,
+                        apkFile = pendingApk,
+                        isOfficialReleaseBuild = isInAppUpdateEnabled,
+                    )
                     withContext(Dispatchers.Main) {
                         launchSystemInstaller(hostContext, pendingApk, pendingUpdate, pendingVariant)
                     }
@@ -474,7 +475,6 @@ class AppUpdateManager(
         update: AvailableUpdateInfo,
         variant: UpdatePackageVariant = prefs.updatePackageVariant.value,
     ) {
-        if (!isInAppUpdateEnabled) return
         if (!context.packageManager.canRequestPackageInstalls()) {
             pendingPermissionUpdate = update
             pendingPermissionVariant = variant
@@ -529,7 +529,12 @@ class AppUpdateManager(
         } else {
             pendingPermissionUpdate = null
             pendingPermissionApkFile = null
-            _uiState.value = UpdateUiState.ReadyToInstall(update, variant, apkFile)
+            _uiState.value = UpdateUiState.ReadyToInstall(
+                update = update,
+                activeVariant = variant,
+                apkFile = apkFile,
+                isOfficialReleaseBuild = isInAppUpdateEnabled,
+            )
             withContext(Dispatchers.Main) {
                 launchSystemInstaller(context, apkFile, update, variant)
             }
@@ -548,7 +553,9 @@ class AppUpdateManager(
             expectedAsset = asset,
             expectedPackageName = UpdateConstants.OFFICIAL_PACKAGE_NAME,
             expectedCertSha256 = UpdateConstants.OFFICIAL_CERT_SHA256,
-            installedAppCertSha256List = installedAppCerts,
+            // Official release builds additionally enforce cert consistency with the installed package;
+            // local debug/optimized builds still verify the pinned OFFICIAL_CERT_SHA256 & OFFICIAL_PACKAGE_NAME.
+            installedAppCertSha256List = if (isInAppUpdateEnabled) installedAppCerts else emptyList(),
             inspector = { file -> ApkIntegrityVerifier.inspectApkArchive(context, file) },
         )
     }
@@ -573,6 +580,12 @@ class AppUpdateManager(
 
         fun shouldRunAutoCheck(lastCheckMs: Long, nowMs: Long): Boolean =
             lastCheckMs <= 0L || (nowMs - lastCheckMs) >= UpdateConstants.AUTO_CHECK_INTERVAL_MS
+
+        fun shouldRunAutoCheckOnLaunch(
+            autoCheckEnabled: Boolean,
+            lastCheckMs: Long,
+            nowMs: Long,
+        ): Boolean = autoCheckEnabled && shouldRunAutoCheck(lastCheckMs, nowMs)
 
         fun shouldSuppressAutoPrompt(remoteVersionCode: Long, ignoredVersionCode: Long): Boolean =
             ignoredVersionCode > 0L && remoteVersionCode == ignoredVersionCode

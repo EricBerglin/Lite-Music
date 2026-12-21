@@ -102,8 +102,8 @@ android {
         applicationId = "com.bilipure.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.3.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("zh", "zh-rCN", "en")
@@ -186,6 +186,10 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
+
     packaging {
         resources {
             excludes += listOf(
@@ -227,17 +231,23 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Media3 ExoPlayer + MediaSession + OkHttp DataSource
+    // Media3 ExoPlayer + HLS Live + MediaSession + OkHttp DataSource
     val media3Version = "1.6.1"
     implementation("androidx.media3:media3-exoplayer:$media3Version")
+    implementation("androidx.media3:media3-exoplayer-hls:$media3Version")
     implementation("androidx.media3:media3-session:$media3Version")
     implementation("androidx.media3:media3-datasource-okhttp:$media3Version")
     implementation("androidx.media3:media3-common:$media3Version")
+
+    // Lightweight Brotli decoder (MIT/BSD) for Bilibili Live WebSocket danmaku protover=3 frames
+    implementation("org.brotli:dec:0.1.2")
 
     // Networking & Serialization
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jsoup:jsoup:1.18.3")
+    implementation("androidx.browser:browser:1.8.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.10.2")
 
     // Image loading & Cover Palette Extraction
@@ -250,9 +260,10 @@ dependencies {
     // Persistent Battery-Friendly Background Content Reserve Preloading
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 
-    // Unit Testing
+    // Unit Testing (includes Robolectric for real Android SQLite V4->V5 migration & query latency tests)
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
