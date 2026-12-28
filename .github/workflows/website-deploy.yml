@@ -39,11 +39,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-      - name: Read published version and verify release metadata
+      - name: Read published version and verify release & mirror integrity
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          node scripts/sync-release.mjs
+          node scripts/sync-release.mjs --verify-mirrors
           node scripts/prepare-pages.mjs
       - name: Check for changed release
         id: check

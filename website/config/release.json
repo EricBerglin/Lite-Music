@@ -22,7 +22,84 @@
     "sha256": "18506c9f3cb4edc191803f0435b963c570de55586f8fd66002bba4f9f2c91c3f",
     "note": "轻量版不随包附带 Kazumi 安装包，可通过 Kazumi 官方 Releases 单独安装。"
   },
-  "backupUrls": [],
+  "backupUrls": [
+    {
+      "id": "cdn-gh-proxy",
+      "label": "CDN 加速",
+      "url": "https://cdn.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a.apk",
+      "liteUrl": "https://cdn.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a-lite.apk",
+      "kind": "mirror",
+      "verified": true
+    },
+    {
+      "id": "hk-gh-proxy",
+      "label": "香港加速",
+      "url": "https://hk.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a.apk",
+      "liteUrl": "https://hk.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a-lite.apk",
+      "kind": "mirror",
+      "verified": true
+    }
+  ],
+  "downloadMirrors": [
+    {
+      "id": "cdn-gh-proxy",
+      "name": "CDN 加速",
+      "shortName": "CDN 加速",
+      "kind": "mirror",
+      "host": "cdn.gh-proxy.org",
+      "region": "全球 CDN",
+      "enabled": true,
+      "verified": true,
+      "autoRecommendEligible": true,
+      "status": "verified",
+      "rangeSupported": true,
+      "corsAllowed": true,
+      "reason": "",
+      "editions": {
+        "full": {
+          "url": "https://cdn.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a.apk",
+          "verified": true,
+          "status": "verified",
+          "reason": ""
+        },
+        "lite": {
+          "url": "https://cdn.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a-lite.apk",
+          "verified": true,
+          "status": "verified",
+          "reason": ""
+        }
+      }
+    },
+    {
+      "id": "hk-gh-proxy",
+      "name": "香港加速",
+      "shortName": "香港加速",
+      "kind": "mirror",
+      "host": "hk.gh-proxy.org",
+      "region": "香港节点",
+      "enabled": true,
+      "verified": true,
+      "autoRecommendEligible": true,
+      "status": "verified",
+      "rangeSupported": true,
+      "corsAllowed": true,
+      "reason": "",
+      "editions": {
+        "full": {
+          "url": "https://hk.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a.apk",
+          "verified": true,
+          "status": "verified",
+          "reason": ""
+        },
+        "lite": {
+          "url": "https://hk.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a-lite.apk",
+          "verified": true,
+          "status": "verified",
+          "reason": ""
+        }
+      }
+    }
+  ],
   "history": [
     {
       "tagName": "v1.4.0",

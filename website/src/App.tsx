@@ -4,6 +4,7 @@ import { Header } from './components/Header'
 import { Footer } from './components/Footer'
 import { BackToTop, MobileDownloadBar } from './components/FloatingUI'
 import { SakuraEffect } from './components/SakuraEffect'
+import { DownloadProvider } from './services/download/DownloadContext'
 import HomePage from './pages/HomePage'
 import { scrollToId } from './utils/scroll'
 
@@ -50,7 +51,7 @@ function PageLoading() {
 
 export default function App() {
   return (
-    <>
+    <DownloadProvider>
       <a className="skip-link" href="#main">
         跳到主要内容
       </a>
@@ -72,6 +73,6 @@ export default function App() {
       <Footer />
       <MobileDownloadBar />
       <BackToTop />
-    </>
+    </DownloadProvider>
   )
 }

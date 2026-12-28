@@ -123,11 +123,19 @@ try {
   await page.goto(baseUrl + '/', { waitUntil: 'networkidle' })
   await page.waitForTimeout(700)
 
+  const ALLOWED_APK_PREFIXES = [
+    'https://github.com/EricBerglin/Lite-Music/releases/download/',
+    'https://cdn.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/',
+    'https://hk.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/',
+  ]
+  const isWhitelistedApkHref = (href) =>
+    typeof href === 'string' && href.endsWith('.apk') && ALLOWED_APK_PREFIXES.some((p) => href.startsWith(p))
+
   await check('页面标题、首屏标题与主下载按钮存在', async () => {
     assert((await page.title()).includes('MikuMiku'), 'title 不含 MikuMiku')
     assert((await page.locator('.hero__title').innerText()).includes('MikuMiku'), '首屏标题缺失')
     const href = await page.locator('.hero__download').getAttribute('href')
-    assert(href && href.startsWith('https://github.com/EricBerglin/Lite-Music/releases/download/'), '首屏下载链接不是真实 APK 地址')
+    assert(isWhitelistedApkHref(href), `首屏下载链接不在白名单内：${href}`)
   })
 
   await check('首屏小电视点击切换表情', async () => {
@@ -522,19 +530,61 @@ try {
     assert((await page.locator('.theme-compare-handle').count()) === 1, '对比手柄未显示')
   })
 
-  await check('下载区：版本切换、SHA 复制、真实链接、二维码与历史版本', async () => {
+  await check('下载区：版本切换、多线路选择、首屏一致性、SHA 复制、二维码与历史版本', async () => {
     await page.locator('#download').scrollIntoViewIfNeeded()
-    await page.waitForTimeout(500)
+    await page.waitForTimeout(700)
     const hash = page.locator('.dl-hash code')
     const fullHash = await hash.innerText()
     assert(/^[a-f0-9]{64}$/.test(fullHash), '完整版 SHA-256 格式异常')
     const fullHref = await page.locator('.dl-main-btn').getAttribute('href')
-    await page.locator('.dl-editions button', { hasText: '轻量版' }).click()
+    const heroHrefBefore = await page.locator('.hero__download').getAttribute('href')
+    assert(isWhitelistedApkHref(fullHref), `完整版链接异常：${fullHref}`)
+    assert(fullHref === heroHrefBefore, `首屏按钮与底部下载区链接不一致：${heroHrefBefore} vs ${fullHref}`)
+
+    // 打开线路选择面板并手动切换至 CDN 加速，确认首屏与底部同步更新
+    await page.locator('.dl-line-trigger').click()
+    await page.waitForTimeout(250)
+    assert(await page.locator('.dl-line-panel').isVisible(), '线路选择面板未打开')
+    const cdnOption = page.locator('.dl-line-option', { hasText: 'CDN 加速' })
+    assert((await cdnOption.count()) === 1, '缺少 CDN 加速线路选项')
+    await cdnOption.click()
+    await page.waitForTimeout(250)
+    const cdnHref = await page.locator('.dl-main-btn').getAttribute('href')
+    const heroCdnHref = await page.locator('.hero__download').getAttribute('href')
+    assert(cdnHref && cdnHref.startsWith('https://cdn.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/'), `切换到 CDN 后链接异常：${cdnHref}`)
+    assert(cdnHref === heroCdnHref, '切换线路后首屏下载按钮未同步')
+
+    // 刷新页面验证线路偏好从 localStorage 恢复
+    await page.reload({ waitUntil: 'networkidle' })
+    await page.locator('#download').scrollIntoViewIfNeeded()
+    await page.waitForTimeout(450)
+    const restoredHref = await page.locator('.dl-main-btn').getAttribute('href')
+    assert(restoredHref === cdnHref, `刷新页面后线路偏好未恢复：${restoredHref} vs ${cdnHref}`)
+
+    // 切换至官方源并测试键盘 Escape 关闭面板
+    await page.locator('.dl-line-trigger').click()
     await page.waitForTimeout(200)
+    await page.keyboard.press('Escape')
+    await page.waitForTimeout(150)
+    assert(!(await page.locator('.dl-line-panel').isVisible()), '按 Escape 未关闭线路面板')
+
+    await page.locator('.dl-line-trigger').click()
+    await page.waitForTimeout(200)
+    await page.locator('.dl-line-option', { hasText: 'GitHub 官方源' }).click()
+    await page.waitForTimeout(200)
+    const officialHref = await page.locator('.dl-main-btn').getAttribute('href')
+    assert(officialHref && officialHref.startsWith('https://github.com/EricBerglin/Lite-Music/releases/download/'), `切回官方源失败：${officialHref}`)
+
+    // 切换轻量版，验证 SHA-256、文件名与链接立即更新且与首屏一致
+    await page.locator('.dl-editions button', { hasText: '轻量版' }).click()
+    await page.waitForTimeout(250)
     const liteHash = await hash.innerText()
     assert(liteHash !== fullHash && /^[a-f0-9]{64}$/.test(liteHash), '轻量版 SHA-256 未切换')
     const liteHref = await page.locator('.dl-main-btn').getAttribute('href')
-    assert(liteHref.includes('-lite.apk') && liteHref.startsWith('https://github.com/EricBerglin/Lite-Music/releases/download/'), '轻量版链接异常')
+    const heroLiteHref = await page.locator('.hero__download').getAttribute('href')
+    assert(liteHref && liteHref.includes('-lite.apk') && isWhitelistedApkHref(liteHref), `轻量版链接异常：${liteHref}`)
+    assert(liteHref === heroLiteHref, '切换轻量版后首屏按钮未同步')
+
     await page.locator('.dl-copy').click()
     await page.waitForTimeout(350)
     assert((await page.locator('.dl-copy').innerText()).includes('已复制'), '复制校验值未反馈成功')
@@ -544,7 +594,6 @@ try {
     await page.waitForTimeout(200)
     const historyLinks = await page.locator('.dl-history li a').evaluateAll((els) => els.map((e) => e.getAttribute('href')))
     assert(historyLinks.length >= 5 && historyLinks.every((h) => h && h.startsWith('https://github.com/EricBerglin/Lite-Music/releases/')), '历史版本链接异常')
-    assert((await page.locator('.dl-secondary button.is-disabled').count()) === 1, '备用下载按钮应保持禁用待提供状态')
   })
 
   await check('FAQ 手风琴展开收起', async () => {

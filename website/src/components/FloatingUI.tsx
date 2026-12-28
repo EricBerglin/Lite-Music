@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowDownToLine, ArrowUp } from 'lucide-react'
-import { release, hasValidRelease, hasValidLiteRelease } from '../config'
+import { release, hasValidRelease } from '../config'
+import { useDownload } from '../services/download/DownloadContext'
 import { formatBytes } from '../utils/format'
 import { scrollToTop } from '../utils/scroll'
 import { EXTERNAL_LINK_PROPS } from '../utils/url'
 
 /** 移动端底部轻量悬浮下载条：超过首屏出现，进入正式下载区自动隐藏。 */
 export function MobileDownloadBar() {
+  const { activeTarget, notifyDownloadTriggered } = useDownload()
   const [pastHero, setPastHero] = useState(false)
   const [downloadInView, setDownloadInView] = useState(false)
 
@@ -29,10 +31,10 @@ export function MobileDownloadBar() {
     return () => observer.disconnect()
   }, [])
 
-  if (!hasValidRelease) return null
+  if (!hasValidRelease || !activeTarget) return null
   const visible = pastHero && !downloadInView
-  const href = hasValidLiteRelease && release.lite ? release.lite.downloadUrl : release.downloadUrl
-  const size = hasValidLiteRelease && release.lite ? release.lite.apkSize : release.apkSize
+  const href = activeTarget.line.url
+  const size = activeTarget.edition.apkSize
 
   return (
     <div className={`mobile-download-bar ${visible ? 'is-visible' : ''}`.trim()} aria-hidden={!visible}>
@@ -40,10 +42,18 @@ export function MobileDownloadBar() {
         <img src="/icons/app-icon.png" width={38} height={38} alt="" />
         <span>
           <strong>MikuMiku v{release.versionName}</strong>
-          <small>{hasValidLiteRelease ? '轻量版' : 'Android 版'} · {formatBytes(size)}</small>
+          <small>
+            {activeTarget.edition.label} · {formatBytes(size)} · {activeTarget.line.shortName}
+          </small>
         </span>
       </Link>
-      <a className="btn btn-primary btn-sm" href={href} tabIndex={visible ? 0 : -1} {...EXTERNAL_LINK_PROPS}>
+      <a
+        className="btn btn-primary btn-sm"
+        href={href}
+        onClick={notifyDownloadTriggered}
+        tabIndex={visible ? 0 : -1}
+        {...EXTERNAL_LINK_PROPS}
+      >
         <ArrowDownToLine size={15} aria-hidden="true" />
         下载
       </a>

@@ -20,6 +20,7 @@ import {
   Wifi,
 } from 'lucide-react'
 import { release, hasValidRelease, site } from '../config'
+import { useDownload } from '../services/download/DownloadContext'
 import { formatBytes, formatDate } from '../utils/format'
 import { EXTERNAL_LINK_PROPS } from '../utils/url'
 import { scrollToId } from '../utils/scroll'
@@ -41,6 +42,7 @@ const HERO_TRACKS = [
 ]
 
 export function Hero() {
+  const { activeTarget, activeEdition, notifyDownloadTriggered } = useDownload()
   const visualRef = useRef<HTMLDivElement>(null)
   const [playing, setPlaying] = useState(false)
   const [liked, setLiked] = useState(false)
@@ -86,12 +88,14 @@ export function Hero() {
     })
   }
 
+  const heroEdition = activeEdition
   const metaItems = [
     release.versionName && { label: '当前版本', value: `v${release.versionName}` },
-    release.apkSize > 0 && {
-      label: '安装包大小',
-      value: `${formatBytes(release.apkSize)} · 完整版`,
-    },
+    heroEdition &&
+      heroEdition.apkSize > 0 && {
+        label: '安装包大小',
+        value: `${formatBytes(heroEdition.apkSize)} · ${heroEdition.label}`,
+      },
     release.minSdk && { label: 'Android 兼容版本', value: `${site.app.minAndroid} 及以上` },
     release.publishedAt && { label: '更新时间', value: formatDate(release.publishedAt) },
   ].filter(Boolean) as { label: string; value: string }[]
@@ -143,8 +147,15 @@ export function Hero() {
           </p>
 
           <div className="hero__actions hero-enter" style={{ '--enter-delay': '460ms' } as CSSProperties}>
-            {hasValidRelease ? (
-              <a className="btn btn-primary btn-lg hero__download" href={release.downloadUrl} {...EXTERNAL_LINK_PROPS}>
+            {hasValidRelease && activeTarget ? (
+              <a
+                className="btn btn-primary btn-lg hero__download"
+                href={activeTarget.line.url}
+                onClick={notifyDownloadTriggered}
+                aria-label={`下载 Android 版（${activeTarget.edition.label} · 当前线路：${activeTarget.line.name}）`}
+                title={`当前线路：${activeTarget.line.name}`}
+                {...EXTERNAL_LINK_PROPS}
+              >
                 <ArrowDown size={18} aria-hidden="true" />
                 下载 Android 版
               </a>

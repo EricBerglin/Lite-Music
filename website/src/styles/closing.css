@@ -1116,3 +1116,530 @@
   color: #ffffff;
   box-shadow: 0 4px 12px rgba(255, 77, 141, 0.28);
 }
+
+
+/* ==========================================================================
+   Multi-line APK Download Selector (Desktop Popover + Mobile Bottom Sheet)
+   ========================================================================== */
+
+.dl-line-wrap {
+  position: relative;
+  margin-top: 12px;
+}
+
+.dl-line-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 14px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: var(--surface-2);
+}
+
+.dl-line-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.dl-line-row--status {
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  flex-wrap: wrap;
+}
+
+.dl-line-label {
+  flex: none;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.dl-line-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+}
+
+.dl-line-trigger:hover,
+.dl-line-trigger.is-open {
+  border-color: var(--brand);
+  color: var(--brand-text);
+}
+
+.dl-line-trigger svg {
+  transition: transform 0.2s var(--ease-out);
+}
+
+.dl-line-trigger.is-open svg {
+  transform: rotate(180deg);
+}
+
+.dl-line-current {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dl-line-current__name {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.dl-line-current__metric {
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.dl-line-reprobe {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease;
+}
+
+.dl-line-reprobe:hover:not(:disabled) {
+  border-color: var(--brand);
+  color: var(--brand-text);
+}
+
+.dl-line-reprobe:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.dl-line-reprobe.is-spinning svg {
+  animation: dlSpin 0.9s linear infinite;
+}
+
+@keyframes dlSpin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Status indicator dots: green / orange / red / gray / blue */
+.dl-status-dot {
+  display: inline-block;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.dl-status-dot.is-green {
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
+}
+
+.dl-status-dot.is-orange {
+  background: #f59e0b;
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.18);
+}
+
+.dl-status-dot.is-red {
+  background: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18);
+}
+
+.dl-status-dot.is-gray {
+  background: #94a3b8;
+  box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.16);
+}
+
+.dl-status-dot.is-blue {
+  background: #3b82f6;
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.2);
+  animation: dlPulse 1.1s ease-in-out infinite;
+}
+
+@keyframes dlPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* Honest download feedback banner */
+.dl-feedback {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--brand) 28%, var(--border));
+  border-radius: 14px;
+  background: var(--brand-softer);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.55;
+  animation: dlFadeIn 0.2s var(--ease-out);
+}
+
+.dl-feedback__text strong {
+  color: var(--brand-text);
+}
+
+.dl-feedback__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dl-feedback__btn {
+  padding: 4px 10px;
+  border: 1px solid var(--brand);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--brand-text);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.dl-feedback__link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.dl-feedback__link:hover {
+  color: var(--brand-text);
+}
+
+.dl-feedback__close {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.dl-feedback__close:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* Desktop floating popover card */
+.dl-line-backdrop {
+  display: none;
+}
+
+.dl-line-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  padding: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 20px;
+  background: var(--surface);
+  box-shadow: 0 20px 50px -14px rgba(17, 24, 39, 0.24), var(--shadow-card);
+  transform-origin: top center;
+  animation: dlPopIn 0.18s var(--ease-out);
+}
+
+.dl-line-panel__handle {
+  display: none;
+}
+
+.dl-line-panel__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+
+.dl-line-panel__head h4 {
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--text);
+}
+
+.dl-line-panel__head p {
+  margin-top: 2px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+.dl-line-panel__close {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.dl-line-panel__close:hover {
+  color: var(--text);
+}
+
+.dl-line-options {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.dl-line-option {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) 20px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 11px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, transform 0.14s ease;
+}
+
+.dl-line-option:hover {
+  border-color: color-mix(in srgb, var(--brand) 48%, var(--border));
+  background: var(--surface);
+}
+
+.dl-line-option.is-selected {
+  border-color: var(--brand);
+  background: var(--brand-softer);
+}
+
+.dl-line-option__icon {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+}
+
+.dl-line-option__icon--auto {
+  background: var(--brand-softer);
+  color: var(--brand-text);
+  border-color: color-mix(in srgb, var(--brand) 25%, transparent);
+}
+
+.dl-line-option__body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.dl-line-option__title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.dl-line-option__title strong {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.dl-line-option__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.dl-line-option__check {
+  display: inline-grid;
+  place-items: center;
+  color: var(--brand-text);
+}
+
+.dl-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.dl-badge--rec {
+  background: var(--brand);
+  color: #fff;
+}
+
+.dl-badge--official {
+  background: rgba(34, 197, 94, 0.14);
+  color: #15803d;
+}
+
+[data-theme='dark'] .dl-badge--official {
+  color: #4ade80;
+}
+
+.dl-badge--mirror {
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+
+.dl-badge--warn {
+  background: rgba(245, 158, 11, 0.16);
+  color: #b45309;
+}
+
+[data-theme='dark'] .dl-badge--warn {
+  color: #fbbf24;
+}
+
+.dl-line-panel__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.dl-line-panel__foot p {
+  font-size: 10.5px;
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+@keyframes dlPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes dlFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes dlSheetUp {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Mobile bottom sheet presentation */
+@media (max-width: 720px) {
+  .dl-line-backdrop {
+    display: block;
+    position: fixed;
+    inset: 0;
+    z-index: 90;
+    background: rgba(15, 17, 26, 0.48);
+    backdrop-filter: blur(4px);
+    animation: dlFadeIn 0.2s ease;
+  }
+
+  .dl-line-panel {
+    position: fixed;
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 91;
+    max-height: 82vh;
+    overflow-y: auto;
+    padding: 10px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+    border-radius: 24px 24px 0 0;
+    border-bottom: 0;
+    animation: dlSheetUp 0.24s var(--ease-out);
+  }
+
+  .dl-line-panel__handle {
+    display: block;
+    width: 38px;
+    height: 4px;
+    margin: 0 auto 10px;
+    border-radius: 999px;
+    background: var(--border-strong);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dl-line-panel,
+  .dl-line-backdrop,
+  .dl-feedback,
+  .dl-status-dot.is-blue,
+  .dl-line-reprobe.is-spinning svg {
+    animation: none;
+  }
+}

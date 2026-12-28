@@ -10,30 +10,16 @@ import {
   FileCheck2,
   History,
   QrCode,
+  Route,
   ShieldCheck,
   Smartphone,
 } from 'lucide-react'
 import { Reveal } from '../components/Reveal'
-import {
-  hasValidLiteRelease,
-  hasValidRelease,
-  release,
-  site,
-} from '../config'
+import { DownloadLineSelector } from '../components/DownloadLineSelector'
+import { hasValidRelease, release, site } from '../config'
+import { useDownload } from '../services/download/DownloadContext'
 import { formatBytes, formatDate, formatDateCN } from '../utils/format'
 import { EXTERNAL_LINK_PROPS, isSafeReleasePageUrl } from '../utils/url'
-
-type EditionId = 'full' | 'lite'
-
-interface EditionView {
-  id: EditionId
-  label: string
-  size: number
-  sha256: string
-  downloadUrl: string
-  apkName: string
-  note: string
-}
 
 async function copyText(text: string): Promise<boolean> {
   try {
@@ -85,8 +71,18 @@ const SPLASH_ARTWORKS = [
 ] as const
 
 export function DownloadSection() {
-  const [edition, setEdition] = useState<EditionId>('full')
+  const {
+    editions,
+    activeEdition,
+    activeTarget,
+    setEditionId,
+    triggerLazyProbe,
+    notifyDownloadTriggered,
+  } = useDownload()
+
+  const sectionRef = useRef<HTMLElement>(null)
   const [artIdx, setArtIdx] = useState(0)
+  const [openLinePanelSeq, setOpenLinePanelSeq] = useState(0)
   const currentArt = SPLASH_ARTWORKS[artIdx] ?? SPLASH_ARTWORKS[0]
   const [copied, setCopied] = useState<'idle' | 'ok' | 'fail'>('idle')
   const timerRef = useRef<number | null>(null)
@@ -97,57 +93,40 @@ export function DownloadSection() {
     }
   }, [])
 
-  const editions = useMemo<EditionView[]>(() => {
-    if (!hasValidRelease) return []
-    const list: EditionView[] = [
-      {
-        id: 'full',
-        label: '完整版',
-        size: release.apkSize,
-        sha256: release.sha256,
-        downloadUrl: release.downloadUrl,
-        apkName: release.apkName,
-        note: '完整版随包附带未经修改的官方原版 Kazumi 2.5.0 安装包，首次使用追番时由你确认安装。',
+  // On-demand lazy probing when user scrolls into the download area (zero heavy requests at initial load)
+  useEffect(() => {
+    const el = sectionRef.current
+    if (!el || typeof IntersectionObserver === 'undefined') return
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          triggerLazyProbe()
+        }
       },
-    ]
-    if (hasValidLiteRelease && release.lite) {
-      list.push({
-        id: 'lite',
-        label: '轻量版',
-        size: release.lite.apkSize,
-        sha256: release.lite.sha256,
-        downloadUrl: release.lite.downloadUrl,
-        apkName: release.lite.apkName,
-        note: '轻量版体积更小，不附带 Kazumi 安装包；首次使用追番时会引导前往 Kazumi 官方 Releases 下载。',
-      })
-    }
-    return list
-  }, [])
-
-  const active = editions.find((e) => e.id === edition) ?? editions[0]
+      { rootMargin: '120px 0px', threshold: 0.05 },
+    )
+    io.observe(el)
+    return () => io.disconnect()
+  }, [triggerLazyProbe])
 
   const safeHistory = useMemo(
     () => release.history.filter((h) => isSafeReleasePageUrl(h.releaseUrl)),
     [],
   )
-  const backupUrls = useMemo(
-    () => release.backupUrls.filter((b) => typeof b.url === 'string' && b.url.startsWith('https://')),
-    [],
-  )
 
   async function handleCopy() {
-    if (!active) return
-    const ok = await copyText(active.sha256)
+    if (!activeEdition) return
+    const ok = await copyText(activeEdition.sha256)
     setCopied(ok ? 'ok' : 'fail')
     if (timerRef.current) window.clearTimeout(timerRef.current)
     timerRef.current = window.setTimeout(() => setCopied('idle'), 2200)
   }
 
-  const metaItems = active
+  const metaItems = activeEdition
     ? [
         { label: '最新版本', value: `v${release.versionName}`, sub: `versionCode ${release.versionCode || '—'}` },
         { label: '更新日期', value: formatDate(release.publishedAt), sub: formatDateCN(release.publishedAt) },
-        { label: '安装包大小', value: formatBytes(active.size), sub: active.label },
+        { label: '安装包大小', value: formatBytes(activeEdition.apkSize), sub: activeEdition.label },
         { label: 'Android 最低版本', value: `${site.app.minAndroid} 及以上`, sub: `API ${release.minSdk}` },
         { label: '支持的 CPU 架构', value: release.supportedAbis.join(' / '), sub: '64 位 ARM' },
         { label: '应用包名', value: release.packageName || site.app.packageName, sub: '与历史正式版签名一致' },
@@ -155,7 +134,7 @@ export function DownloadSection() {
     : []
 
   return (
-    <section id="download" className="section dl-section">
+    <section id="download" className="section dl-section" ref={sectionRef}>
       <div className="dl-section__bg" aria-hidden="true">
         <span className="dl-section__glow dl-section__glow--a" />
         <span className="dl-section__glow dl-section__glow--b" />
@@ -209,7 +188,7 @@ export function DownloadSection() {
           </Reveal>
 
           <Reveal variant="right" delay={80} className="dl-panel">
-            {!hasValidRelease || !active ? (
+            {!hasValidRelease || !activeEdition || !activeTarget ? (
               <div className="dl-unpublished" role="status">
                 <AlertCircle size={22} aria-hidden="true" />
                 <h3>暂未发布</h3>
@@ -240,33 +219,36 @@ export function DownloadSection() {
                       <button
                         key={e.id}
                         type="button"
-                        className={active.id === e.id ? 'is-active' : ''}
+                        className={activeEdition.id === e.id ? 'is-active' : ''}
                         onClick={() => {
-                          setEdition(e.id)
+                          setEditionId(e.id)
                           setCopied('idle')
                         }}
-                        aria-pressed={active.id === e.id}
+                        aria-pressed={activeEdition.id === e.id}
                       >
                         <strong>{e.label}</strong>
-                        <small>{formatBytes(e.size)}</small>
+                        <small>{formatBytes(e.apkSize)}</small>
                       </button>
                     ))}
                   </div>
                 </div>
 
-                <p className="dl-edition-note">{active.note}</p>
+                <p className="dl-edition-note">{activeEdition.note}</p>
 
                 <div className="dl-panel__body">
                   <div className="dl-panel__main">
                     <a
                       className="btn btn-primary btn-lg dl-main-btn"
-                      href={active.downloadUrl}
+                      href={activeTarget.line.url}
+                      onClick={notifyDownloadTriggered}
                       {...EXTERNAL_LINK_PROPS}
-                      aria-label={`免费下载 MikuMiku ${active.label} v${release.versionName}，${formatBytes(active.size)}`}
+                      aria-label={`免费下载 MikuMiku ${activeEdition.label} v${release.versionName}，${formatBytes(activeEdition.apkSize)}，当前线路：${activeTarget.line.name}`}
                     >
                       <ArrowDownToLine size={19} aria-hidden="true" />
-                      免费下载 Android 版 · {formatBytes(active.size)}
+                      免费下载 Android 版 · {formatBytes(activeEdition.apkSize)}
                     </a>
+
+                    <DownloadLineSelector externalOpenRequest={openLinePanelSeq} />
 
                     <div className="dl-secondary">
                       {isSafeReleasePageUrl(release.releaseUrl) && (
@@ -279,18 +261,14 @@ export function DownloadSection() {
                         <History size={15} aria-hidden="true" />
                         查看更新日志
                       </Link>
-                      {backupUrls.length > 0 ? (
-                        backupUrls.map((b) => (
-                          <a key={b.url} className="btn btn-outline" href={b.url} {...EXTERNAL_LINK_PROPS}>
-                            {b.label || '备用下载'}
-                            <ExternalLink size={14} aria-hidden="true" />
-                          </a>
-                        ))
-                      ) : (
-                        <button type="button" className="btn btn-outline is-disabled" disabled title="备用下载地址尚未提供">
-                          备用下载地址 · 待提供
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="btn btn-outline"
+                        onClick={() => setOpenLinePanelSeq((n) => n + 1)}
+                      >
+                        <Route size={15} aria-hidden="true" />
+                        切换下载线路
+                      </button>
                     </div>
 
                     <dl className="dl-meta">
@@ -307,16 +285,16 @@ export function DownloadSection() {
                       <div className="dl-hash__head">
                         <span>
                           <FileCheck2 size={15} aria-hidden="true" />
-                          SHA-256 文件校验值（{active.label}）
+                          SHA-256 文件校验值（{activeEdition.label}）
                         </span>
                         <button type="button" className={`dl-copy ${copied === 'ok' ? 'is-copied' : ''}`.trim()} onClick={handleCopy}>
                           {copied === 'ok' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
                           {copied === 'ok' ? '已复制' : copied === 'fail' ? '复制失败，请手动选择' : '复制校验值'}
                         </button>
                       </div>
-                      <code>{active.sha256}</code>
+                      <code>{activeEdition.sha256}</code>
                       <p className="dl-hash__file">
-                        文件名：{active.apkName} · {formatBytes(active.size)} · 来源：GitHub Releases
+                        文件名：{activeEdition.apkName} · {formatBytes(activeEdition.apkSize)} · 校验值来源：GitHub 官方 Release
                       </p>
                       <span className="sr-only" role="status" aria-live="polite">
                         {copied === 'ok' ? 'SHA-256 校验值已复制到剪贴板' : copied === 'fail' ? '复制失败，请手动选择校验值' : ''}
@@ -325,17 +303,24 @@ export function DownloadSection() {
                   </div>
 
                   <div className="dl-side">
-                    <a className="dl-qr" href={site.repo.latestReleaseUrl} {...EXTERNAL_LINK_PROPS} aria-label="扫码前往 GitHub Releases 最新版页面">
+                    <a
+                      className="dl-qr"
+                      href={isSafeReleasePageUrl(release.releaseUrl) ? release.releaseUrl : site.repo.latestReleaseUrl}
+                      {...EXTERNAL_LINK_PROPS}
+                      aria-label={`扫码前往 GitHub Releases 页面下载 ${activeEdition.label}`}
+                    >
                       <span className="dl-qr__title">
                         <QrCode size={14} aria-hidden="true" />
                         扫码下载
                       </span>
                       <img src="/images/download-qr.svg" width={140} height={140} alt="指向 MikuMiku GitHub Releases 最新版页面的二维码" loading="lazy" />
-                      <small>指向已验证的 GitHub Releases 最新版页面</small>
+                      <small>
+                        指向 GitHub Releases 最新版（当前已选：{activeEdition.label}）
+                      </small>
                     </a>
                     <div className="dl-side__note">
                       <Smartphone size={14} aria-hidden="true" />
-                      <span>在手机浏览器中打开本页，可直接点击下载按钮；桌面端可扫码前往 Releases 选择安装包。</span>
+                      <span>在手机浏览器中打开本页，可直接选用加速线路下载；桌面端可扫码前往官方 Releases。</span>
                     </div>
                   </div>
                 </div>
@@ -384,7 +369,7 @@ export function DownloadSection() {
 
         <p className="dl-footnote">
           <ShieldCheck size={14} aria-hidden="true" />
-          下载安全：所有安装包链接均经过 HTTPS 与 GitHub 仓库路径白名单校验；SHA-256 与文件大小由 GitHub Releases 配套的 update.json 同步并交叉核对。GitHub Releases 的访问限流由 GitHub 管理，本站无法控制第三方托管链路的可用性。请勿从来源不明的网盘或修改版安装包更新。
+          下载安全：GitHub Releases 始终是版本信息与 SHA-256 校验值的唯一可信来源；第三方加速镜像由独立公共服务提供，发布同步时已对镜像文件做完整 SHA-256 核对（但浏览器直接下载时不会自动复验），如镜像波动可随时切回 GitHub 官方源，并建议安装前核对上方 SHA-256。
         </p>
       </div>
     </section>

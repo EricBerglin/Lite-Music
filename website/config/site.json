@@ -34,6 +34,32 @@
     "github.com"
   ],
   "downloadPathPrefix": "/releases/download/",
+  "mirrorDownloadProviders": [
+    {
+      "id": "cdn-gh-proxy",
+      "name": "CDN 加速",
+      "shortName": "CDN 加速",
+      "kind": "mirror",
+      "host": "cdn.gh-proxy.org",
+      "prefix": "https://cdn.gh-proxy.org/",
+      "region": "全球 CDN",
+      "probeable": true,
+      "enabled": true,
+      "description": "第三方公共加速镜像（独立服务，不保证持续可用）"
+    },
+    {
+      "id": "hk-gh-proxy",
+      "name": "香港加速",
+      "shortName": "香港加速",
+      "kind": "mirror",
+      "host": "hk.gh-proxy.org",
+      "prefix": "https://hk.gh-proxy.org/",
+      "region": "香港节点",
+      "probeable": true,
+      "enabled": true,
+      "description": "第三方香港公共加速镜像（独立服务，不保证持续可用）"
+    }
+  ],
   "releasePageHostWhitelist": [
     "github.com"
   ],

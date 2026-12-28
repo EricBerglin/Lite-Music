@@ -3,6 +3,7 @@ import releaseJson from '../../config/release.json'
 import featuresJson from '../../config/features.json'
 import changelogJson from '../../config/changelog.json'
 import { isSafeDownloadUrl, isSafeReleasePageUrl } from '../utils/url'
+import type { ReleaseMirrorEntry } from '../services/download/downloadTypes'
 
 export interface ReleaseEdition {
   apkName: string
@@ -37,7 +38,8 @@ export interface ReleaseConfig {
   releaseNotes: string
   releaseUrl: string
   lite: ReleaseEdition | null
-  backupUrls: { label: string; url: string }[]
+  backupUrls: { label: string; url: string; id?: string; edition?: 'full' | 'lite' }[]
+  downloadMirrors?: ReleaseMirrorEntry[]
   history: ReleaseHistoryItem[]
   source: string
   syncedAt: string
