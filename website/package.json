@@ -1,0 +1,33 @@
+{
+  "name": "mikumiku-website",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "MikuMiku \u5b98\u65b9\u4ea7\u54c1\u5c55\u793a\u4e0e\u4e0b\u8f7d\u7f51\u7ad9",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "sync-release": "node scripts/sync-release.mjs",
+    "sync-seo": "node scripts/sync-seo.mjs",
+    "build": "node scripts/sync-seo.mjs && tsc --noEmit && vite build && node scripts/postbuild.mjs",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "check:downloads": "node scripts/check-downloads.mjs",
+    "test:e2e": "node scripts/e2e-check.mjs"
+  },
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-router-dom": "^6.30.0"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "playwright-core": "^1.49.1",
+    "qrcode": "^1.5.4",
+    "sharp": "^0.33.5",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7"
+  }
+}

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://mikumiku-app.pages.dev/sitemap.xml

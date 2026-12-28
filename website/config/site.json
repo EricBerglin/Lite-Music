@@ -1,0 +1,47 @@
+{
+  "name": "MikuMiku",
+  "title": "MikuMiku - 听见喜欢，发现更多",
+  "tagline": "听见喜欢，发现更多。",
+  "subTagline": "从一首歌，到一个世界。",
+  "description": "MikuMiku 是一款开源 Android 应用，将音乐、视频、直播、追番、阅读与专注工具汇聚在一起，为你打造更自由、更个性化的数字生活体验。",
+  "siteUrl": "https://mikumiku-app.pages.dev",
+  "siteUrlNote": "mikumiku.example 为保留示例域名。部署前请改为实际域名，或在构建时设置环境变量 SITE_URL；站点会据此生成 canonical、Open Graph 与 sitemap。",
+  "locale": "zh-CN",
+  "themeColor": "#FF4D8D",
+  "backgroundColor": "#FFF7FA",
+  "ogImage": "/images/og-cover.png",
+  "repo": {
+    "owner": "EricBerglin",
+    "name": "Lite-Music",
+    "url": "https://github.com/EricBerglin/Lite-Music",
+    "releasesUrl": "https://github.com/EricBerglin/Lite-Music/releases",
+    "latestReleaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/latest",
+    "issuesUrl": "https://github.com/EricBerglin/Lite-Music/issues",
+    "newIssueUrl": "https://github.com/EricBerglin/Lite-Music/issues/new/choose",
+    "licenseUrl": "https://github.com/EricBerglin/Lite-Music/blob/main/LICENSE",
+    "readmeUrl": "https://github.com/EricBerglin/Lite-Music/blob/main/README.md"
+  },
+  "app": {
+    "packageName": "com.bilipure.music",
+    "minSdk": 26,
+    "minAndroid": "8.0",
+    "supportedAbis": ["arm64-v8a"],
+    "license": "MIT",
+    "platform": "Android",
+    "tech": ["Kotlin", "Jetpack Compose", "Material 3", "Media3", "SQLite", "OkHttp", "GeckoView"]
+  },
+  "downloadHostWhitelist": [
+    "github.com"
+  ],
+  "downloadPathPrefix": "/releases/download/",
+  "releasePageHostWhitelist": [
+    "github.com"
+  ],
+  "releasePagePathPrefix": "/releases",
+  "thirdParty": {
+    "kazumiRepo": "https://github.com/Predidit/Kazumi",
+    "kazumiRelease": "https://github.com/Predidit/Kazumi/releases/latest",
+    "kazumiVersion": "2.5.0"
+  },
+  "lastUpdated": "2026-12-22"
+}

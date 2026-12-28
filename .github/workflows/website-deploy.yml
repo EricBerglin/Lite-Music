@@ -1,0 +1,81 @@
+name: Deploy MikuMiku website
+on:
+  workflow_run:
+    workflows: ["Android release"]
+    types: [completed]
+  push:
+    branches: [main]
+    paths: ['website/**', '.github/workflows/website-deploy.yml']
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: mikumiku-pages-production
+  cancel-in-progress: false
+jobs:
+  pages:
+    if: >-
+      github.repository == 'EricBerglin/Lite-Music' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: website
+    env:
+      SITE_URL: https://mikumiku-app.pages.dev
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: website
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Read published version and verify release metadata
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/sync-release.mjs
+          node scripts/prepare-pages.mjs
+      - name: Check for changed release
+        id: check
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]] && curl -fsS --max-time 20 "$SITE_URL/release-id.txt" | cmp - public/release-id.txt; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and verify
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          npm ci --no-audit --no-fund
+          node scripts/check-downloads.mjs --remote
+          npm run build
+          for page in help privacy changelog opensource; do cmp dist/index.html "dist/$page.html"; done
+          rm -f dist/_redirects
+          npx --yes wrangler@4.177.0 --version
+      - name: Publish only the static output
+        if: steps.check.outputs.skip != 'true'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          : "${CLOUDFLARE_ACCOUNT_ID:?Missing account ID}" "${CLOUDFLARE_API_TOKEN:?Missing Pages token}"
+          npx --offline --yes wrangler@4.177.0 pages deploy dist --project-name=mikumiku-app --commit-dirty=true
+      - name: Verify production
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          for i in {1..12}; do
+            if curl -fsS --max-time 12 "$SITE_URL/release-id.txt?run=$GITHUB_RUN_ID-$i" | cmp - dist/release-id.txt; then break; fi
+            if [[ "$i" == 12 ]]; then exit 1; fi
+            sleep 5
+          done
+          for page in '' help privacy changelog opensource; do
+            curl -fsS --retry 2 --max-time 15 "$SITE_URL/$page" | grep -F 'MikuMiku' >/dev/null
+          done

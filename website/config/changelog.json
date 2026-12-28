@@ -1,0 +1,197 @@
+{
+  "updatedAt": "2026-12-22",
+  "sourceNote": "正式版本条目依据 GitHub Releases（EricBerglin/Lite-Music）与 Android 项目内真实更新说明整理；未发布内容单独标记，不计入正式版本记录。",
+  "tagTypes": {
+    "new": {
+      "label": "新增功能",
+      "color": "pink"
+    },
+    "improve": {
+      "label": "功能优化",
+      "color": "blue"
+    },
+    "fix": {
+      "label": "问题修复",
+      "color": "green"
+    },
+    "perf": {
+      "label": "性能提升",
+      "color": "violet"
+    },
+    "experimental": {
+      "label": "实验性",
+      "color": "amber"
+    }
+  },
+  "releases": [
+    {
+      "version": "v1.4.0",
+      "versionName": "1.4.0",
+      "versionCode": 5,
+      "date": "2026-12-21",
+      "title": "Twitch 直播、轻量浏览器与精简帖子分区",
+      "summary": "新增 Twitch 直播聚合与 GeckoView 轻量内置浏览器，并将帖子专区恢复为更干净的 B 站一级频道布局。",
+      "latest": true,
+      "released": true,
+      "experimental": false,
+      "releaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/tag/v1.4.0",
+      "groups": [
+        {
+          "type": "new",
+          "items": [
+            "新增 Twitch 直播聚合模块：直播页顶部支持「哔哩哔哩 / Twitch」切换，内置聚合服务免登录、免配置浏览。",
+            "Twitch 支持游戏分类、语言筛选、匿名只读实时聊天（可选 AI 翻译）以及本地关注与观看历史。",
+            "新增 Via 风格轻量内置浏览器：支持多标签、书签、历史、下载管理、无痕模式与广告拦截，并供知乎原文、电子书与第三方图文统一调用。"
+          ]
+        },
+        {
+          "type": "improve",
+          "items": [
+            "精简帖子专区：恢复 B 站一级频道布局，将知乎、机核、触乐、IT之家、爱范儿、V2EX、Bangumi 统一收纳至「其他」频道的来源选择面板。",
+            "内置浏览器由 Mozilla GeckoView 驱动，无痕标签使用独立内存会话，关闭后销毁站点存储。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "v1.3.0",
+      "versionName": "1.3.0",
+      "versionCode": 4,
+      "date": "2026-12-21",
+      "title": "直播、小说与电子书库上线",
+      "summary": "补齐直播、小说与电子书能力，重构帖子分区，并优化应用内更新检测与开屏体验。",
+      "latest": false,
+      "released": true,
+      "experimental": false,
+      "releaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/tag/v1.3.0",
+      "groups": [
+        {
+          "type": "new",
+          "items": [
+            "新增独立「直播」模块：从小电视页面左滑进入 B 站直播，支持多清晰度、线路切换与实时弹幕。",
+            "新增「小说阅读」与「电子书库」：支持书架、多书源聚合搜索、EPUB / PDF / TXT 本地导入、OPDS 书库与沉浸式阅读器。",
+            "开屏升级为三张高清壁纸轮播，可在设置中切换轮播或固定单张。"
+          ]
+        },
+        {
+          "type": "improve",
+          "items": [
+            "帖子专栏重构：恢复纯净 B 站图文帖子与互动体验，将第三方来源收纳至独立「其他」频道。",
+            "优化应用内检测更新：支持全版本手动多线路检测，并提供自动检查更新开关。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "v1.2.0",
+      "versionName": "1.2.0",
+      "versionCode": 3,
+      "date": "2026-12-20",
+      "title": "MikuMiku 品牌升级与智能内容储备",
+      "summary": "全面启用 MikuMiku 品牌，新增五套深浅双模主题、内容储备预加载，并升级心动模式与多线路自主更新。",
+      "latest": false,
+      "released": true,
+      "experimental": false,
+      "releaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/tag/v1.2.0",
+      "groups": [
+        {
+          "type": "new",
+          "items": [
+            "全面更名为 MikuMiku，启用天蓝小电视图标与新的开屏画面。",
+            "新增纯白、天蓝、薄荷青绿、白红、卡片风五套主题，均提供浅色与深色模式。",
+            "新增全应用智能内容储备与 WorkManager 后台低频预加载，覆盖帖子、视频与音乐推荐。",
+            "应用内更新支持多线路查询、HTTP Range 断点续传、轻量 / 完整双版本选择与 ECDSA 清单签名校验。"
+          ]
+        },
+        {
+          "type": "improve",
+          "items": [
+            "重构心动模式为纯新歌个性化发现，排除已收藏曲目与换 UP 搬运版本。",
+            "首页每日推荐升级为 Daily 24；追番模块升级为与官方原版 Kazumi 独立运行、独立更新的架构。"
+          ]
+        },
+        {
+          "type": "perf",
+          "items": [
+            "借助本地内容储备，帖子、视频与音乐推荐在刷新时减少等待与白屏。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "v1.1.0",
+      "versionName": "1.1.0",
+      "versionCode": 2,
+      "date": "2026-12-15",
+      "title": "小电视视频空间与独立帖子搜索",
+      "summary": "新增小电视视频空间、实时弹幕、画面比例调节与独立帖子搜索页。",
+      "latest": false,
+      "released": true,
+      "experimental": false,
+      "releaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/tag/v1.1.0",
+      "groups": [
+        {
+          "type": "new",
+          "items": [
+            "新增首页下拉二楼「小电视」视频空间，内置原生 Media3 DASH 视频播放页。",
+            "支持 5 档画面比例调节、B 站实时弹幕渲染与弹幕调节面板、视频转仅听音频。",
+            "新增独立帖子搜索页，包含独立搜索历史与热门话题直达。"
+          ]
+        },
+        {
+          "type": "improve",
+          "items": [
+            "优化画面比例切换与帖子专栏搜索体验。"
+          ]
+        }
+      ]
+    },
+    {
+      "version": "v1.0.0",
+      "versionName": "1.0.0",
+      "versionCode": 1,
+      "date": "2026-12-14",
+      "title": "首次开源正式版",
+      "summary": "以 Lite Music 名称首次开源，奠定游客听歌、跨平台歌单匹配、双语歌词与离线下载的基础体验。",
+      "latest": false,
+      "released": true,
+      "experimental": false,
+      "releaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/tag/v1.0.0",
+      "groups": [
+        {
+          "type": "new",
+          "items": [
+            "原生 Kotlin + Jetpack Compose 打造，支持无需登录的游客听歌与基础推荐。",
+            "支持网易云音乐、QQ 音乐、酷狗音乐歌单导入与 B 站音源匹配。",
+            "支持双语滚动歌词、三套播放页面、自动缓存与独立下载。",
+            "开源仓库与 MIT 许可证同步公开。"
+          ]
+        }
+      ]
+    }
+  ],
+  "experimental": [
+    {
+      "version": "Agent Runtime 1.0.0",
+      "versionName": "1.0.0-preview",
+      "date": "开发中",
+      "title": "独立 Agent Runtime（尚未公开发布）",
+      "summary": "源码中已包含独立运行环境 APK 的设计与构建配置，但公开 GitHub Releases 尚未上架该安装包。以下为开发进展说明，不代表已上线功能。",
+      "latest": false,
+      "released": false,
+      "experimental": true,
+      "releaseUrl": "",
+      "groups": [
+        {
+          "type": "experimental",
+          "items": [
+            "独立签名隔离的 Runtime APK 架构：Ubuntu Base 24.04.5（arm64）+ Node.js v24.22.3 + DeepSeek Harness 0.3.0-rc.4 + Termux PRoot 5.1.107.105。",
+            "主应用与 Runtime 通过同签名 AIDL 通信，Runtime 无桌面图标，可独立更新与卸载。",
+            "规划能力包括自然语言任务规划、多轮对话、工具调用、本地授权工作区、屏幕识别与用户授权的辅助操作；模型推理依赖用户自行配置的云端 API。",
+            "安全边界：支付、密码、验证码等敏感界面强制暂停并交还用户；Runtime 安装包正式发布前，官网不提供下载入口。"
+          ]
+        }
+      ]
+    }
+  ]
+}
