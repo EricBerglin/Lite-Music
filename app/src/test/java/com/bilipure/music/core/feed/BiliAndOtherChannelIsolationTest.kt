@@ -65,7 +65,8 @@ class BiliAndOtherChannelIsolationTest {
 
     @Test
     fun otherChannel_excludesBilibiliAndProgressiveFirstPaintDoesNotWaitForSlowSource() = runBlocking {
-        assertEquals(ArticleTopicTab.OTHER, ArticleTopicTab.primaryTabs.last())
+        assertTrue(ArticleTopicTab.OTHER.isThirdPartyOther)
+        assertFalse(ArticleTopicTab.OTHER in ArticleTopicTab.primaryTabs)
         assertEquals(7, FeedPlatform.thirdPartyPlatforms.size)
         assertFalse(FeedPlatform.BILIBILI in FeedPlatform.thirdPartyPlatforms)
 

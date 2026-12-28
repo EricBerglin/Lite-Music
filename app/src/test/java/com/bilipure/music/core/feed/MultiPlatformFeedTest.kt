@@ -748,7 +748,7 @@ class MultiPlatformFeedTest {
         title: String,
         summary: String = "这是一段用于测试多平台内容分类、评分与去重能力的真实结构摘要文本。",
         author: String = "测试作者",
-        pubSec: Long = 1_797_760_000L,
+        pubSec: Long = System.currentTimeMillis() / 1000L - 1800L,
         likeCount: Long? = null,
         commentCount: Long? = null,
         quality: Double = 75.0,
