@@ -1,0 +1,90 @@
+{
+  "updatedAt": "2026-12-22",
+  "legend": {
+    "available": "已上线",
+    "preview": "功能预览",
+    "developing": "开发中"
+  },
+  "items": [
+    {
+      "id": "music",
+      "name": "音乐与智能推荐",
+      "status": "available",
+      "statusNote": "随 v1.4.0 正式版提供",
+      "summary": "游客听歌、三大平台歌单导入、心动模式、Daily 24 与分区推荐。",
+      "anchor": "#music"
+    },
+    {
+      "id": "player",
+      "name": "沉浸式播放器",
+      "status": "available",
+      "statusNote": "随 v1.4.0 正式版提供",
+      "summary": "三套播放样式、横竖屏、双语滚动歌词、均衡器、缓存与多格式下载。",
+      "anchor": "#showcase"
+    },
+    {
+      "id": "video",
+      "name": "小电视视频空间",
+      "status": "available",
+      "statusNote": "随 v1.4.0 正式版提供",
+      "summary": "原生视频播放、清晰度/倍速/画面比例、实时弹幕与仅听音频。",
+      "anchor": "#video"
+    },
+    {
+      "id": "live",
+      "name": "直播聚合",
+      "status": "available",
+      "statusNote": "哔哩哔哩直播与 Twitch 聚合随 v1.4.0 提供",
+      "summary": "哔哩哔哩直播与 Twitch 双平台，分类、搜索、本地关注与实时聊天。",
+      "anchor": "#video"
+    },
+    {
+      "id": "kazumi",
+      "name": "Kazumi 追番联动",
+      "status": "available",
+      "statusNote": "关联应用需单独安装；完整版随包附带官方原版 Kazumi 2.5.0",
+      "summary": "与 Predidit 的独立开源追番应用 Kazumi 联动，独立运行、独立更新。",
+      "anchor": "#video"
+    },
+    {
+      "id": "feed",
+      "name": "图文与资讯",
+      "status": "available",
+      "statusNote": "随 v1.4.0 正式版提供",
+      "summary": "B 站专栏与动态、独立帖子搜索，以及 7 个第三方内容来源。",
+      "anchor": "#feed"
+    },
+    {
+      "id": "novel",
+      "name": "小说与电子书",
+      "status": "available",
+      "statusNote": "随 v1.4.0 正式版提供；书源与 OPDS 可用性取决于来源",
+      "summary": "多书源小说、TXT/EPUB/PDF 导入、OPDS 目录与沉浸式阅读器。",
+      "anchor": "#reading"
+    },
+    {
+      "id": "browser",
+      "name": "内置浏览器",
+      "status": "available",
+      "statusNote": "v1.4.0 已由 Mozilla GeckoView 驱动",
+      "summary": "极简起始页、多标签、书签、历史、下载、无痕会话、广告拦截与 AI 网页助手。",
+      "anchor": "#browser"
+    },
+    {
+      "id": "changheng",
+      "name": "常恒",
+      "status": "available",
+      "statusNote": "内置效率与生活模块",
+      "summary": "专注计时、番茄钟、环境音混音、计划日程、笔记手写、思维导图与健康记录。",
+      "anchor": "#changheng"
+    },
+    {
+      "id": "agent",
+      "name": "AI Agent 智能助手",
+      "status": "preview",
+      "statusNote": "功能预览 · 开发中；独立 Runtime 安装包尚未公开发布",
+      "summary": "规划中的本地 DeepSeek Harness 运行环境、任务规划、工具调用与授权辅助操作。",
+      "anchor": "#ai"
+    }
+  ]
+}

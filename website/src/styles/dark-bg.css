@@ -1,0 +1,85 @@
+/* ==========================================================================
+   Custom Background Override for Dark Theme ([data-theme='dark'])
+   Replaces the deep black background with the user's light-blue pattern image
+   while keeping cards translucent and text crisp & readable.
+   ========================================================================== */
+
+[data-theme='dark'] {
+  color-scheme: light;
+  --bg: transparent;
+  --bg-soft: rgba(236, 247, 255, 0.24);
+  --bg-muted: rgba(220, 240, 255, 0.30);
+  --bg-elev: rgba(255, 255, 255, 0.86);
+  --surface: rgba(255, 255, 255, 0.78);
+  --surface-2: rgba(255, 255, 255, 0.86);
+  --surface-3: rgba(234, 245, 255, 0.84);
+  --text: #162235;
+  --text-2: #3c506d;
+  --text-3: #607594;
+  --border: rgba(34, 68, 118, 0.13);
+  --border-strong: rgba(34, 68, 118, 0.24);
+  --brand: #ff4d8d;
+  --brand-strong: #d92d6e;
+  --brand-strong-hover: #c2245f;
+  --brand-text: #c2245f;
+  --brand-soft: rgba(255, 77, 141, 0.14);
+  --brand-softer: rgba(255, 77, 141, 0.08);
+  --pink-100: #ffe4ef;
+  --pink-200: #ffd0e2;
+  --ice: #8cc8ff;
+  --ice-soft: rgba(140, 200, 255, 0.22);
+  --lavender: rgba(190, 175, 255, 0.24);
+  --mint: rgba(106, 224, 204, 0.2);
+  --amber: rgba(255, 201, 112, 0.24);
+  --glass: rgba(255, 255, 255, 0.72);
+  --glass-strong: rgba(255, 255, 255, 0.88);
+  --glass-border: rgba(255, 255, 255, 0.82);
+  --nav-bg: rgba(240, 248, 255, 0.82);
+  --overlay: rgba(18, 34, 58, 0.42);
+  --inverse-bg: #162235;
+  --inverse-text: #ffffff;
+  --code-bg: #162235;
+  --code-text: #f8f3f8;
+  --focus: #1f6fd0;
+  --glow-1: rgba(255, 128, 174, 0.22);
+  --glow-2: rgba(155, 210, 255, 0.30);
+  --glow-3: rgba(210, 200, 255, 0.26);
+  --shadow-xs: 0 1px 2px rgba(22, 34, 53, 0.06);
+  --shadow-soft: 0 24px 70px -34px rgba(22, 34, 53, 0.2), 0 4px 16px -8px rgba(22, 34, 53, 0.08);
+  --shadow-card: 0 30px 80px -40px rgba(38, 76, 130, 0.24), 0 8px 24px -14px rgba(22, 34, 53, 0.12);
+  --shadow-float: 0 18px 44px -18px rgba(22, 34, 53, 0.22);
+  --ok: #168a5b;
+  --warn: #a86400;
+  --danger: #c42b45;
+}
+
+[data-theme='dark'] body {
+  position: relative;
+  z-index: 0;
+  background-color: #c7e5ff;
+  background-image: none;
+}
+
+[data-theme='dark'] body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: #c7e5ff;
+  background-image: url('/images/dark-bg.jpeg');
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+[data-theme='dark'] .btn-secondary,
+[data-theme='dark'] .feed-chip.is-active {
+  color: #ffffff;
+}
+
+[data-theme='dark'] .site-footer {
+  background: rgba(242, 249, 255, 0.68);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+}

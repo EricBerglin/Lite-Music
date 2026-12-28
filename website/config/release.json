@@ -1,0 +1,192 @@
+{
+  "published": true,
+  "versionName": "1.4.0",
+  "versionCode": 5,
+  "tagName": "v1.4.0",
+  "packageName": "com.bilipure.music",
+  "publishedAt": "2026-12-21T06:33:26Z",
+  "apkName": "Lite-Music-v1.4.0-arm64-v8a.apk",
+  "apkSize": 39510969,
+  "downloadUrl": "https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a.apk",
+  "sha256": "c76161cedd78da7814bb174b9cb9627f1c6756fc42453cb53a41f7e65cad1319",
+  "minSdk": 26,
+  "supportedAbis": [
+    "arm64-v8a"
+  ],
+  "releaseNotes": "v1.4.0：新增 Twitch 直播聚合（内置免配置服务）、Via 风格轻量内置浏览器及精简帖子分区",
+  "releaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/tag/v1.4.0",
+  "lite": {
+    "apkName": "Lite-Music-v1.4.0-arm64-v8a-lite.apk",
+    "apkSize": 6648373,
+    "downloadUrl": "https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a-lite.apk",
+    "sha256": "18506c9f3cb4edc191803f0435b963c570de55586f8fd66002bba4f9f2c91c3f",
+    "note": "轻量版不随包附带 Kazumi 安装包，可通过 Kazumi 官方 Releases 单独安装。"
+  },
+  "backupUrls": [
+    {
+      "id": "cdn-gh-proxy",
+      "label": "CDN 加速",
+      "url": "https://cdn.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a.apk",
+      "liteUrl": "https://cdn.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a-lite.apk",
+      "kind": "mirror",
+      "verified": true
+    },
+    {
+      "id": "hk-gh-proxy",
+      "label": "香港加速",
+      "url": "https://hk.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a.apk",
+      "liteUrl": "https://hk.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a-lite.apk",
+      "kind": "mirror",
+      "verified": true
+    }
+  ],
+  "downloadMirrors": [
+    {
+      "id": "cdn-gh-proxy",
+      "name": "CDN 加速",
+      "shortName": "CDN 加速",
+      "kind": "mirror",
+      "host": "cdn.gh-proxy.org",
+      "region": "全球 CDN",
+      "enabled": true,
+      "verified": true,
+      "autoRecommendEligible": true,
+      "status": "verified",
+      "rangeSupported": true,
+      "corsAllowed": true,
+      "reason": "",
+      "editions": {
+        "full": {
+          "url": "https://cdn.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a.apk",
+          "verified": true,
+          "status": "verified",
+          "reason": ""
+        },
+        "lite": {
+          "url": "https://cdn.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a-lite.apk",
+          "verified": true,
+          "status": "verified",
+          "reason": ""
+        }
+      }
+    },
+    {
+      "id": "hk-gh-proxy",
+      "name": "香港加速",
+      "shortName": "香港加速",
+      "kind": "mirror",
+      "host": "hk.gh-proxy.org",
+      "region": "香港节点",
+      "enabled": true,
+      "verified": true,
+      "autoRecommendEligible": true,
+      "status": "verified",
+      "rangeSupported": true,
+      "corsAllowed": true,
+      "reason": "",
+      "editions": {
+        "full": {
+          "url": "https://hk.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a.apk",
+          "verified": true,
+          "status": "verified",
+          "reason": ""
+        },
+        "lite": {
+          "url": "https://hk.gh-proxy.org/https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a-lite.apk",
+          "verified": true,
+          "status": "verified",
+          "reason": ""
+        }
+      }
+    }
+  ],
+  "history": [
+    {
+      "tagName": "v1.4.0",
+      "name": "MikuMiku v1.4.0",
+      "publishedAt": "2026-12-21T06:33:26Z",
+      "releaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/tag/v1.4.0",
+      "prerelease": false,
+      "assets": [
+        {
+          "name": "Lite-Music-v1.4.0-arm64-v8a-lite.apk",
+          "sizeBytes": 6648373,
+          "downloadUrl": "https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a-lite.apk"
+        },
+        {
+          "name": "Lite-Music-v1.4.0-arm64-v8a.apk",
+          "sizeBytes": 39510969,
+          "downloadUrl": "https://github.com/EricBerglin/Lite-Music/releases/download/v1.4.0/Lite-Music-v1.4.0-arm64-v8a.apk"
+        }
+      ]
+    },
+    {
+      "tagName": "v1.3.0",
+      "name": "MikuMiku v1.3.0",
+      "publishedAt": "2026-12-21T01:14:46Z",
+      "releaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/tag/v1.3.0",
+      "prerelease": false,
+      "assets": [
+        {
+          "name": "Lite-Music-v1.3.0-arm64-v8a-lite.apk",
+          "sizeBytes": 6435325,
+          "downloadUrl": "https://github.com/EricBerglin/Lite-Music/releases/download/v1.3.0/Lite-Music-v1.3.0-arm64-v8a-lite.apk"
+        },
+        {
+          "name": "Lite-Music-v1.3.0-arm64-v8a.apk",
+          "sizeBytes": 39297921,
+          "downloadUrl": "https://github.com/EricBerglin/Lite-Music/releases/download/v1.3.0/Lite-Music-v1.3.0-arm64-v8a.apk"
+        }
+      ]
+    },
+    {
+      "tagName": "v1.2.0",
+      "name": "MikuMiku v1.2.0",
+      "publishedAt": "2026-12-20T08:22:23Z",
+      "releaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/tag/v1.2.0",
+      "prerelease": false,
+      "assets": [
+        {
+          "name": "Lite-Music-v1.2.0-arm64-v8a-lite.apk",
+          "sizeBytes": 4270545,
+          "downloadUrl": "https://github.com/EricBerglin/Lite-Music/releases/download/v1.2.0/Lite-Music-v1.2.0-arm64-v8a-lite.apk"
+        },
+        {
+          "name": "Lite-Music-v1.2.0-arm64-v8a.apk",
+          "sizeBytes": 37149525,
+          "downloadUrl": "https://github.com/EricBerglin/Lite-Music/releases/download/v1.2.0/Lite-Music-v1.2.0-arm64-v8a.apk"
+        }
+      ]
+    },
+    {
+      "tagName": "v1.1.0",
+      "name": "Lite Music v1.1.0",
+      "publishedAt": "2026-12-15T06:55:55Z",
+      "releaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/tag/v1.1.0",
+      "prerelease": false,
+      "assets": [
+        {
+          "name": "Lite-Music-v1.1.0-arm64-v8a.apk",
+          "sizeBytes": 3140358,
+          "downloadUrl": "https://github.com/EricBerglin/Lite-Music/releases/download/v1.1.0/Lite-Music-v1.1.0-arm64-v8a.apk"
+        }
+      ]
+    },
+    {
+      "tagName": "v1.0.0",
+      "name": "Lite Music v1.0.0",
+      "publishedAt": "2026-12-14T11:11:17Z",
+      "releaseUrl": "https://github.com/EricBerglin/Lite-Music/releases/tag/v1.0.0",
+      "prerelease": false,
+      "assets": [
+        {
+          "name": "Lite-Music-v1.0.0-arm64-v8a.apk",
+          "sizeBytes": 2976518,
+          "downloadUrl": "https://github.com/EricBerglin/Lite-Music/releases/download/v1.0.0/Lite-Music-v1.0.0-arm64-v8a.apk"
+        }
+      ]
+    }
+  ],
+  "source": "GitHub Releases API + update.json",
+  "syncedAt": "2026-12-21T06:33:26Z"
+}
