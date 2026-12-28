@@ -280,6 +280,43 @@ async function main() {
     assert.equal(resolved.target.line.id, 'github-official')
   })
 
+  await test('首屏未测速前：自动模式优先指向已校验的 CDN 加速镜像而非直接跳转 GitHub', async () => {
+    const edition = {
+      id: 'full',
+      label: '完整版',
+      apkName: 'Lite-Music-v1.4.0-arm64-v8a.apk',
+      apkSize: 39_510_969,
+      sha256: 'c'.repeat(64),
+      officialUrl: OFFICIAL_FULL,
+      note: 'full',
+    }
+    const official = makeLine({
+      id: 'github-official',
+      name: 'GitHub 官方源',
+      kind: 'official',
+      host: 'github.com',
+      url: OFFICIAL_FULL,
+      probeable: false,
+      verified: true,
+      autoRecommendEligible: true,
+    })
+    const cdnMirror = makeLine({
+      id: 'cdn-gh-proxy',
+      verified: true,
+      autoRecommendEligible: true,
+    })
+    const resolved = selector.resolveDownloadTarget({
+      edition,
+      lines: [official, cdnMirror],
+      probes: {},
+      history: {},
+      mode: 'auto',
+      manualLineId: null,
+    })
+    assert.equal(resolved.recommendedLineId, 'cdn-gh-proxy')
+    assert.equal(resolved.target.line.id, 'cdn-gh-proxy')
+  })
+
   await test('本地缓存：保存/恢复线路偏好，版本升级时自动清空旧探针缓存但保留手动偏好', async () => {
     const map = new Map()
     const storage = {

@@ -246,6 +246,16 @@ export function DownloadProvider({ children }: { children: ReactNode }) {
     void runProbeForEdition(editionId, lines, false)
   }, [activeEdition, cache, editionId, isProbing, lines, runProbeForEdition])
 
+  // Quietly warm up line probing after initial paint so Hero download CTA also gets real speed ranking
+  useEffect(() => {
+    if (!hasValidRelease || !activeEdition || lines.length === 0) return
+    if (isProbeCacheFresh(cache, editionId)) return
+    const timer = window.setTimeout(() => {
+      triggerLazyProbe()
+    }, 900)
+    return () => window.clearTimeout(timer)
+  }, [activeEdition, cache, editionId, lines.length, triggerLazyProbe])
+
   const reprobe = useCallback(
     async (force = true) => {
       if (!hasValidRelease || !activeEdition || lines.length === 0) return

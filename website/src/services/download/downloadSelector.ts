@@ -182,7 +182,7 @@ export function resolveDownloadTarget(params: {
 
   const officialLine = lines.find((l) => l.id === OFFICIAL_LINE_ID) ?? lines[0]
 
-  // Only verified & autoRecommendEligible lines with real ok/slow probe results can win auto-recommendation.
+  // 1. Highest priority: verified & autoRecommendEligible lines with real ok/slow probe results.
   const rankedCandidates = lines
     .filter((line) => line.enabled && line.autoRecommendEligible && Boolean(scores[line.id]))
     .sort((a, b) => {
@@ -192,8 +192,18 @@ export function resolveDownloadTarget(params: {
       return speedDiff
     })
 
-  // Fallback to official source when no line can be measured (e.g. all CORS-blocked or all mirrors down).
-  const recommendedLine = rankedCandidates[0] ?? officialLine
+  // 2. Before probes finish (idle / probing), prefer the first CI-verified acceleration mirror
+  //    so Mainland China users clicking immediately (e.g. Hero CTA) do not get sent straight to github.com.
+  //    If all mirrors have finished probing and failed or are CORS-blocked, fall back safely to officialLine.
+  const pendingVerifiedMirror = lines.find((line) => {
+    if (line.kind === 'official' || !line.enabled || !line.verified || !line.autoRecommendEligible) {
+      return false
+    }
+    const st = probes[line.id]?.status ?? 'idle'
+    return st === 'idle' || st === 'probing'
+  })
+
+  const recommendedLine = rankedCandidates[0] ?? pendingVerifiedMirror ?? officialLine
 
   let activeLine = recommendedLine
   if (mode === 'manual' && manualLineId) {
