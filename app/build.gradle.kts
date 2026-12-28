@@ -191,6 +191,10 @@ android {
     }
 
     packaging {
+        jniLibs {
+            // Compress large native libraries (e.g. GeckoView libxul.so) in APK without stripping any binaries
+            useLegacyPackaging = true
+        }
         resources {
             excludes += listOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
