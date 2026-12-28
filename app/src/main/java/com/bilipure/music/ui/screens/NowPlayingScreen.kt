@@ -165,6 +165,7 @@ fun NowPlayingScreen(
     state: PlaybackUiState,
     positionFlow: StateFlow<Long>,
     playerStyle: PlayerStyle,
+    sakuraEnabled: Boolean = true,
     preferredQuality: AudioQuality,
     cleanTitleEnabled: Boolean,
     coverColors: DynamicCoverColors,
@@ -299,6 +300,7 @@ fun NowPlayingScreen(
                 state = state,
                 positionFlow = positionFlow,
                 playerStyle = playerStyle,
+                sakuraEnabled = sakuraEnabled,
                 cleanTitleEnabled = cleanTitleEnabled,
                 isFavorite = isFavorite,
                 onCollapse = onCollapse,
@@ -333,6 +335,7 @@ fun NowPlayingScreen(
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
                 },
                 onOpenMore = { onOpenMore(track) },
+                sakuraEnabled = sakuraEnabled,
                 onOpenArtist = { onOpenArtist(track.artistMid) },
                 onOpenQuality = { showQualitySheet = true },
                 onOpenQueue = { showQueueSheet = true },

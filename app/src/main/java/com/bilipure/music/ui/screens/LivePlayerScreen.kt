@@ -46,7 +46,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
+import com.bilipure.music.core.live.LivePlatform
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -162,8 +166,76 @@ import org.jsoup.Jsoup
 import kotlin.math.roundToInt
 
 private enum class LiveBottomTab(val label: String) {
-    CHAT("互动"),
-    ANCHOR("主播"),
+    CHAT("互动聊天"),
+    ANCHOR("主播简介"),
+}
+
+private data class LivePlatformVisualSpec(
+    val badgeLabel: String,
+    val accentColor: Color,
+    val followBrush: Brush,
+    val noticePrefix: String,
+    val noticeBody: String,
+    val supportsRealtimeDanmaku: Boolean,
+)
+
+private fun platformVisualSpecOf(platform: LivePlatform): LivePlatformVisualSpec = when (platform) {
+    LivePlatform.BILIBILI -> LivePlatformVisualSpec(
+        badgeLabel = "哔哩哔哩",
+        accentColor = Color(0xFFEC4899),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFFEC4899), Color(0xFFC084FC))),
+        noticePrefix = "系统提示：",
+        noticeBody = "欢迎来到 MikuMiku 哔哩哔哩直播间！已接入实时弹幕，请文明发言。",
+        supportsRealtimeDanmaku = true,
+    )
+    LivePlatform.HUYA -> LivePlatformVisualSpec(
+        badgeLabel = "虎牙",
+        accentColor = Color(0xFFF59E0B),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        noticePrefix = "直播间公告：",
+        noticeBody = "欢迎来到 MikuMiku 虎牙高清转播间，请文明观赛。（虎牙二进制弹幕协议待接入）",
+        supportsRealtimeDanmaku = false,
+    )
+    LivePlatform.DOUYU -> LivePlatformVisualSpec(
+        badgeLabel = "斗鱼",
+        accentColor = Color(0xFFFF5D23),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        noticePrefix = "系统提示：",
+        noticeBody = "欢迎来到 MikuMiku 斗鱼直播间！已接入实时弹幕，请文明发言。",
+        supportsRealtimeDanmaku = true,
+    )
+    LivePlatform.ACFUN -> LivePlatformVisualSpec(
+        badgeLabel = "AcFun",
+        accentColor = Color(0xFFFD4C5D),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        noticePrefix = "系统提示：",
+        noticeBody = "欢迎来到 MikuMiku AcFun 直播间！（A站 Protobuf 弹幕协议待接入）",
+        supportsRealtimeDanmaku = false,
+    )
+    LivePlatform.YOUTUBE -> LivePlatformVisualSpec(
+        badgeLabel = "YouTube",
+        accentColor = Color(0xFFFF2D20),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        noticePrefix = "系统提示：",
+        noticeBody = "欢迎来到 MikuMiku YouTube 直播间。",
+        supportsRealtimeDanmaku = false,
+    )
+    LivePlatform.TWITCH -> LivePlatformVisualSpec(
+        badgeLabel = "Twitch",
+        accentColor = Color(0xFF9146FF),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        noticePrefix = "系统提示：",
+        noticeBody = "欢迎来到 MikuMiku Twitch 直播间。",
+        supportsRealtimeDanmaku = true,
+    )
+    else -> LivePlatformVisualSpec(
+        badgeLabel = platform.displayName,
+        accentColor = Color(0xFFA855F7),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        noticePrefix = "系统提示：",
+        noticeBody = "欢迎来到 MikuMiku 直播间。",
+        supportsRealtimeDanmaku = false,
+    )
 }
 
 private data class LiveGestureHud(
@@ -259,6 +331,35 @@ fun LivePlayerScreen(
     var isScreenLocked by remember { mutableStateOf(false) }
     var gestureHud by remember { mutableStateOf<LiveGestureHud?>(null) }
     var selectedBottomTab by remember { mutableStateOf(LiveBottomTab.CHAT) }
+    var chatInputText by remember(initialRoom.roomId) { mutableStateOf("") }
+
+    val platformSpec = remember(roomDetail.platform) { platformVisualSpecOf(roomDetail.platform) }
+    val studioBg = Color(0xFF060608)
+    val studioSurface = Color(0xFF111116)
+    val studioPillBg = Color(0xFF1A1A22)
+    val studioPurple = Color(0xFF8B5CF6)
+    val studioPurpleLight = Color(0xFFA855F7)
+    val studioTextPrimary = Color(0xFFF5F5F7)
+    val studioTextSecondary = Color(0xFFA8A8B3)
+    val studioTextMuted = Color(0xFF7B7B86)
+    val studioDivider = Color(0x1CFFFFFF)
+
+    // Lock status & nav bar icons to light on deep-black live room screen
+    LaunchedEffect(activity) {
+        val win = activity?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(win, win.decorView)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+    }
+    DisposableEffect(activity, palette.isDark) {
+        onDispose {
+            activity?.window?.let { win ->
+                val controller = WindowCompat.getInsetsController(win, win.decorView)
+                controller.isAppearanceLightStatusBars = !palette.isDark
+                controller.isAppearanceLightNavigationBars = !palette.isDark
+            }
+        }
+    }
 
     var showQualitySheet by remember { mutableStateOf(false) }
     var showLineSheet by remember { mutableStateOf(false) }
@@ -926,7 +1027,7 @@ fun LivePlayerScreen(
                     }
                 } else {
                     Box(modifier = Modifier.fillMaxSize()) {
-                        // Top gradient + back + room title + LIVE dot + more
+                        // Top gradient + back + platform-styled quick pills (画质 / 线路 / 弹幕 / 更多)
                         Row(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -937,18 +1038,19 @@ fun LivePlayerScreen(
                                     )
                                 )
                                 .padding(
-                                    start = if (isLandscape) 20.dp else 8.dp,
-                                    end = if (isLandscape) 20.dp else 8.dp,
-                                    top = if (isLandscape) 14.dp else 6.dp,
+                                    start = if (isLandscape) 20.dp else 10.dp,
+                                    end = if (isLandscape) 20.dp else 10.dp,
+                                    top = if (isLandscape) 14.dp else 8.dp,
                                     bottom = 14.dp,
                                 ),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(36.dp)
+                                    .size(34.dp)
                                     .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.42f))
                                     .clickable {
                                         if (isLandscape && activity != null) {
                                             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -962,48 +1064,96 @@ fun LivePlayerScreen(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                     contentDescription = "返回",
                                     tint = Color.White,
-                                    modifier = Modifier.size(21.dp),
+                                    modifier = Modifier.size(20.dp),
                                 )
                             }
-                            if (roomDetail.status.isLive) {
+                            if (isLandscape) {
+                                Text(
+                                    text = roomDetail.title.ifBlank { roomDetail.anchorName },
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                            if (!playInfo?.qualities.isNullOrEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.Black.copy(alpha = 0.52f))
+                                        .border(0.8.dp, platformSpec.accentColor.copy(alpha = 0.65f), RoundedCornerShape(50))
+                                        .clickable { showQualitySheet = true }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .clip(CircleShape)
+                                            .background(platformSpec.accentColor),
+                                    )
+                                    Text(
+                                        text = activeQualityLabel,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            if ((playInfo?.lines?.size ?: 0) > 1) {
                                 Box(
                                     modifier = Modifier
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFFFF4D6D)),
-                                )
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.Black.copy(alpha = 0.52f))
+                                        .border(0.6.dp, Color(0x33FFFFFF), RoundedCornerShape(50))
+                                        .clickable { showLineSheet = true }
+                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                ) {
+                                    Text("线路", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                                }
                             }
-                            Text(
-                                text = roomDetail.title.ifBlank { roomDetail.anchorName },
-                                fontSize = if (isLandscape) 14.5.sp else 13.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (danmakuConfig.enabled) studioPurple.copy(alpha = 0.82f) else Color.Black.copy(alpha = 0.52f))
+                                    .border(0.6.dp, if (danmakuConfig.enabled) studioPurpleLight else Color(0x33FFFFFF), RoundedCornerShape(50))
+                                    .clickable {
+                                        preferences.updateLiveDanmakuConfig(danmakuConfig.copy(enabled = !danmakuConfig.enabled))
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                            ) {
+                                Text("弹幕", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                            }
                             if (isLandscape) {
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(32.dp)
                                         .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.42f))
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             isScreenLocked = true
                                         },
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(Icons.Rounded.LockOpen, contentDescription = "锁屏", tint = Color.White, modifier = Modifier.size(19.dp))
+                                    Icon(Icons.Rounded.LockOpen, contentDescription = "锁屏", tint = Color.White, modifier = Modifier.size(18.dp))
                                 }
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.42f))
                                     .clickable { showMoreSheet = true },
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.MoreVert, contentDescription = "更多", tint = Color.White, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Rounded.MoreVert, contentDescription = "更多", tint = Color.White, modifier = Modifier.size(19.dp))
                             }
                         }
 
@@ -1078,24 +1228,6 @@ fun LivePlayerScreen(
                                 )
                             }
 
-                            // Danmaku quick toggle
-                            Box(
-                                modifier = Modifier
-                                    .size(32.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        preferences.updateLiveDanmakuConfig(danmakuConfig.copy(enabled = !danmakuConfig.enabled))
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = if (danmakuConfig.enabled) Icons.Rounded.Subtitles else Icons.Rounded.SubtitlesOff,
-                                    contentDescription = "弹幕开关",
-                                    tint = if (danmakuConfig.enabled) palette.accent else Color.White.copy(alpha = 0.72f),
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-
                             // Audio-Only quick toggle
                             Box(
                                 modifier = Modifier
@@ -1110,28 +1242,12 @@ fun LivePlayerScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.Headphones,
                                     contentDescription = "听直播",
-                                    tint = if (isAudioOnly) palette.accent else Color.White.copy(alpha = 0.85f),
+                                    tint = if (isAudioOnly) studioPurpleLight else Color.White.copy(alpha = 0.85f),
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
 
                             Spacer(modifier = Modifier.weight(1f))
-
-                            // Quality pill
-                            if (playInfo?.qualities?.isNotEmpty() == true) {
-                                LiveOverlayPill(
-                                    text = activeQualityLabel,
-                                    onClick = { showQualitySheet = true },
-                                )
-                            }
-
-                            // Line pill
-                            if (playInfo?.lines?.isNotEmpty() == true) {
-                                LiveOverlayPill(
-                                    text = if (isAutoLine) "线路" else "线路${activeLineIndex + 1}",
-                                    onClick = { showLineSheet = true },
-                                )
-                            }
 
                             if (isLandscape) {
                                 Box(
@@ -1151,6 +1267,27 @@ fun LivePlayerScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(Icons.Rounded.AspectRatio, contentDescription = "画面比例", tint = Color.White, modifier = Modifier.size(18.dp))
+                                }
+                            }
+
+                            // Platform-colored LIVE pill + Fullscreen toggle
+                            if (roomDetail.status.isLive) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.Black.copy(alpha = 0.62f))
+                                        .border(0.8.dp, platformSpec.accentColor.copy(alpha = 0.72f), RoundedCornerShape(50))
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(platformSpec.accentColor),
+                                    )
+                                    Text("LIVE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Color.White)
                                 }
                             }
 
@@ -1196,7 +1333,7 @@ fun LivePlayerScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(palette.feedPageBg)
+                .background(studioBg)
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
@@ -1207,75 +1344,102 @@ fun LivePlayerScreen(
                     .aspectRatio(16f / 9f),
             )
 
-            // Middle Compact Anchor Info Strip
+            // Stitch Platform-Branded Anchor Info Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(if (palette.isDark) palette.bgSurface else Color.White)
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .background(studioSurface)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
             ) {
-                AnchorAvatarCircle(
-                    avatarUrl = roomDetail.anchorAvatar,
-                    name = roomDetail.anchorName,
-                    size = 38.dp,
-                )
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .border(1.5.dp, platformSpec.accentColor, CircleShape)
+                        .padding(2.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    AnchorAvatarCircle(
+                        avatarUrl = roomDetail.anchorAvatar,
+                        name = roomDetail.anchorName,
+                        size = 40.dp,
+                    )
+                }
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Text(
                             text = roomDetail.anchorName.ifBlank { "主播 ${roomDetail.roomId}" },
-                            fontSize = 14.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
-                            color = palette.textPrimary,
+                            color = studioTextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        val areaText = roomDetail.areaName.ifBlank { roomDetail.parentAreaName }
-                        if (areaText.isNotBlank()) {
+                        // Platform Colored Nameplate Badge (哔哩哔哩 / 虎牙 / 斗鱼 / AcFun)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(platformSpec.accentColor.copy(alpha = 0.22f))
+                                .border(0.8.dp, platformSpec.accentColor.copy(alpha = 0.8f), RoundedCornerShape(50))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
                             Text(
-                                text = areaText,
-                                fontSize = 10.5.sp,
-                                color = palette.textSecondary,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(palette.softPillBg)
-                                    .padding(horizontal = 6.dp, vertical = 1.5.dp),
+                                text = platformSpec.badgeLabel,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = platformSpec.accentColor,
+                                maxLines = 1,
                             )
                         }
                     }
-                    val metricSummary = remember(roomDetail.watchedText, livePopularity, roomDetail.status) {
-                        when {
-                            !roomDetail.status.isLive -> roomDetail.status.labelZh
-                            roomDetail.watchedText.isNotBlank() -> "${roomDetail.watchedText} · 热度 ${formatLivePopularity(livePopularity)}"
-                            livePopularity > 0L -> "热度 ${formatLivePopularity(livePopularity)}"
-                            else -> "直播中"
+                    val areaText = roomDetail.areaName.ifBlank { roomDetail.parentAreaName }
+                    val metricSummary = remember(roomDetail.watchedText, livePopularity, roomDetail.status, areaText) {
+                        buildString {
+                            if (areaText.isNotBlank()) append(areaText)
+                            if (roomDetail.status.isLive) {
+                                if (isNotEmpty()) append("  ·  ")
+                                when {
+                                    roomDetail.watchedText.isNotBlank() -> append(roomDetail.watchedText)
+                                    livePopularity > 0L -> append("${formatLivePopularity(livePopularity)}人气")
+                                    else -> append("正在直播")
+                                }
+                            } else {
+                                if (isNotEmpty()) append("  ·  ")
+                                append(roomDetail.status.labelZh)
+                            }
                         }
                     }
                     Text(
                         text = metricSummary,
                         fontSize = 11.5.sp,
-                        color = palette.textMuted,
+                        color = studioTextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                // Local Follow Toggle
-                Row(
+                // Stitch Capsule "+ 关注" / "已关注" Button
+                Box(
                     modifier = Modifier
-                        .pressableScale(0.95f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (isFollowed) palette.softPillBg else palette.accent)
+                        .pressableScale(0.94f)
+                        .clip(RoundedCornerShape(50))
                         .then(
-                            if (isFollowed) Modifier.border(0.6.dp, palette.glassBorder, RoundedCornerShape(16.dp)) else Modifier
+                            if (isFollowed) {
+                                Modifier
+                                    .background(studioPillBg)
+                                    .border(0.7.dp, Color(0x28FFFFFF), RoundedCornerShape(50))
+                            } else {
+                                Modifier.background(platformSpec.followBrush)
+                            },
                         )
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1288,89 +1452,84 @@ fun LivePlayerScreen(
                                 ).show()
                             }
                         }
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        .padding(horizontal = 15.dp, vertical = 8.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = if (isFollowed) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                        contentDescription = null,
-                        tint = if (isFollowed) palette.accent else palette.onAccent,
-                        modifier = Modifier.size(14.dp),
-                    )
                     Text(
-                        text = if (isFollowed) "已关注" else "关注",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isFollowed) palette.textPrimary else palette.onAccent,
+                        text = if (isFollowed) "已关注" else "+ 关注",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isFollowed) studioTextSecondary else Color.White,
                     )
                 }
             }
 
-            HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
+            HorizontalDivider(thickness = 0.6.dp, color = studioDivider)
 
-            // Bottom Tabs Header: 互动 | 主播  + Danmaku Connection Status Pill
+            // Stitch Horizontal Segmented Tab Bar: 互动聊天 | 主播简介 + Danmaku Connection Dot
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(if (palette.isDark) palette.bgSurface else Color.White)
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                    .background(studioSurface)
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
                     LiveBottomTab.entries.forEach { tab ->
                         val selected = tab == selectedBottomTab
                         Column(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
                                 .clickable { selectedBottomTab = tab }
-                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                                .padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Text(
                                 text = tab.label,
-                                fontSize = 13.5.sp,
+                                fontSize = 14.sp,
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) palette.accent else palette.textSecondary,
+                                color = if (selected) studioTextPrimary else studioTextMuted,
                             )
-                            Spacer(modifier = Modifier.height(3.dp))
+                            Spacer(modifier = Modifier.height(4.dp))
                             Box(
                                 modifier = Modifier
-                                    .width(20.dp)
+                                    .width(24.dp)
                                     .height(2.5.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(if (selected) palette.accent else Color.Transparent),
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (selected) studioPurple else Color.Transparent),
                             )
                         }
                     }
                 }
 
-                // Danmaku status + settings quick shortcut
+                // Danmaku Connection Status Indicator + Settings
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    val connColor = when (danmakuConnState) {
-                        LiveDanmakuConnectionState.CONNECTED -> Color(0xFF22C55E)
-                        LiveDanmakuConnectionState.CONNECTING, LiveDanmakuConnectionState.RECONNECTING -> Color(0xFFF59E0B)
-                        else -> palette.textMuted
+                    val connColor = when {
+                        !platformSpec.supportsRealtimeDanmaku -> studioTextMuted
+                        danmakuConnState == LiveDanmakuConnectionState.CONNECTED -> Color(0xFF22C55E)
+                        danmakuConnState == LiveDanmakuConnectionState.CONNECTING || danmakuConnState == LiveDanmakuConnectionState.RECONNECTING -> Color(0xFFF59E0B)
+                        else -> studioTextMuted
                     }
-                    val connText = when (danmakuConnState) {
-                        LiveDanmakuConnectionState.CONNECTED -> "弹幕已连接"
-                        LiveDanmakuConnectionState.CONNECTING -> "弹幕连接中"
-                        LiveDanmakuConnectionState.RECONNECTING -> "弹幕重连中"
+                    val connText = when {
+                        !platformSpec.supportsRealtimeDanmaku -> "暂未接入弹幕"
+                        danmakuConnState == LiveDanmakuConnectionState.CONNECTED -> "弹幕已连接"
+                        danmakuConnState == LiveDanmakuConnectionState.CONNECTING -> "弹幕连接中"
+                        danmakuConnState == LiveDanmakuConnectionState.RECONNECTING -> "弹幕重连中"
                         else -> "弹幕未连接"
                     }
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable {
+                            .clip(RoundedCornerShape(50))
+                            .clickable(enabled = platformSpec.supportsRealtimeDanmaku) {
                                 roomDetail.danmakuAuth?.let { danmakuClient.start(it) }
                             }
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
                         Box(
                             modifier = Modifier
@@ -1378,26 +1537,12 @@ fun LivePlayerScreen(
                                 .clip(CircleShape)
                                 .background(connColor),
                         )
-                        Text(connText, fontSize = 11.sp, color = palette.textMuted)
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .clickable { showDanmakuSheet = true },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = "弹幕设置",
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(17.dp),
-                        )
+                        Text(connText, fontSize = 11.sp, color = studioTextMuted)
                     }
                 }
             }
 
-            HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
+            HorizontalDivider(thickness = 0.6.dp, color = studioDivider)
 
             // Bottom Tab Content
             when (selectedBottomTab) {
@@ -1405,53 +1550,88 @@ fun LivePlayerScreen(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .background(studioBg),
                     ) {
-                        if (chatMessages.isEmpty()) {
-                            Column(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.ChatBubbleOutline,
-                                    contentDescription = null,
-                                    tint = palette.textMuted.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(28.dp),
-                                )
-                                Text(
-                                    text = if (roomDetail.status.isLive) "等待实时弹幕互动…" else "主播暂未开播",
-                                    fontSize = 13.sp,
-                                    color = palette.textMuted,
-                                )
+                        LazyColumn(
+                            state = chatListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            // Stitch Platform Welcome Notice Card
+                            item(key = "live_system_notice_card") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(studioSurface)
+                                        .border(0.7.dp, Color(0x2E8B5CF6), RoundedCornerShape(14.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                ) {
+                                    Text(
+                                        text = buildAnnotatedString {
+                                            withStyle(SpanStyle(color = studioPurpleLight, fontWeight = FontWeight.Bold)) {
+                                                append(platformSpec.noticePrefix)
+                                            }
+                                            withStyle(SpanStyle(color = studioTextSecondary)) {
+                                                append(platformSpec.noticeBody)
+                                            }
+                                        },
+                                        fontSize = 12.sp,
+                                        lineHeight = 18.sp,
+                                    )
+                                }
                             }
-                        } else {
-                            LazyColumn(
-                                state = chatListState,
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
+
+                            if (chatMessages.isEmpty()) {
+                                item(key = "live_chat_empty_hint") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 42.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ChatBubbleOutline,
+                                            contentDescription = null,
+                                            tint = studioTextMuted.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(28.dp),
+                                        )
+                                        Text(
+                                            text = when {
+                                                !roomDetail.status.isLive -> "主播暂未开播"
+                                                !platformSpec.supportsRealtimeDanmaku -> "${platformSpec.badgeLabel}实时弹幕协议待接入，已保障流畅播放"
+                                                else -> "等待实时弹幕互动…"
+                                            },
+                                            fontSize = 12.5.sp,
+                                            color = studioTextMuted,
+                                        )
+                                    }
+                                }
+                            } else {
                                 items(chatMessages, key = { it.id }) { msg ->
-                                    LiveChatMessageRow(msg = msg)
+                                    LiveChatMessageRow(
+                                        msg = msg,
+                                        platformAccent = platformSpec.accentColor,
+                                    )
                                 }
                             }
                         }
 
-                        // Floating "Jump to bottom" button when user scrolled up
+                        // Floating "Jump to bottom" pill when user scrolled up
                         if (!isChatAtBottom && chatMessages.isNotEmpty()) {
                             Row(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
                                     .padding(14.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(palette.accent)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(studioPurple)
                                     .clickable {
                                         unreadChatCount = 0
                                         scope.launch {
-                                            runCatching { chatListState.animateScrollToItem((chatMessages.size - 1).coerceAtLeast(0)) }
+                                            runCatching { chatListState.animateScrollToItem(chatMessages.size) }
                                         }
                                     }
                                     .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -1461,47 +1641,119 @@ fun LivePlayerScreen(
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = null,
-                                    tint = palette.onAccent,
+                                    tint = Color.White,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Text(
                                     text = if (unreadChatCount > 0) "${unreadChatCount}条新弹幕" else "回到底部",
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = palette.onAccent,
+                                    color = Color.White,
                                 )
                             }
                         }
                     }
 
-                    // Read-only interactive notice bar (honest Phase 1 scope)
+                    // Stitch Bottom Safe-Area Pill Input Bar + Send + Audio-Only + Danmaku Settings
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(if (palette.isDark) palette.bgSurface else Color.White)
-                            .border(0.5.dp, palette.divider)
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                            .background(studioSurface)
+                            .border(0.6.dp, studioDivider)
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = "实时只读弹幕模式 · 当前线路：${activeLine?.label ?: "自动"}",
-                            fontSize = 11.5.sp,
-                            color = palette.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        Text(
-                            text = if (isAudioOnly) "切回视频" else "听直播",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.accent,
+                        Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { isAudioOnly = !isAudioOnly }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                        )
+                                .weight(1f)
+                                .height(38.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(studioPillBg)
+                                .border(0.7.dp, Color(0x20FFFFFF), RoundedCornerShape(50))
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (chatInputText.isEmpty()) {
+                                Text("发条弹幕一起聊...", fontSize = 13.sp, color = studioTextMuted)
+                            }
+                            BasicTextField(
+                                value = chatInputText,
+                                onValueChange = { chatInputText = it.take(80) },
+                                singleLine = true,
+                                textStyle = TextStyle(color = studioTextPrimary, fontSize = 13.sp),
+                                cursorBrush = SolidColor(studioPurpleLight),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .pressableScale(0.93f)
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (chatInputText.isNotBlank()) studioPurple else Color(0xFF282438))
+                                .clickable {
+                                    val clean = chatInputText.trim()
+                                    if (clean.isNotBlank()) {
+                                        chatMessages.add(
+                                            LiveDanmakuMessage(
+                                                id = System.nanoTime(),
+                                                kind = LiveDanmakuKind.CHAT,
+                                                userName = "我",
+                                                text = clean,
+                                                medalName = platformSpec.badgeLabel,
+                                                medalLevel = 0,
+                                            ),
+                                        )
+                                        chatInputText = ""
+                                        scope.launch {
+                                            runCatching { chatListState.animateScrollToItem(chatMessages.size) }
+                                        }
+                                    }
+                                }
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "发送",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (chatInputText.isNotBlank()) Color.White else studioTextMuted,
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(if (isAudioOnly) studioPurple.copy(alpha = 0.28f) else studioPillBg)
+                                .clickable { isAudioOnly = !isAudioOnly },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Headphones,
+                                contentDescription = if (isAudioOnly) "切回视频" else "听直播",
+                                tint = if (isAudioOnly) studioPurpleLight else studioTextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(studioPillBg)
+                                .clickable { showDanmakuSheet = true },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "弹幕设置",
+                                tint = studioTextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                     }
                 }
 
@@ -1519,7 +1771,8 @@ fun LivePlayerScreen(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .background(studioBg),
                     )
                 }
             }
@@ -1808,41 +2061,64 @@ private fun LiveOverlayPill(
 }
 
 @Composable
-private fun LiveChatMessageRow(msg: LiveDanmakuMessage) {
-    val palette = LocalBiliPurePalette.current
-    val annotated = remember(msg.id, palette.accent, palette.textPrimary) {
-        buildAnnotatedString {
-            if (msg.medalName.isNotBlank() && msg.medalLevel > 0) {
-                withStyle(
-                    SpanStyle(
-                        color = palette.accent,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                ) {
-                    append("[${msg.medalName} ${msg.medalLevel}] ")
-                }
-            }
-            if (msg.userName.isNotBlank()) {
-                withStyle(
-                    SpanStyle(
-                        color = palette.textSecondary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                ) {
-                    append("${msg.userName}：")
-                }
-            }
-            withStyle(SpanStyle(color = palette.textPrimary)) {
-                append(msg.text)
-            }
+private fun LiveChatMessageRow(
+    msg: LiveDanmakuMessage,
+    platformAccent: Color = Color(0xFFA855F7),
+) {
+    val badgeText = remember(msg.medalName, msg.medalLevel) {
+        when {
+            msg.medalName.isNotBlank() && msg.medalLevel > 0 -> "${msg.medalName} ${msg.medalLevel}"
+            msg.medalName.isNotBlank() -> msg.medalName
+            else -> ""
         }
     }
-    Text(
-        text = annotated,
-        fontSize = 13.sp,
-        lineHeight = 18.5.sp,
-    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        if (badgeText.isNotBlank()) {
+            Box(
+                modifier = Modifier
+                    .padding(top = 2.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(platformAccent.copy(alpha = 0.20f))
+                    .border(0.6.dp, platformAccent.copy(alpha = 0.65f), RoundedCornerShape(50))
+                    .padding(horizontal = 7.dp, vertical = 1.5.dp),
+            ) {
+                Text(
+                    text = badgeText,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = platformAccent,
+                    maxLines = 1,
+                )
+            }
+        }
+        val annotated = remember(msg.id, platformAccent) {
+            buildAnnotatedString {
+                if (msg.userName.isNotBlank()) {
+                    withStyle(
+                        SpanStyle(
+                            color = Color(0xFFC4B5FD),
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                    ) {
+                        append("${msg.userName}：")
+                    }
+                }
+                withStyle(SpanStyle(color = Color(0xFFF5F5F7))) {
+                    append(msg.text)
+                }
+            }
+        }
+        Text(
+            text = annotated,
+            fontSize = 13.5.sp,
+            lineHeight = 19.5.sp,
+            modifier = Modifier.weight(1f),
+        )
+    }
 }
 
 @Composable
@@ -1887,15 +2163,15 @@ private fun LiveAnchorInfoPane(
             text = detail.title.ifBlank { "无标题直播间" },
             fontSize = 16.sp,
             fontWeight = FontWeight.Bold,
-            color = palette.textPrimary,
+            color = Color(0xFFF5F5F7),
             lineHeight = 22.sp,
         )
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(if (palette.isDark) palette.bgSurface else Color.White)
-                .border(0.6.dp, palette.glassBorder, RoundedCornerShape(14.dp))
+                .clip(RoundedCornerShape(16.dp))
+                .background(Color(0xFF111116))
+                .border(0.7.dp, Color(0x22FFFFFF), RoundedCornerShape(16.dp))
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -1910,14 +2186,14 @@ private fun LiveAnchorInfoPane(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(if (palette.isDark) palette.bgSurface else Color.White)
-                    .border(0.6.dp, palette.glassBorder, RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xFF111116))
+                    .border(0.7.dp, Color(0x22FFFFFF), RoundedCornerShape(16.dp))
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text("直播间简介", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                Text(cleanDescription, fontSize = 12.5.sp, lineHeight = 18.sp, color = palette.textSecondary)
+                Text("直播间简介", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFF5F5F7))
+                Text(cleanDescription, fontSize = 12.5.sp, lineHeight = 18.sp, color = Color(0xFFA8A8B3))
             }
         }
 
@@ -1928,16 +2204,17 @@ private fun LiveAnchorInfoPane(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(palette.softPillBg)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xFF1A1A22))
+                    .border(0.7.dp, Color(0x22FFFFFF), RoundedCornerShape(50))
                     .clickable { onCopyRoomId(detail.roomId) }
                     .padding(vertical = 11.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(16.dp))
+                Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = Color(0xFFF5F5F7), modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("复制房间号", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                Text("复制房间号", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color(0xFFF5F5F7))
             }
             Row(
                 modifier = Modifier

@@ -1,7 +1,26 @@
 package com.bilipure.music.core.live
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
+
+/**
+ * Lightweight no-op danmaku client for platforms whose real-time chat protocol is not yet connected.
+ * Keeps playback completely unaffected.
+ */
+class NoOpLiveDanmakuClient : LiveDanmakuClient {
+    private val _state = MutableStateFlow(LiveDanmakuConnectionState.IDLE)
+    override val connectionState: StateFlow<LiveDanmakuConnectionState> = _state.asStateFlow()
+    override val messages: Flow<LiveDanmakuMessage> = emptyFlow()
+    override fun start(auth: LiveDanmakuAuth) {
+        _state.value = LiveDanmakuConnectionState.IDLE
+    }
+    override fun stop() {
+        _state.value = LiveDanmakuConnectionState.STOPPED
+    }
+}
 
 enum class LiveDanmakuConnectionState(val labelZh: String) {
     IDLE("未连接"),

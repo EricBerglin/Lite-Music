@@ -44,6 +44,9 @@ object TwitchPlaybackAdapter {
         channelLogin: String,
         workerBaseUrl: String = TwitchApiService.DEFAULT_OFFICIAL_WORKER_URL,
         webViewSupportsEmbed: Boolean = true,
+        startMode: TwitchEmbedStartMode = TwitchEmbedStartMode.MUTED_AUTOPLAY,
+        qualityPreference: TwitchQualityPreference = TwitchQualityPreference.AUTO,
+        initialMuted: Boolean = startMode.muted,
     ): LivePlaybackMode {
         val cleanLogin = normalizeChannelLogin(channelLogin)
         val officialUrl = officialChannelUrl(cleanLogin)
@@ -75,9 +78,15 @@ object TwitchPlaybackAdapter {
                 fallbackReason = "服务端域名无效，已切换至官方网页模式",
             )
         }
+        val qParam = if (qualityPreference == TwitchQualityPreference.AUTO || qualityPreference == TwitchQualityPreference.MANUAL) {
+            ""
+        } else {
+            "&qpref=${qualityPreference.queryParam}"
+        }
+        val query = "channel=$cleanLogin&autoplay=${startMode.autoplay}&muted=$initialMuted$qParam"
         return LivePlaybackMode.OfficialEmbed(
             channelLogin = cleanLogin,
-            embedUrl = "$cleanBase/player?channel=$cleanLogin",
+            embedUrl = "$cleanBase/player?$query",
             parentDomain = host,
             officialChannelUrl = officialUrl,
         )

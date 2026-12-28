@@ -1,8 +1,10 @@
 package com.bilipure.music.ui.screens
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,6 +52,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -74,6 +79,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.bilipure.music.core.network.BiliApiService
 import com.bilipure.music.domain.model.BiliVideoItem
 import com.bilipure.music.domain.model.Track
@@ -117,8 +123,54 @@ fun VideoSearchScreen(
     onPlayAudioOnly: (Track) -> Unit,
     onBack: () -> Unit,
 ) {
-    val palette = LocalBiliPurePalette.current
+    val outerPalette = LocalBiliPurePalette.current
+    val palette = remember(outerPalette) {
+        outerPalette.copy(
+            isDark = true,
+            bgCanvas = Color(0xFF060608),
+            bgSurface = Color(0xFF15151B),
+            bgElevated = Color(0xFF1D1D25),
+            glassSurface = Color(0xFF14141A),
+            glassBorder = Color(0x38A855F7),
+            accent = Color(0xFFA855F7),
+            accentSecondary = Color(0xFFC084FC),
+            accentSoft = Color(0x33A855F7),
+            roseChipText = Color(0xFFD8B4FE),
+            onAccent = Color.White,
+            onAccentPill = Color.White,
+            textPrimary = Color(0xFFF5F5F7),
+            textSecondary = Color(0xFFB5B5BD),
+            textMuted = Color(0xFF82828C),
+            divider = Color(0x24FFFFFF),
+            accentFill = Color(0xFF8B5CF6),
+            onAccentFill = Color.White,
+            brandAccentOverride = Color(0xFFA855F7),
+        )
+    }
     val context = LocalContext.current
+    val hostActivity = remember(context) {
+        var c = context
+        while (c is ContextWrapper) {
+            if (c is Activity) break
+            c = c.baseContext
+        }
+        c as? Activity
+    }
+    LaunchedEffect(hostActivity) {
+        val win = hostActivity?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(win, win.decorView)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+    }
+    DisposableEffect(hostActivity, outerPalette.isDark) {
+        onDispose {
+            hostActivity?.window?.let { win ->
+                val controller = WindowCompat.getInsetsController(win, win.decorView)
+                controller.isAppearanceLightStatusBars = !outerPalette.isDark
+                controller.isAppearanceLightNavigationBars = !outerPalette.isDark
+            }
+        }
+    }
     val haptic = LocalHapticFeedback.current
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
@@ -192,183 +244,78 @@ fun VideoSearchScreen(
         onExecuteSearch(clean)
     }
 
+    CompositionLocalProvider(LocalBiliPurePalette provides palette) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF050507),
+                        Color(0xFF0E0E14),
+                        Color(0xFF1B1A24),
+                    ),
+                ),
+            )
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        if (palette.isPureWhiteCard) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(42.dp)
-                            .pressableScale()
-                            .shadow(6.dp, CircleShape, ambientColor = Color(0x14111216))
-                            .clip(CircleShape)
-                            .background(palette.bgSurface)
-                            .clickable {
-                                keyboard?.hide()
-                                onBack()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = tr("返回", "Back"),
-                            tint = palette.textPrimary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(44.dp)
-                            .shadow(6.dp, RoundedCornerShape(50), ambientColor = Color(0x14111216))
-                            .clip(RoundedCornerShape(50))
-                            .background(palette.bgSurface)
-                            .padding(start = 14.dp, end = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Search,
-                            contentDescription = null,
-                            tint = palette.textSecondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Box(modifier = Modifier.weight(1f)) {
-                            if (query.isEmpty()) {
-                                Text(
-                                    text = tr("搜索视频、UP 主或 BV 号...", "Search videos, creators, BV..."),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                    color = palette.textMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            BasicTextField(
-                                value = query,
-                                onValueChange = { next ->
-                                    onQueryChange(next)
-                                    if (next.isEmpty()) {
-                                        suggestions = emptyList()
-                                        onClearSearch()
-                                    }
-                                },
-                                singleLine = true,
-                                textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 14.sp,
-                                    color = palette.textPrimary,
-                                ),
-                                cursorBrush = SolidColor(palette.accent),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(onSearch = { triggerSearch(query) }),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .focusRequester(focusRequester),
-                            )
-                        }
-                        if (query.isNotEmpty()) {
-                            IconButton(
-                                onClick = {
-                                    suggestions = emptyList()
-                                    onClearSearch()
-                                },
-                                modifier = Modifier.size(26.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = tr("清除", "Clear"),
-                                    tint = palette.textMuted,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                            }
-                            Spacer(Modifier.width(4.dp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .height(34.dp)
-                                .pressableScale()
-                                .clip(RoundedCornerShape(50))
-                                .background(palette.accent)
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    triggerSearch(query)
-                                }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = tr("搜索", "Go"),
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = palette.onAccent,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = {
+                Box(
+                    modifier = Modifier
+                        .size(42.dp)
+                        .pressableScale()
+                        .clip(CircleShape)
+                        .background(palette.bgSurface)
+                        .border(0.8.dp, Color(0x28FFFFFF), CircleShape)
+                        .clickable {
                             keyboard?.hide()
                             onBack()
                         },
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = "返回",
-                            tint = palette.textPrimary,
-                        )
-                    }
-                    Spacer(Modifier.width(4.dp))
-                    Text(tr("搜索视频", "Search Videos"), style = MaterialTheme.typography.displaySmall, color = palette.textPrimary)
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = tr("返回", "Back"),
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
-                Spacer(Modifier.height(12.dp))
+
                 Row(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(50))
                         .background(palette.bgSurface)
-                        .border(0.9.dp, palette.glassBorder, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                        .border(0.9.dp, palette.glassBorder, RoundedCornerShape(50))
+                        .padding(start = 14.dp, end = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = null,
-                        tint = palette.accent,
-                        modifier = Modifier.size(20.dp),
+                        tint = palette.textSecondary,
+                        modifier = Modifier.size(18.dp),
                     )
-                    Spacer(Modifier.width(10.dp))
+                    Spacer(Modifier.width(8.dp))
                     Box(modifier = Modifier.weight(1f)) {
                         if (query.isEmpty()) {
                             Text(
                                 text = tr("搜索视频、UP 主或 BV 号...", "Search videos, creators, BV..."),
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                                 color = palette.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                         BasicTextField(
@@ -381,7 +328,10 @@ fun VideoSearchScreen(
                                 }
                             },
                             singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(color = palette.textPrimary),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.sp,
+                                color = palette.textPrimary,
+                            ),
                             cursorBrush = SolidColor(palette.accent),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                             keyboardActions = KeyboardActions(onSearch = { triggerSearch(query) }),
@@ -400,11 +350,36 @@ fun VideoSearchScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Close,
-                                contentDescription = "清除",
+                                contentDescription = tr("清除", "Clear"),
                                 tint = palette.textMuted,
-                                modifier = Modifier.size(18.dp),
+                                modifier = Modifier.size(16.dp),
                             )
                         }
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Box(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .pressableScale()
+                            .clip(RoundedCornerShape(50))
+                            .background(palette.accentFill)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                triggerSearch(query)
+                            }
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = tr("搜索", "Go"),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = palette.onAccentFill,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }
@@ -520,15 +495,16 @@ fun VideoSearchScreen(
                             hotVideoTopics.forEach { tag ->
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(palette.accentSoft)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color(0xFF8B5CF6))
                                         .clickable { triggerSearch(tag) }
-                                        .padding(horizontal = 13.dp, vertical = 8.dp),
+                                        .padding(horizontal = 14.dp, vertical = 8.dp),
                                 ) {
                                     Text(
                                         text = tag,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = palette.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
                                     )
                                 }
                             }
@@ -607,6 +583,7 @@ fun VideoSearchScreen(
                         YouTubeStyleVideoCard(
                             video = video,
                             edgeToEdge = true,
+                            compactDarkFeedStyle = true,
                             onClick = { onOpenVideo(video) },
                             onMoreClick = { moreMenuVideo = video },
                         )
@@ -701,5 +678,6 @@ fun VideoSearchScreen(
                 }
             }
         }
+    }
     }
 }

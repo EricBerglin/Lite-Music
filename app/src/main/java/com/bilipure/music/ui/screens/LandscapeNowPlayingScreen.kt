@@ -114,6 +114,7 @@ fun LandscapeNowPlayingContent(
     state: PlaybackUiState,
     positionFlow: StateFlow<Long>,
     playerStyle: PlayerStyle,
+    sakuraEnabled: Boolean = true,
     cleanTitleEnabled: Boolean,
     isFavorite: Boolean,
     onCollapse: () -> Unit,
@@ -292,6 +293,9 @@ fun LandscapeNowPlayingContent(
             }
         }
 
+        if (playerStyle == PlayerStyle.PURE_WHITE_CARD && sakuraEnabled) {
+            SakuraFallingPetals(Modifier.matchParentSize())
+        }
         Row(
             modifier = Modifier
                 .fillMaxSize()

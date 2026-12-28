@@ -593,6 +593,10 @@ fun BiliArticleReaderScreen(
     }
 
     val displayItem = currentItem
+    var hiddenBanner by remember(displayItem.id, displayItem.coverUrl) { mutableStateOf(false) }
+    val coverModel = remember(displayItem.coverUrl, context) {
+        coil.request.ImageRequest.Builder(context).data(displayItem.coverUrl).allowHardware(false).build()
+    }
 
     Column(
         modifier = Modifier
@@ -665,10 +669,10 @@ fun BiliArticleReaderScreen(
                     )
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        if (displayItem.isDynamic) {
-                            openBilibiliDynamic(context, displayItem.dynamicId)
-                        } else {
-                            openBilibiliArticle(context, displayItem.id)
+                        when {
+                            displayItem.isAcFunArticle -> openAcFunArticle(context, displayItem.id)
+                            displayItem.isDynamic -> openBilibiliDynamic(context, displayItem.dynamicId)
+                            else -> openBilibiliArticle(context, displayItem.id)
                         }
                     }
                     .padding(horizontal = 12.dp),
@@ -680,7 +684,7 @@ fun BiliArticleReaderScreen(
                     modifier = Modifier.size(16.dp),
                 )
                 Text(
-                    text = "小电视",
+                    text = if (displayItem.isAcFunArticle) "A站原文" else "小电视",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = palette.textPrimary,
@@ -894,7 +898,7 @@ fun BiliArticleReaderScreen(
                             .padding(end = 8.dp, top = 2.dp, bottom = 2.dp),
                     ) {
                         BiliAuthorAvatarWithFrame(
-                            avatarUrl = displayItem.authorAvatar,
+                            avatarUrl = postFace(displayItem),
                             pendantUrl = displayItem.authorPendantUrl,
                             officialType = displayItem.authorOfficialType,
                             fallbackInitial = displayItem.authorName.take(1).ifBlank { "B" },
@@ -1019,11 +1023,14 @@ fun BiliArticleReaderScreen(
                                     .pressableScale()
                                     .clip(RoundedCornerShape(50))
                                     .background(palette.accentFill)
-                                    .clickable { openBilibiliArticle(context, displayItem.id) }
+                                    .clickable {
+                                        if (displayItem.isAcFunArticle) openAcFunArticle(context, displayItem.id)
+                                        else openBilibiliArticle(context, displayItem.id)
+                                    }
                                     .padding(horizontal = 16.dp, vertical = 8.dp),
                             ) {
                                 Text(
-                                    text = "去 B 站阅读",
+                                    text = if (displayItem.isAcFunArticle) "去 A 站阅读" else "去 B 站阅读",
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = palette.onAccentFill,
@@ -1035,10 +1042,13 @@ fun BiliArticleReaderScreen(
             } else {
                 val blocks = detail?.blocks.orEmpty()
                 val firstImageInBlocks = blocks.filterIsInstance<BiliArticleBlock.Image>().firstOrNull()?.url
-                if (displayItem.coverUrl.isNotBlank() && firstImageInBlocks != displayItem.coverUrl) {
+                if (!hiddenBanner && displayItem.coverUrl.isNotBlank() && firstImageInBlocks != displayItem.coverUrl) {
                     item(key = "hero_cover") {
                         AsyncImage(
-                            model = displayItem.coverUrl,
+                            model = coverModel,
+                            onSuccess = { state ->
+                                if (!displayItem.isDynamic && isTextBanner(state.result.drawable)) hiddenBanner = true
+                            },
                             contentDescription = displayItem.title,
                             contentScale = ContentScale.FillWidth,
                             modifier = Modifier
@@ -1120,13 +1130,17 @@ fun BiliArticleReaderScreen(
                         }
 
                         is BiliArticleBlock.Image -> {
-                            Column(
+                            val checkCover = !displayItem.isDynamic && block.url == displayItem.coverUrl && block.caption.isBlank()
+                            if (!(checkCover && hiddenBanner)) Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 AsyncImage(
-                                    model = block.url,
+                                    model = if (checkCover) coverModel else block.url,
+                                    onSuccess = { state ->
+                                        if (checkCover && isTextBanner(state.result.drawable)) hiddenBanner = true
+                                    },
                                     contentDescription = block.caption.ifBlank { null },
                                     contentScale = ContentScale.FillWidth,
                                     modifier = Modifier
@@ -1134,7 +1148,7 @@ fun BiliArticleReaderScreen(
                                         .clip(RoundedCornerShape(12.dp))
                                         .background(palette.bgElevated)
                                         .clickable {
-                                        val allImgs = detail?.originImages?.takeIf { it.isNotEmpty() }
+                                        val allImgs = detail?.originImages?.filterNot { hiddenBanner && it == displayItem.coverUrl }?.takeIf { it.isNotEmpty() }
                                             ?: listOf(block.url)
                                         val idx = allImgs.indexOf(block.url).coerceAtLeast(0)
                                         previewGallery = ImageGalleryState(urls = allImgs, initialIndex = idx)
@@ -1554,8 +1568,9 @@ private fun formatRelativePublishTime(publishSec: Long): String {
         diff < 60L -> "刚刚"
         diff < 3600L -> "${diff / 60L}分钟前"
         diff < 86_400L -> "${diff / 3600L}小时前"
-        diff < 7L * 86_400L -> "${diff / 86_400L}天前"
-        else -> formatArticleDate(publishSec)
+        diff < 30L * 86_400L -> "${diff / 86_400L}天前"
+        diff < 365L * 86_400L -> "${(diff / (30L * 86_400L)).coerceIn(1L, 11L)}个月前"
+        else -> "${diff / (365L * 86_400L)}年前"
     }
 }
 
@@ -1628,5 +1643,22 @@ internal fun openBilibiliArticle(context: Context, cvId: Long) {
         }.onFailure {
             Toast.makeText(context, "未找到可打开 B 站专栏的应用", Toast.LENGTH_SHORT).show()
         }
+    }
+}
+
+internal fun openAcFunArticle(context: Context, acId: Long) {
+    if (acId <= 0L) {
+        Toast.makeText(context, "暂无文章链接", Toast.LENGTH_SHORT).show()
+        return
+    }
+    val webUri = "https://www.acfun.cn/a/ac$acId"
+    runCatching {
+        context.startActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(webUri)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+    }.onFailure {
+        Toast.makeText(context, "未找到可打开 A 站文章的应用", Toast.LENGTH_SHORT).show()
     }
 }

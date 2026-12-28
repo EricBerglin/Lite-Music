@@ -8,6 +8,45 @@ const TEST_ENV: Env = {
 };
 
 describe("MikuMiku Twitch Cloudflare Worker", () => {
+  it("backs off only under sustained pressure and respects manual selection", async () => {
+    const page = await handleRequest(new Request("https://my-worker.workers.dev/player?channel=test&autoplay=false&muted=true"), TEST_ENV);
+    const html = await page.text();
+    const js = html.split("<script>")[1].split("</script>")[0];
+    const callbacks: Record<string, () => void> = {};
+    const switches: string[] = [];
+    let now = 100000;
+    let buffer = 4;
+    let resolution = "1920x1080";
+    const win: any = { addEventListener() {} };
+    class Player {
+      static PLAYING = "playing";
+      addEventListener(key: string, cb: () => void) { callbacks[key] = cb; }
+      getQualities() { return ["auto", "720p60", "480p30", "audio_only"].map(group => ({group})); }
+      getQuality() { return switches.at(-1) || "auto"; }
+      setQuality(q: string) { switches.push(q); }
+      getPlaybackStats() { return { videoResolution: resolution, bufferSize: buffer, skippedFrames: 0 }; }
+    }
+    new Function("window","document","Twitch","Date",js)(win, { querySelector: () => null }, { Player }, { now: () => now });
+    const api = win.mikuTwitchControl;
+    const poll = () => { now += 2000; return JSON.parse(api.getState()); };
+    expect(poll().autoplay).toBe(false);
+    callbacks.playing();
+    expect(poll().statsLabel).toContain("1920x1080");
+    buffer = 0.2;
+    poll(); poll();
+    expect(switches).toEqual([]);
+    poll();
+    expect(switches).toEqual(["720p60"]);
+    resolution = "1280x720";
+    for (let i = 0; i < 9; i++) poll();
+    expect(switches).toHaveLength(1);
+    poll(); poll(); poll();
+    expect(switches).toEqual(["720p60", "480p30"]);
+    expect(api.setQuality("720p60")).toBe(true);
+    for (let i = 0; i < 20; i++) poll();
+    expect(switches).toEqual(["720p60", "480p30", "720p60"]);
+  });
+
   beforeEach(() => {
     resetInternalStateForTest();
   });

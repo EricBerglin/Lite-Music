@@ -1,28 +1,11 @@
 package com.bilipure.music.ui.screens.browser
 
-import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
 import android.net.Uri
-import android.net.http.SslError
-import android.os.Message
-import android.view.View
 import android.view.ViewGroup
-import android.webkit.GeolocationPermissions
-import android.webkit.PermissionRequest
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.SslErrorHandler
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceError
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -61,7 +44,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -75,7 +57,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -84,32 +65,49 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewFeature
+import com.bilipure.music.core.browser.BrowserAddressBarPosition
 import com.bilipure.music.core.browser.BrowserAiAssistant
+import com.bilipure.music.core.browser.BrowserAutoplayPolicy
 import com.bilipure.music.core.browser.BrowserDownloadItem
 import com.bilipure.music.core.browser.BrowserDownloadManager
+import com.bilipure.music.core.browser.BrowserExtensionId
 import com.bilipure.music.core.browser.BrowserLaunchRequest
 import com.bilipure.music.core.browser.BrowserLongPressTarget
 import com.bilipure.music.core.browser.BrowserManager
+import com.bilipure.music.core.browser.BrowserProtectionLevel
 import com.bilipure.music.core.browser.BrowserSecurityState
 import com.bilipure.music.core.browser.BrowserTab
+import com.bilipure.music.core.browser.BrowserTabManager
 import com.bilipure.music.core.browser.BrowserUrlHandler
 import com.bilipure.music.core.browser.ExternalAppRedirectRequest
+import com.bilipure.music.core.browser.GeckoRuntimeHost
 import com.bilipure.music.core.browser.PendingDownloadConfirm
+import com.bilipure.music.core.browser.ReaderBlock
 import com.bilipure.music.core.browser.SitePermissionDecision
 import com.bilipure.music.core.browser.SitePermissionPrompt
 import com.bilipure.music.core.browser.WebReaderArticle
-import com.bilipure.music.core.browser.WebReaderExtractor
 import com.bilipure.music.core.ebook.EbookRepository
 import com.bilipure.music.ui.screens.ebook.CustomTabsHelper
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayInputStream
-import kotlin.coroutines.resume
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.MediaSession
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebRequestError
+import org.mozilla.geckoview.WebResponse
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 private enum class BrowserSubView {
     NONE,
@@ -117,20 +115,18 @@ private enum class BrowserSubView {
     HISTORY,
     BOOKMARKS,
     DOWNLOADS,
+    EXTENSIONS,
     SETTINGS,
 }
 
-private const val DESKTOP_USER_AGENT =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-
 /**
- * Standalone Via-style Native Browser built on Android System WebView + AndroidX WebKit ProfileStore:
- * - Isolated `mikumiku_browser_main` & ephemeral `mikumiku_browser_incog_*` WebView profiles
- * - Memory-bounded LRU WebView pool (pauses background tabs, saves Bundle & scrollY, recovers renderer crash)
- * - Clean 48dp address bar + 5-icon bottom bar + scroll-direction auto-hide + Fullscreen mode
- * - Ad/Tracker blocker with per-site whitelist, Find-in-Page, Long-Press context sheet,
- *   External App confirmation, SSL strict cancel, Per-Site Permission prompts, Download Center with
- *   EPUB/PDF/TXT -> Ebook Bookshelf one-tap import, Reading Mode, and user-triggered AI Assistant.
+ * MikuMiku Unified Native Browser powered exclusively by Mozilla GeckoView:
+ * - Lazy singleton `GeckoRuntime` (`GeckoRuntimeHost`), per-tab `GeckoSession` LRU pool
+ * - Built-in WebExtension (`mikumiku-toolkit@bilipure.music`) powering official Mozilla Readability,
+ *   Zhihu visible-DOM extraction, page cleaner, smart dark mode, bilingual translation, image lightbox & font tuner
+ * - Via × Firefox × Safari UI: TOP/BOTTOM address bar toggle, floating 5-icon bottom bar with swipe/double-tap/long-press gestures,
+ *   Safari card tabs (Normal/Incognito, Pin, Reorder, Swipe-close, Restore), TTS Reader Mode, 11-action AI Assistant,
+ *   Extension Center & complete 9-section Settings Center.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -149,7 +145,6 @@ fun BrowserScreen(
         browserManager.ensureInitialized()
     }
 
-    // Handle direct URL launch (e.g., Z-Library, Zhihu full-article, third-party "查看原文")
     LaunchedEffect(launchRequest) {
         browserManager.ensureInitialized()
         val targetUrl = launchRequest.initialUrl?.trim().orEmpty()
@@ -162,6 +157,7 @@ fun BrowserScreen(
     val activeTabId by browserManager.tabManager.activeTabId.collectAsState()
     val recentlyClosed by browserManager.tabManager.recentlyClosed.collectAsState()
     val settings by browserManager.settings.state.collectAsState()
+    val savedArticles by browserManager.settings.savedArticles.collectAsState()
     val bookmarks by browserManager.bookmarkManager.bookmarks.collectAsState()
     val quickDials by browserManager.bookmarkManager.quickDials.collectAsState()
     val history by browserManager.historyManager.history.collectAsState()
@@ -171,22 +167,32 @@ fun BrowserScreen(
         tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
     }
 
+    // Sync runtime settings whenever theme or settings change
+    LaunchedEffect(settings, palette.isDark) {
+        if (GeckoRuntimeHost.isInitialized) {
+            browserManager.syncRuntimeSettings(palette.isDark)
+        }
+    }
+
     var subView by remember { mutableStateOf(BrowserSubView.NONE) }
     var isEditingAddress by remember { mutableStateOf(false) }
     var showMenuSheet by remember { mutableStateOf(false) }
     var showToolboxSheet by remember { mutableStateOf(false) }
     var showAiSheet by remember { mutableStateOf(false) }
+    var showTabHistorySheet by remember { mutableStateOf(false) }
+    var showOfflineArticlesSheet by remember { mutableStateOf(false) }
     var pendingAiAction by remember { mutableStateOf<BrowserAiAssistant.Action?>(null) }
     var aiSelectedText by remember { mutableStateOf("") }
     var readerArticle by remember { mutableStateOf<WebReaderArticle?>(null) }
+    var lightboxState by remember { mutableStateOf<Pair<List<String>, Int>?>(null) }
 
     var showFindBar by remember { mutableStateOf(false) }
     var findQuery by remember { mutableStateOf("") }
     var findMatchInfo by remember { mutableStateOf("") }
 
     var barsVisible by remember { mutableStateOf(true) }
-    var fullscreenCustomView by remember { mutableStateOf<View?>(null) }
-    var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
+    var webVideoFullscreen by remember { mutableStateOf(false) }
+    var immersiveChromeHidden by remember(launchRequest) { mutableStateOf(launchRequest.immersiveMode) }
 
     var pendingDownload by remember { mutableStateOf<PendingDownloadConfirm?>(null) }
     var completedEbookBanner by remember { mutableStateOf<BrowserDownloadItem?>(null) }
@@ -195,9 +201,12 @@ fun BrowserScreen(
     var longPressTarget by remember { mutableStateOf<BrowserLongPressTarget?>(null) }
     var sslErrorNoticeHost by remember { mutableStateOf<String?>(null) }
     var lastWebError by remember { mutableStateOf<String?>(null) }
-    var webViewRefreshTick by remember { mutableIntStateOf(0) }
+    var sessionReloadTick by remember { mutableIntStateOf(0) }
+    var geckoViewRef by remember { mutableStateOf<GeckoView?>(null) }
 
-    // Listen for completed EPUB/PDF/TXT downloads to surface one-tap [加入书架]
+    // Async request bridge for WebExtension page text extraction
+    val pendingTextRequests = remember { ConcurrentHashMap<String, CompletableDeferred<Pair<String, String>>>() }
+
     LaunchedEffect(Unit) {
         browserManager.downloadManager.completedEbookEvents.collect { completed ->
             completedEbookBanner = completed
@@ -205,18 +214,21 @@ fun BrowserScreen(
     }
 
     DisposableEffect(Unit) {
-        browserManager.tabManager.resumeActiveWebView()
+        browserManager.tabManager.resumeActiveSession()
         onDispose {
-            browserManager.tabManager.pauseAllWebViews()
+            activeTab?.let { browserManager.tabManager.captureThumbnailAsync(it.id, geckoViewRef) }
+            geckoViewRef?.releaseSession()
+            browserManager.tabManager.pauseAllSessions()
         }
     }
 
-    fun getCurrentWebView(): WebView? = activeTab?.let { browserManager.tabManager.getLiveWebView(it.id) }
+    fun getCurrentSession(): GeckoSession? = activeTab?.let { browserManager.tabManager.getLiveSession(it.id) }
 
     fun navigateActiveTab(rawInput: String) {
         val tab = activeTab ?: return
         lastWebError = null
         sslErrorNoticeHost = null
+        readerArticle = null
         when (val resolved = BrowserUrlHandler.resolveOmniboxInput(rawInput, settings.searchEngine, settings.customSearchUrl)) {
             is BrowserUrlHandler.ResolvedInput.Blocked -> {
                 Toast.makeText(context, resolved.reason, Toast.LENGTH_SHORT).show()
@@ -229,10 +241,11 @@ fun BrowserScreen(
                         title = if (url == BrowserTab.ABOUT_HOME_URL) "主页" else BrowserUrlHandler.extractHost(url).ifBlank { url },
                         securityState = BrowserUrlHandler.securityStateForUrl(url),
                         blockedAdsCount = 0,
+                        readerAvailable = false,
                     )
                 }
                 if (url != BrowserTab.ABOUT_HOME_URL) {
-                    browserManager.tabManager.getLiveWebView(tab.id)?.loadUrl(url)
+                    browserManager.tabManager.getLiveSession(tab.id)?.loadUri(url)
                 }
             }
             is BrowserUrlHandler.ResolvedInput.SearchQuery -> {
@@ -243,26 +256,40 @@ fun BrowserScreen(
                         title = resolved.query,
                         securityState = BrowserUrlHandler.securityStateForUrl(url),
                         blockedAdsCount = 0,
+                        readerAvailable = false,
                     )
                 }
-                browserManager.tabManager.getLiveWebView(tab.id)?.loadUrl(url)
+                browserManager.tabManager.getLiveSession(tab.id)?.loadUri(url)
             }
         }
     }
 
-    suspend fun evaluateJsString(webView: WebView, script: String): String =
-        suspendCancellableCoroutine { cont ->
-            webView.post {
-                runCatching {
-                    webView.evaluateJavascript(script) { raw ->
-                        val decoded = decodeJsJsonString(raw)
-                        if (cont.isActive) cont.resume(decoded)
-                    }
-                }.onFailure {
-                    if (cont.isActive) cont.resume("")
-                }
-            }
+    fun requestReaderExtraction(tabId: String) {
+        val sent = browserManager.tabManager.postExtensionMessage(
+            tabId,
+            JSONObject().put("type", "extract_reader"),
+        )
+        if (!sent) {
+            Toast.makeText(context, "页面仍在加载中，请稍候再试阅读模式", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    suspend fun requestPageTextFromExtension(tabId: String): Pair<String, String> {
+        val reqId = "req_${System.nanoTime()}"
+        val deferred = CompletableDeferred<Pair<String, String>>()
+        pendingTextRequests[reqId] = deferred
+        val sent = browserManager.tabManager.postExtensionMessage(
+            tabId,
+            JSONObject().put("type", "extract_page_text").put("requestId", reqId),
+        )
+        if (!sent) {
+            pendingTextRequests.remove(reqId)
+            return "" to ""
+        }
+        return withTimeoutOrNull(3500L) { deferred.await() }.also {
+            pendingTextRequests.remove(reqId)
+        } ?: ("" to "")
+    }
 
     fun importEbookItem(item: BrowserDownloadItem) {
         val uri = browserManager.downloadManager.contentUriFor(item)
@@ -285,26 +312,48 @@ fun BrowserScreen(
         }
     }
 
+    fun copyActiveUrl() {
+        val tab = activeTab ?: return
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("url", tab.url))
+        Toast.makeText(context, "已复制链接", Toast.LENGTH_SHORT).show()
+    }
+
+    fun shareActiveUrl() {
+        val tab = activeTab ?: return
+        if (BrowserUrlHandler.isSafeWebUrl(tab.url)) {
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, tab.title)
+                putExtra(Intent.EXTRA_TEXT, "${tab.title}\n${tab.url}")
+            }
+            runCatching { context.startActivity(Intent.createChooser(intent, "分享网页")) }
+        }
+    }
+
     fun handleBackAction() {
         when {
-            fullscreenCustomView != null -> {
-                fullscreenCallback?.onCustomViewHidden()
-                fullscreenCustomView = null
-                fullscreenCallback = null
+            lightboxState != null -> lightboxState = null
+            webVideoFullscreen -> {
+                getCurrentSession()?.exitFullScreen()
+                webVideoFullscreen = false
             }
             readerArticle != null -> readerArticle = null
             subView != BrowserSubView.NONE -> subView = BrowserSubView.NONE
             showFindBar -> {
                 showFindBar = false
                 findQuery = ""
-                getCurrentWebView()?.clearMatches()
+                findMatchInfo = ""
+                activeTab?.let {
+                    browserManager.tabManager.postExtensionMessage(it.id, JSONObject().put("type", "find_clear"))
+                }
             }
             isEditingAddress -> isEditingAddress = false
             else -> {
                 val tab = activeTab
-                val wv = getCurrentWebView()
-                if (tab != null && !tab.isHomePage && wv != null && wv.canGoBack()) {
-                    wv.goBack()
+                val session = getCurrentSession()
+                if (tab != null && !tab.isHomePage && tab.canGoBack && session != null) {
+                    session.goBack()
                 } else {
                     onExitBrowser()
                 }
@@ -318,37 +367,99 @@ fun BrowserScreen(
     val isCurrentBookmarked = remember(activeTab?.url, bookmarks) {
         activeTab?.url?.let { url -> bookmarks.any { it.url == url } } ?: false
     }
+    val isTopAddressBar = settings.addressBarPosition == BrowserAddressBarPosition.TOP
+    val readingLabel = if (launchRequest.sourceTag == "novel_site") {
+        launchRequest.titleHint.takeIf {
+            it.startsWith("线路") || it == "Z-Library"
+        } ?: "阅读专区"
+    } else null
 
-    Box(modifier = Modifier.fillMaxSize().background(palette.bgCanvas)) {
-        // Main Browser Viewport
+    @Composable
+    fun RenderAddressBar(tab: BrowserTab, top: Boolean) {
+        BrowserAddressBar(
+            tab = tab,
+            isEditingAddress = isEditingAddress && readingLabel == null,
+            isTopPosition = top,
+            readingLabel = readingLabel,
+            isBookmarked = isCurrentBookmarked,
+            bookmarks = bookmarks,
+            history = history,
+            onEditingChange = { isEditingAddress = it && readingLabel == null },
+            onSubmitInput = { navigateActiveTab(it) },
+            onReloadOrStop = {
+                val session = getCurrentSession()
+                if (tab.isLoading) {
+                    session?.stop()
+                } else if (!tab.isHomePage) {
+                    lastWebError = null
+                    session?.reload()
+                }
+            },
+            onOpenSecurityInfo = { showToolboxSheet = true },
+            onToggleReaderMode = {
+                if (readerArticle != null) readerArticle = null else requestReaderExtraction(tab.id)
+            },
+            onCopyUrl = { copyActiveUrl() },
+            onShareUrl = { shareActiveUrl() },
+            onToggleBookmark = {
+                if (!tab.isHomePage) {
+                    val added = browserManager.bookmarkManager.toggleBookmark(tab.title, tab.url)
+                    Toast.makeText(context, if (added) "已收藏网页" else "已取消收藏", Toast.LENGTH_SHORT).show()
+                }
+            },
+        )
+    }
+
+    val isFrostedImmersive = immersiveChromeHidden && !webVideoFullscreen
+    val hostActivity: android.app.Activity? = remember(context) {
+        var c: android.content.Context = context
+        while (c is android.content.ContextWrapper) {
+            if (c is android.app.Activity) break
+            c = c.baseContext
+        }
+        c as? android.app.Activity
+    }
+    DisposableEffect(hostActivity, isFrostedImmersive, palette.isDark) {
+        if (isFrostedImmersive) {
+            hostActivity?.window?.let { win ->
+                androidx.core.view.WindowCompat.getInsetsController(win, win.decorView).isAppearanceLightStatusBars = false
+            }
+        }
+        onDispose {
+            if (isFrostedImmersive) {
+                hostActivity?.window?.let { win ->
+                    androidx.core.view.WindowCompat.getInsetsController(win, win.decorView).isAppearanceLightStatusBars = !palette.isDark
+                }
+            }
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(if (isFrostedImmersive) androidx.compose.ui.graphics.Color(0xFF1C1D22) else palette.bgCanvas),
+    ) {
         if (activeTab != null) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                val showTopBar = !settings.fullScreenMode && (barsVisible || isEditingAddress || activeTab.isHomePage || showFindBar)
-                AnimatedVisibility(
-                    visible = showTopBar,
-                    enter = expandVertically() + fadeIn(),
-                    exit = shrinkVertically() + fadeOut(),
-                ) {
-                    BrowserAddressBar(
-                        tab = activeTab,
-                        isEditingAddress = isEditingAddress,
-                        onEditingChange = { isEditingAddress = it },
-                        onSubmitInput = { navigateActiveTab(it) },
-                        onReloadOrStop = {
-                            val wv = getCurrentWebView()
-                            if (activeTab.isLoading) {
-                                wv?.stopLoading()
-                            } else if (!activeTab.isHomePage) {
-                                lastWebError = null
-                                wv?.reload()
-                            }
-                        },
-                        onOpenSecurityInfo = { showToolboxSheet = true },
-                    )
+            val hideChrome = settings.fullScreenMode || webVideoFullscreen || immersiveChromeHidden
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (isFrostedImmersive) Modifier.statusBarsPadding() else Modifier),
+            ) {
+                // Top Address Bar (when TOP layout selected)
+                if (isTopAddressBar) {
+                    val showTop = !hideChrome && (barsVisible || isEditingAddress || activeTab.isHomePage || showFindBar)
+                    AnimatedVisibility(
+                        visible = showTop,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        RenderAddressBar(activeTab, top = true)
+                    }
                 }
 
                 // In-Page Find Bar
-                AnimatedVisibility(visible = showFindBar) {
+                AnimatedVisibility(visible = showFindBar && !hideChrome) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -361,15 +472,14 @@ fun BrowserScreen(
                             value = findQuery,
                             onValueChange = { q ->
                                 findQuery = q
-                                val wv = getCurrentWebView()
                                 if (q.isBlank()) {
-                                    wv?.clearMatches()
                                     findMatchInfo = ""
+                                    browserManager.tabManager.postExtensionMessage(activeTab.id, JSONObject().put("type", "find_clear"))
                                 } else {
-                                    wv?.setFindListener { activeIdx, total, _ ->
-                                        findMatchInfo = if (total > 0) "${activeIdx + 1}/$total" else "0/0"
-                                    }
-                                    wv?.findAllAsync(q)
+                                    browserManager.tabManager.postExtensionMessage(
+                                        activeTab.id,
+                                        JSONObject().put("type", "find_in_page").put("query", q).put("backwards", false),
+                                    )
                                 }
                             },
                             singleLine = true,
@@ -396,13 +506,27 @@ fun BrowserScreen(
                             Icons.Outlined.KeyboardArrowUp,
                             contentDescription = "上一个",
                             tint = palette.textPrimary,
-                            modifier = Modifier.size(22.dp).clickable { getCurrentWebView()?.findNext(false) },
+                            modifier = Modifier.size(22.dp).clickable {
+                                if (findQuery.isNotBlank()) {
+                                    browserManager.tabManager.postExtensionMessage(
+                                        activeTab.id,
+                                        JSONObject().put("type", "find_in_page").put("query", findQuery).put("backwards", true),
+                                    )
+                                }
+                            },
                         )
                         Icon(
                             Icons.Outlined.KeyboardArrowDown,
                             contentDescription = "下一个",
                             tint = palette.textPrimary,
-                            modifier = Modifier.size(22.dp).clickable { getCurrentWebView()?.findNext(true) },
+                            modifier = Modifier.size(22.dp).clickable {
+                                if (findQuery.isNotBlank()) {
+                                    browserManager.tabManager.postExtensionMessage(
+                                        activeTab.id,
+                                        JSONObject().put("type", "find_in_page").put("query", findQuery).put("backwards", false),
+                                    )
+                                }
+                            },
                         )
                         Icon(
                             Icons.Outlined.Close,
@@ -412,13 +536,13 @@ fun BrowserScreen(
                                 showFindBar = false
                                 findQuery = ""
                                 findMatchInfo = ""
-                                getCurrentWebView()?.clearMatches()
+                                browserManager.tabManager.postExtensionMessage(activeTab.id, JSONObject().put("type", "find_clear"))
                             },
                         )
                     }
                 }
 
-                // Content area: Via-style Home OR Live Pooled System WebView
+                // Main Content Viewport: Minimalist Home OR Mozilla GeckoView
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -429,10 +553,11 @@ fun BrowserScreen(
                             settings = settings,
                             quickDials = quickDials,
                             recentVisits = history.take(6),
+                            bookmarks = bookmarks,
                             isIncognito = activeTab.isIncognito,
-                            isTrueIncognitoSupported = browserManager.privacyManager.isTrueIncognitoIsolationSupported,
                             onSubmitQuery = { navigateActiveTab(it) },
                             onOpenUrl = { navigateActiveTab(it) },
+                            onOpenBookmarks = { subView = BrowserSubView.BOOKMARKS },
                             onSelectSearchEngine = { eng ->
                                 browserManager.settings.update { it.copy(searchEngineId = eng.id) }
                             },
@@ -443,116 +568,112 @@ fun BrowserScreen(
                             onMoveQuickDial = { id, delta -> browserManager.bookmarkManager.moveQuickDial(id, delta) },
                         )
                     } else {
-                        PullToRefreshBox(
-                            isRefreshing = activeTab.isLoading && activeTab.progress < 90,
-                            onRefresh = {
-                                lastWebError = null
-                                getCurrentWebView()?.reload()
-                            },
+                        AndroidView(
                             modifier = Modifier.fillMaxSize(),
-                        ) {
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize(),
-                                factory = { ctx ->
-                                    FrameLayout(ctx).apply {
-                                        layoutParams = ViewGroup.LayoutParams(
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ViewGroup.LayoutParams.MATCH_PARENT,
-                                        )
-                                    }
-                                },
-                                update = { container ->
-                                    val wv = acquireOrCreateWebViewForTab(
-                                        context = container.context,
-                                        tab = activeTab,
-                                        browserManager = browserManager,
-                                        isDarkUi = palette.isDark,
-                                        onScrollDelta = { dy, scrollY ->
-                                            if (settings.autoHideToolbars && !settings.fullScreenMode) {
-                                                if (dy > 24 && scrollY > 120) barsVisible = false
-                                                else if (dy < -18 || scrollY < 40) barsVisible = true
-                                            }
-                                        },
-                                        onShowCustomView = { view, cb ->
-                                            onPauseMusicForWebMedia()
-                                            fullscreenCustomView = view
-                                            fullscreenCallback = cb
-                                        },
-                                        onHideCustomView = {
-                                            fullscreenCustomView = null
-                                            fullscreenCallback = null
-                                        },
-                                        onPendingDownload = { confirm -> pendingDownload = confirm },
-                                        onExternalRedirect = { req -> pendingExternalRedirect = req },
-                                        onSitePermissionPrompt = { prompt -> pendingSitePermission = prompt },
-                                        onLongPressTarget = { target -> longPressTarget = target },
-                                        onSslError = { host -> sslErrorNoticeHost = host },
-                                        onWebError = { msg -> lastWebError = msg },
-                                        onRenderCrash = {
-                                            Toast.makeText(context, "网页渲染进程异常，已自动重建", Toast.LENGTH_SHORT).show()
-                                            webViewRefreshTick++
-                                        },
+                            factory = { ctx ->
+                                GeckoView(ctx).apply {
+                                    layoutParams = ViewGroup.LayoutParams(
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                        ViewGroup.LayoutParams.MATCH_PARENT,
                                     )
-                                    // Keep dynamic settings synced cleanly
-                                    applyDynamicWebViewSettings(
-                                        webView = wv,
-                                        tab = activeTab,
-                                        browserManager = browserManager,
-                                        isDarkUi = palette.isDark,
-                                    )
-                                    if (container.childCount != 1 || container.getChildAt(0) !== wv) {
-                                        container.removeAllViews()
-                                        (wv.parent as? ViewGroup)?.removeView(wv)
-                                        container.addView(
-                                            wv,
-                                            FrameLayout.LayoutParams(
-                                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                            ),
-                                        )
-                                    }
-                                    // Load URL if WebView has no URL yet
-                                    if (wv.url.isNullOrBlank() && BrowserUrlHandler.isSafeWebUrl(activeTab.url)) {
-                                        wv.loadUrl(activeTab.url)
-                                    }
-                                    val _keepTick = webViewRefreshTick
-                                },
-                            )
+                                    geckoViewRef = this
+                                }
+                            },
+                            update = { view ->
+                                geckoViewRef = view
+                                val session = acquireOrCreateGeckoSessionForTab(
+                                    context = context,
+                                    tab = activeTab,
+                                    browserManager = browserManager,
+                                    isDarkUi = palette.isDark,
+                                    onPauseMusicForWebMedia = onPauseMusicForWebMedia,
+                                    onScrollBarsToggle = { show ->
+                                        if (settings.autoHideToolbars && !settings.fullScreenMode && !webVideoFullscreen) {
+                                            barsVisible = show
+                                        }
+                                    },
+                                    onFullScreenChange = { fs ->
+                                        webVideoFullscreen = fs
+                                        if (fs) onPauseMusicForWebMedia()
+                                    },
+                                    onPendingDownload = { confirm -> pendingDownload = confirm },
+                                    onExternalRedirect = { req -> pendingExternalRedirect = req },
+                                    onSitePermissionPrompt = { prompt -> pendingSitePermission = prompt },
+                                    onLongPressTarget = { target -> longPressTarget = target },
+                                    onSslError = { host -> sslErrorNoticeHost = host },
+                                    onWebError = { msg -> lastWebError = msg },
+                                    onReaderArticleReady = { article ->
+                                        if (article != null) {
+                                            readerArticle = article
+                                        } else {
+                                            Toast.makeText(context, "当前网页暂未识别到可排版的正文内容", Toast.LENGTH_SHORT).show()
+                                        }
+                                    },
+                                    onAutoReaderAvailable = { tabId ->
+                                        if (browserManager.settings.state.value.autoEnterReaderMode && readerArticle == null) {
+                                            requestReaderExtraction(tabId)
+                                        }
+                                    },
+                                    onPageTextResult = { reqId, text, selection ->
+                                        pendingTextRequests.remove(reqId)?.complete(text to selection)
+                                    },
+                                    onOpenImageLightbox = { images, idx ->
+                                        if (images.isNotEmpty()) lightboxState = images to idx
+                                    },
+                                    onFindResult = { found, query ->
+                                        findMatchInfo = if (found) "已找到" else if (query.isNotBlank()) "无匹配" else ""
+                                    },
+                                    onSessionCrashed = {
+                                        Toast.makeText(context, "GeckoView 网页渲染进程已自动恢复", Toast.LENGTH_SHORT).show()
+                                        sessionReloadTick++
+                                    },
+                                )
+                                if (view.session !== session) {
+                                    runCatching { view.releaseSession() }
+                                    view.setSession(session)
+                                    session.setActive(true)
+                                    session.setFocused(true)
+                                }
+                                val _keepTick = sessionReloadTick
+                            },
+                        )
 
-                            // Clean non-blocking network error overlay when main frame fails
-                            val errMsg = lastWebError
-                            if (!errMsg.isNullOrBlank() && !activeTab.isLoading) {
-                                Column(
-                                    modifier = Modifier
-                                        .align(Alignment.BottomCenter)
-                                        .fillMaxWidth()
-                                        .padding(14.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(palette.bgSurface.copy(alpha = 0.96f))
-                                        .border(0.8.dp, palette.danger.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text("页面加载遇到网络问题", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-                                    Text(
-                                        text = "$errMsg\n提示：部分海外站点（如 Z-Library）受当前网络环境限制，浏览器不会绕过网络限制。",
-                                        fontSize = 12.sp,
-                                        lineHeight = 17.sp,
-                                        color = palette.textSecondary,
-                                    )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TextButton(onClick = {
-                                            lastWebError = null
-                                            getCurrentWebView()?.reload()
-                                        }) { Text("重试加载", color = palette.accent, fontWeight = FontWeight.Bold) }
-                                        TextButton(onClick = { lastWebError = null }) { Text("关闭提示", color = palette.textMuted) }
-                                    }
+                        // Friendly Error Overlay (never blank screen!)
+                        val errMsg = lastWebError
+                        if (!errMsg.isNullOrBlank() && !activeTab.isLoading) {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(14.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(palette.bgSurface.copy(alpha = 0.96f))
+                                    .border(0.8.dp, palette.danger.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("页面暂时无法加载", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                                Text(
+                                    text = "$errMsg\n可尝试重新加载，或通过官方外部入口 / Custom Tabs 访问。",
+                                    fontSize = 12.sp,
+                                    lineHeight = 17.sp,
+                                    color = palette.textSecondary,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = {
+                                        lastWebError = null
+                                        getCurrentSession()?.reload()
+                                    }) { Text("重试加载", color = palette.accent, fontWeight = FontWeight.Bold) }
+                                    TextButton(onClick = {
+                                        CustomTabsHelper.openUrl(context, activeTab.url)
+                                    }) { Text("官方外部打开", color = palette.textPrimary) }
+                                    TextButton(onClick = { lastWebError = null }) { Text("关闭", color = palette.textMuted) }
                                 }
                             }
                         }
                     }
 
-                    // Completed Ebook Download Action Bar: [加入书架] [打开文件] [完成]
+                    // Completed Ebook Download Action Bar
                     val ebookReady = completedEbookBanner
                     if (ebookReady != null) {
                         Row(
@@ -578,17 +699,15 @@ fun BrowserScreen(
                             TextButton(onClick = {
                                 browserManager.downloadManager.openDownloadedFile(context, ebookReady)
                                     .onFailure { Toast.makeText(context, it.message ?: "无法打开文件", Toast.LENGTH_SHORT).show() }
-                            }) {
-                                Text("打开", color = palette.textPrimary, fontSize = 12.sp)
-                            }
+                            }) { Text("打开", color = palette.textPrimary, fontSize = 12.sp) }
                             TextButton(onClick = { completedEbookBanner = null }) {
                                 Text("完成", color = palette.textMuted, fontSize = 12.sp)
                             }
                         }
                     }
 
-                    // Minimal floating exit-fullscreen pill when Fullscreen mode is active
-                    if (settings.fullScreenMode) {
+                    // Minimal floating exit-fullscreen pill (hidden in pure immersive app mode)
+                    if (hideChrome && !immersiveChromeHidden) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
@@ -596,11 +715,16 @@ fun BrowserScreen(
                                 .padding(14.dp)
                                 .size(38.dp)
                                 .clip(CircleShape)
-                                .background(palette.bgSurface.copy(alpha = 0.82f))
+                                .background(palette.bgSurface.copy(alpha = 0.85f))
                                 .border(0.6.dp, palette.divider, CircleShape)
                                 .clickable {
-                                    browserManager.settings.update { it.copy(fullScreenMode = false) }
-                                    barsVisible = true
+                                    if (webVideoFullscreen) {
+                                        getCurrentSession()?.exitFullScreen()
+                                        webVideoFullscreen = false
+                                    } else {
+                                        browserManager.settings.update { it.copy(fullScreenMode = false) }
+                                        barsVisible = true
+                                    }
                                 },
                             contentAlignment = Alignment.Center,
                         ) {
@@ -609,8 +733,20 @@ fun BrowserScreen(
                     }
                 }
 
-                // Bottom 5-icon linear bar
-                val showBottomBar = !settings.fullScreenMode && (barsVisible || activeTab.isHomePage)
+                // Bottom Address Bar (when BOTTOM layout selected)
+                if (!isTopAddressBar) {
+                    val showBottomAddr = !hideChrome && (barsVisible || isEditingAddress || activeTab.isHomePage || showFindBar)
+                    AnimatedVisibility(
+                        visible = showBottomAddr,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        RenderAddressBar(activeTab, top = false)
+                    }
+                }
+
+                // Floating 5-Icon Bottom Toolbar
+                val showBottomBar = !hideChrome && (barsVisible || activeTab.isHomePage)
                 AnimatedVisibility(
                     visible = showBottomBar,
                     enter = expandVertically() + fadeIn(),
@@ -621,46 +757,58 @@ fun BrowserScreen(
                         canGoForward = activeTab.canGoForward,
                         tabCount = tabs.size,
                         isIncognito = activeTab.isIncognito,
+                        enableSwipeSwitchTab = settings.gestureToolbarSwipeTab,
+                        enableDoubleTapTop = settings.gestureDoubleTapTop,
                         onBack = { handleBackAction() },
-                        onForward = { getCurrentWebView()?.takeIf { it.canGoForward() }?.goForward() },
-                        onHome = {
-                            navigateActiveTab(browserManager.tabManager.initialHomeUrl())
-                        },
+                        onLongPressBack = { showTabHistorySheet = true },
+                        onForward = { if (activeTab.canGoForward) getCurrentSession()?.goForward() },
+                        onHome = { navigateActiveTab(browserManager.tabManager.initialHomeUrl()) },
                         onOpenTabs = {
-                            browserManager.tabManager.pauseAndSnapshotTab(activeTab.id)
+                            browserManager.tabManager.captureThumbnailAsync(activeTab.id, geckoViewRef)
                             subView = BrowserSubView.TABS
                         },
                         onOpenMenu = { showMenuSheet = true },
+                        onLongPressMenu = {
+                            if (!activeTab.isHomePage) requestReaderExtraction(activeTab.id) else subView = BrowserSubView.SETTINGS
+                        },
+                        onSwipeSwitchTab = { delta ->
+                            if (browserManager.tabManager.switchRelativeTab(delta)) {
+                                readerArticle = null
+                                lastWebError = null
+                            }
+                        },
+                        onDoubleTapTop = {
+                            if (!activeTab.isHomePage) {
+                                browserManager.tabManager.postExtensionMessage(activeTab.id, JSONObject().put("type", "scroll_to_top"))
+                            }
+                        },
                     )
                 }
             }
         }
 
-        // Fullscreen HTML5 Video Custom View overlay
-        val customView = fullscreenCustomView
-        if (customView != null) {
-            Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        FrameLayout(ctx).apply {
-                            (customView.parent as? ViewGroup)?.removeView(customView)
-                            addView(customView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                        }
-                    },
-                )
-            }
-        }
-
-        // Native Reading Mode overlay
+        // Mozilla Readability Native Reader Mode Overlay
         val article = readerArticle
         if (article != null) {
+            val savedPos = remember(article.url) { browserManager.settings.getReaderProgress(article.url) }
+            val isSaved = remember(article.url, savedArticles) { savedArticles.any { it.url == article.url } }
             BrowserReaderOverlay(
                 article = article,
                 settings = settings,
-                onUpdateFontSize = { sz -> browserManager.settings.update { it.copy(readerFontSizeSp = sz) } },
-                onUpdateLineHeight = { lh -> browserManager.settings.update { it.copy(readerLineHeightMultiplier = lh) } },
-                onUpdateTheme = { th -> browserManager.settings.update { it.copy(readerThemeId = th.id) } },
+                initialProgress = savedPos,
+                isSavedOffline = isSaved,
+                onSaveProgress = { idx, offset -> browserManager.settings.saveReaderProgress(article.url, idx, offset) },
+                onUpdateSettings = { transform -> browserManager.settings.update(transform) },
+                onToggleSaveOffline = {
+                    if (isSaved) {
+                        browserManager.settings.deleteOfflineArticle(article.url)
+                        Toast.makeText(context, "已移除离线文章", Toast.LENGTH_SHORT).show()
+                    } else {
+                        browserManager.settings.saveOfflineArticle(article)
+                        Toast.makeText(context, "已保存到离线阅读", Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onOpenImageLightbox = { imgs, idx -> lightboxState = imgs to idx },
                 onOpenAiAssistant = {
                     pendingAiAction = BrowserAiAssistant.Action.SUMMARY
                     showAiSheet = true
@@ -669,23 +817,40 @@ fun BrowserScreen(
             )
         }
 
-        // Full-Screen Subviews (Tabs / History / Bookmarks / Downloads / Settings)
-        when (subView) {
+        // Fullscreen Subviews (animated overlay above GeckoView so GeckoSession is NEVER recreated!)
+        val browserReducedMotion = com.bilipure.music.ui.theme.LocalReducedMotion.current
+        androidx.compose.animation.AnimatedContent(
+            targetState = subView,
+            transitionSpec = {
+                val kind = when {
+                    initialState == BrowserSubView.NONE && targetState != BrowserSubView.NONE ->
+                        com.bilipure.music.ui.theme.NavMotionKind.MODAL_OPEN
+                    initialState != BrowserSubView.NONE && targetState == BrowserSubView.NONE ->
+                        com.bilipure.music.ui.theme.NavMotionKind.MODAL_CLOSE
+                    else -> com.bilipure.music.ui.theme.NavMotionKind.PUSH
+                }
+                com.bilipure.music.ui.theme.BiliPureMotion.pageTransitionSpec(kind, browserReducedMotion)
+            },
+            label = "browserSubViewTransition",
+        ) { activeSubView ->
+        when (activeSubView) {
             BrowserSubView.NONE -> Unit
             BrowserSubView.TABS -> BrowserTabsScreen(
                 tabs = tabs,
                 activeTabId = activeTabId,
                 canRestoreClosed = recentlyClosed.isNotEmpty(),
-                livePoolCount = browserManager.tabManager.liveWebViewCount(),
-                maxPoolCount = browserManager.tabManager.maxLiveWebViews,
+                livePoolCount = browserManager.tabManager.liveSessionCount(),
+                maxPoolCount = browserManager.tabManager.maxLiveSessions,
                 onSelectTab = { browserManager.tabManager.switchToTab(it) },
                 onCloseTab = { browserManager.tabManager.closeTab(it) },
+                onTogglePinTab = { browserManager.tabManager.togglePinTab(it) },
+                onMoveTab = { id, delta -> browserManager.tabManager.moveTab(id, delta) },
                 onNewTab = { incognito -> browserManager.tabManager.createNewTab(isIncognito = incognito) },
                 onRestoreClosed = {
                     browserManager.tabManager.restoreLastClosedTab()
                     subView = BrowserSubView.NONE
                 },
-                onCloseAll = { browserManager.tabManager.closeAllTabs(incognitoOnly = false) },
+                onCloseAll = { incOnly -> browserManager.tabManager.closeAllTabs(incognitoOnly = incOnly, keepPinned = true) },
                 onDismiss = { subView = BrowserSubView.NONE },
             )
             BrowserSubView.HISTORY -> BrowserHistoryScreen(
@@ -718,14 +883,32 @@ fun BrowserScreen(
                 onDeleteRecord = { id, delFile -> browserManager.downloadManager.deleteDownloadRecord(id, delFile) },
                 onBack = { subView = BrowserSubView.NONE },
             )
+            BrowserSubView.EXTENSIONS -> BrowserExtensionsScreen(
+                browserManager = browserManager,
+                currentHost = currentHost,
+                onBack = { subView = BrowserSubView.NONE },
+            )
             BrowserSubView.SETTINGS -> BrowserSettingsScreen(
                 browserManager = browserManager,
+                onOpenDownloads = { subView = BrowserSubView.DOWNLOADS },
+                onOpenExtensions = { subView = BrowserSubView.EXTENSIONS },
                 onBack = { subView = BrowserSubView.NONE },
+            )
+        }
+        }
+
+        // Image Lightbox Overlay (Pinch-to-Zoom + Horizontal Swipe)
+        val lb = lightboxState
+        if (lb != null) {
+            BrowserImageLightboxOverlay(
+                images = lb.first,
+                initialIndex = lb.second,
+                onDismiss = { lightboxState = null },
             )
         }
     }
 
-    // Via-style 4x4 Menu Bottom Sheet
+    // Menu Bottom Sheet
     if (showMenuSheet && activeTab != null) {
         BrowserMenuSheet(
             isBookmarked = isCurrentBookmarked,
@@ -734,8 +917,9 @@ fun BrowserScreen(
             isFullscreen = settings.fullScreenMode,
             isReaderMode = readerArticle != null,
             isIncognito = activeTab.isIncognito,
-            isAdBlockOn = settings.adBlockEnabled && !browserManager.adBlocker.isSiteWhitelisted(currentHost),
+            isAdBlockOn = settings.protectionLevel != BrowserProtectionLevel.OFF && !browserManager.adBlocker.isSiteWhitelisted(currentHost),
             blockedAdsCount = activeTab.blockedAdsCount,
+            savedArticleCount = savedArticles.size,
             onDismiss = { showMenuSheet = false },
             onAction = { action ->
                 when (action) {
@@ -749,10 +933,8 @@ fun BrowserScreen(
                     }
                     BrowserMenuAction.HISTORY -> subView = BrowserSubView.HISTORY
                     BrowserMenuAction.DOWNLOADS -> subView = BrowserSubView.DOWNLOADS
-                    BrowserMenuAction.REFRESH -> getCurrentWebView()?.reload()
-                    BrowserMenuAction.FIND_IN_PAGE -> {
-                        if (!activeTab.isHomePage) showFindBar = true
-                    }
+                    BrowserMenuAction.REFRESH -> getCurrentSession()?.reload()
+                    BrowserMenuAction.FIND_IN_PAGE -> if (!activeTab.isHomePage) showFindBar = true
                     BrowserMenuAction.TRANSLATE -> {
                         if (!activeTab.isHomePage) {
                             pendingAiAction = BrowserAiAssistant.Action.TRANSLATE_ZH
@@ -760,35 +942,33 @@ fun BrowserScreen(
                             showAiSheet = true
                         }
                     }
-                    BrowserMenuAction.SHARE -> {
-                        if (BrowserUrlHandler.isSafeWebUrl(activeTab.url)) {
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, activeTab.title)
-                                putExtra(Intent.EXTRA_TEXT, "${activeTab.title}\n${activeTab.url}")
+                    BrowserMenuAction.AI_ASSISTANT -> {
+                        if (!activeTab.isHomePage) {
+                            scope.launch {
+                                val (_, sel) = requestPageTextFromExtension(activeTab.id)
+                                aiSelectedText = sel.trim()
+                                pendingAiAction = null
+                                showAiSheet = true
                             }
-                            runCatching { context.startActivity(Intent.createChooser(intent, "分享网页")) }
+                        } else {
+                            Toast.makeText(context, "请先打开一个网页再使用 AI 助手", Toast.LENGTH_SHORT).show()
                         }
                     }
-                    BrowserMenuAction.COPY_LINK -> {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.setPrimaryClip(ClipData.newPlainText("url", activeTab.url))
-                        Toast.makeText(context, "已复制链接", Toast.LENGTH_SHORT).show()
-                    }
+                    BrowserMenuAction.SHARE -> shareActiveUrl()
+                    BrowserMenuAction.COPY_LINK -> copyActiveUrl()
                     BrowserMenuAction.DESKTOP_MODE -> {
                         val next = !activeTab.isDesktopMode
                         browserManager.tabManager.updateTab(activeTab.id) { it.copy(isDesktopMode = next) }
-                        getCurrentWebView()?.let { wv ->
-                            wv.settings.userAgentString = if (next) DESKTOP_USER_AGENT else BrowserDownloadManager.DEFAULT_MOBILE_UA
-                            wv.settings.useWideViewPort = true
-                            wv.settings.loadWithOverviewMode = true
-                            wv.reload()
+                        getCurrentSession()?.let { s ->
+                            s.settings.userAgentMode = if (next) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                            s.settings.viewportMode = if (next) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+                            s.reload()
                         }
                         Toast.makeText(context, if (next) "已切换为桌面版网站" else "已切回移动版网站", Toast.LENGTH_SHORT).show()
                     }
                     BrowserMenuAction.NIGHT_MODE -> {
                         val next = !settings.forceWebDarkMode
-                        browserManager.settings.update { it.copy(forceWebDarkMode = next) }
+                        browserManager.toggleExtension(BrowserExtensionId.DARK_MODE, next, palette.isDark)
                         Toast.makeText(context, if (next) "已开启网页夜间模式" else "已关闭网页夜间模式", Toast.LENGTH_SHORT).show()
                     }
                     BrowserMenuAction.FULLSCREEN -> {
@@ -800,31 +980,26 @@ fun BrowserScreen(
                         if (readerArticle != null) {
                             readerArticle = null
                         } else if (!activeTab.isHomePage) {
-                            val wv = getCurrentWebView()
-                            if (wv != null) {
-                                scope.launch {
-                                    val html = evaluateJsString(wv, "document.documentElement ? document.documentElement.outerHTML : ''")
-                                    val extracted = withContext(Dispatchers.Default) {
-                                        WebReaderExtractor.extractFromHtml(html, activeTab.url, activeTab.title)
-                                    }
-                                    if (extracted != null) {
-                                        readerArticle = extracted
-                                    } else {
-                                        Toast.makeText(context, "当前网页暂未识别到可排版的正文内容", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
+                            requestReaderExtraction(activeTab.id)
                         }
                     }
-                    BrowserMenuAction.INCOGNITO -> {
-                        browserManager.tabManager.createNewTab(isIncognito = !activeTab.isIncognito)
-                    }
+                    BrowserMenuAction.INCOGNITO -> browserManager.tabManager.createNewTab(isIncognito = !activeTab.isIncognito)
                     BrowserMenuAction.AD_BLOCK -> {
-                        val next = !settings.adBlockEnabled
-                        browserManager.settings.update { it.copy(adBlockEnabled = next) }
-                        Toast.makeText(context, if (next) "已开启广告过滤" else "已关闭广告过滤", Toast.LENGTH_SHORT).show()
-                        getCurrentWebView()?.reload()
+                        val nextLevel = if (settings.protectionLevel == BrowserProtectionLevel.OFF) {
+                            BrowserProtectionLevel.STANDARD
+                        } else {
+                            BrowserProtectionLevel.OFF
+                        }
+                        browserManager.settings.update { it.copy(protectionLevelId = nextLevel.id, adBlockEnabled = nextLevel != BrowserProtectionLevel.OFF) }
+                        browserManager.syncRuntimeSettings(palette.isDark)
+                        getCurrentSession()?.let { s ->
+                            s.settings.useTrackingProtection = nextLevel != BrowserProtectionLevel.OFF
+                            s.reload()
+                        }
+                        Toast.makeText(context, "内容拦截：${nextLevel.labelZh}", Toast.LENGTH_SHORT).show()
                     }
+                    BrowserMenuAction.EXTENSIONS -> subView = BrowserSubView.EXTENSIONS
+                    BrowserMenuAction.OFFLINE_ARTICLES -> showOfflineArticlesSheet = true
                     BrowserMenuAction.TOOLBOX -> showToolboxSheet = true
                     BrowserMenuAction.SETTINGS -> subView = BrowserSubView.SETTINGS
                 }
@@ -845,67 +1020,103 @@ fun BrowserScreen(
             siteSetting = siteSetting,
             onToggleWhitelist = {
                 val whitelisted = browserManager.toggleSiteAdBlockWhitelist(currentHost)
-                Toast.makeText(context, if (whitelisted) "已将 $currentHost 加入过滤白名单" else "已恢复过滤 $currentHost", Toast.LENGTH_SHORT).show()
-                getCurrentWebView()?.reload()
+                getCurrentSession()?.let { s ->
+                    s.settings.useTrackingProtection = !whitelisted && settings.protectionLevel != BrowserProtectionLevel.OFF
+                    s.reload()
+                }
+                Toast.makeText(context, if (whitelisted) "已将 $currentHost 加入拦截白名单" else "已恢复拦截 $currentHost", Toast.LENGTH_SHORT).show()
                 showToolboxSheet = false
             },
             onToggleSiteJs = { allowJs ->
                 browserManager.permissionManager.saveSiteSetting(siteSetting.copy(jsEnabled = allowJs))
-                getCurrentWebView()?.let { wv ->
-                    wv.settings.javaScriptEnabled = allowJs
-                    wv.reload()
+                getCurrentSession()?.let { s ->
+                    s.settings.allowJavascript = allowJs
+                    s.reload()
                 }
                 showToolboxSheet = false
             },
             onClearSiteData = {
                 browserManager.privacyManager.clearSiteData(currentHost)
                 Toast.makeText(context, "已清除 $currentHost 的网站数据", Toast.LENGTH_SHORT).show()
-                getCurrentWebView()?.reload()
+                getCurrentSession()?.reload()
             },
             onAddToQuickDial = {
                 val ok = browserManager.bookmarkManager.addOrUpdateQuickDial(activeTab.title, activeTab.url)
                 Toast.makeText(context, if (ok) "已固定到起始页快捷网址" else "无法添加当前网址", Toast.LENGTH_SHORT).show()
             },
+            onOpenExtensions = { subView = BrowserSubView.EXTENSIONS },
             onOpenAiAssistant = {
-                val wv = getCurrentWebView()
                 scope.launch {
-                    val sel = if (wv != null) evaluateJsString(wv, "window.getSelection ? window.getSelection().toString() : ''") else ""
+                    val (_, sel) = requestPageTextFromExtension(activeTab.id)
                     aiSelectedText = sel.trim()
                     pendingAiAction = null
                     showAiSheet = true
                 }
             },
-            onOpenInCustomTabs = {
-                CustomTabsHelper.openUrl(context, activeTab.url)
-            },
+            onOpenInCustomTabs = { CustomTabsHelper.openUrl(context, activeTab.url) },
             onDismiss = { showToolboxSheet = false },
         )
     }
 
-    // AI Webpage Assistant Sheet
+    // Tab Back-History Sheet (Long-press Back)
+    if (showTabHistorySheet && activeTab != null) {
+        BrowserTabHistorySheet(
+            entries = activeTab.historyBackStack,
+            onJumpToUrl = { url -> navigateActiveTab(url) },
+            onDismiss = { showTabHistorySheet = false },
+        )
+    }
+
+    // Offline Reader Articles Sheet
+    if (showOfflineArticlesSheet) {
+        BrowserOfflineArticlesSheet(
+            articles = savedArticles,
+            onOpenArticle = { art -> readerArticle = art },
+            onDeleteArticle = { url -> browserManager.settings.deleteOfflineArticle(url) },
+            onDismiss = { showOfflineArticlesSheet = false },
+        )
+    }
+
+    // AI Webpage Assistant Sheet (11 actions + reversible bilingual page injection)
     if (showAiSheet && activeTab != null) {
         BrowserAiSheet(
             aiAssistant = browserManager.aiAssistant,
             pageUrl = activeTab.url,
             pageTitle = activeTab.title,
+            isIncognito = activeTab.isIncognito,
             initialAction = pendingAiAction,
             selectedText = aiSelectedText,
             extractPageText = {
                 val r = readerArticle
                 if (r != null) {
-                    r.paragraphs.joinToString("\n")
+                    r.plainTextForTts()
                 } else {
-                    val wv = getCurrentWebView()
-                    if (wv != null) {
-                        evaluateJsString(wv, "document.body ? document.body.innerText.slice(0, 9000) : ''")
-                    } else ""
+                    requestPageTextFromExtension(activeTab.id).first
                 }
+            },
+            onApplyBilingualToPage = { pairs ->
+                val arr = JSONArray()
+                pairs.forEach { (orig, trans) ->
+                    arr.put(JSONObject().put("original", orig).put("translated", trans))
+                }
+                browserManager.tabManager.postExtensionMessage(
+                    activeTab.id,
+                    JSONObject().put("type", "apply_bilingual").put("pairs", arr),
+                )
+                Toast.makeText(context, "已在网页原文下方嵌入 ${pairs.size} 段双语对照", Toast.LENGTH_SHORT).show()
+            },
+            onClearBilingualFromPage = {
+                browserManager.tabManager.postExtensionMessage(
+                    activeTab.id,
+                    JSONObject().put("type", "clear_bilingual"),
+                )
+                Toast.makeText(context, "已还原网页原文", Toast.LENGTH_SHORT).show()
             },
             onDismiss = { showAiSheet = false },
         )
     }
 
-    // Pre-Download Confirmation Dialog (always confirms filename, type, source host, save path & APK warning!)
+    // Pre-Download Confirmation Dialog (always confirms filename, type, host & explicit APK warning!)
     val dlConfirm = pendingDownload
     if (dlConfirm != null) {
         var editableName by remember(dlConfirm.url) { mutableStateOf(dlConfirm.suggestedFileName) }
@@ -937,16 +1148,7 @@ fun BrowserScreen(
                     )
                     Text("来源域名：${dlConfirm.sourceHost.ifBlank { "未知来源" }}", fontSize = 12.sp, color = palette.textSecondary)
                     Text("文件类型：${dlConfirm.mimeType.ifBlank { "通用文件" }}", fontSize = 12.sp, color = palette.textSecondary)
-                    if (dlConfirm.contentLength > 0L) {
-                        val mb = dlConfirm.contentLength / (1024.0 * 1024.0)
-                        val sizeStr = if (mb >= 1.0) "%.2f MB".format(mb) else "${(dlConfirm.contentLength / 1024L).coerceAtLeast(1L)} KB"
-                        Text("文件大小：$sizeStr", fontSize = 12.sp, color = palette.textSecondary)
-                    }
-                    Text(
-                        text = "保存位置：应用独立下载目录 (browser_downloads)",
-                        fontSize = 11.2.sp,
-                        color = palette.textMuted,
-                    )
+                    Text("保存位置：应用独立下载目录 (browser_downloads)", fontSize = 11.2.sp, color = palette.textMuted)
                 }
             },
             dismissButton = { TextButton(onClick = { pendingDownload = null }) { Text("取消", color = palette.textSecondary) } },
@@ -964,7 +1166,7 @@ fun BrowserScreen(
         )
     }
 
-    // External App Redirect Confirmation Dialog (shows real domain & scheme!)
+    // External App Redirect Confirmation Dialog (blocks automatic zhihu:// / intent:// jumps!)
     val extReq = pendingExternalRedirect
     if (extReq != null) {
         AlertDialog(
@@ -998,27 +1200,30 @@ fun BrowserScreen(
         )
     }
 
-    // Per-Site Sensitive Permission Prompt (Camera / Mic / Location — always displays real host!)
+    // Per-Site Permission Prompt (Location / Camera / Microphone)
     val permPrompt = pendingSitePermission
     if (permPrompt != null) {
-        var rememberChoice by remember(permPrompt.host) { mutableStateOf(true) }
+        var rememberChoice by remember(permPrompt.host) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = {
                 permPrompt.onDecision(false, false)
                 pendingSitePermission = null
             },
             containerColor = palette.bgSurface,
-            title = { Text("网站权限申请", fontWeight = FontWeight.Bold, color = palette.textPrimary) },
+            title = { Text("网站权限请求", fontWeight = FontWeight.Bold, color = palette.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "真实域名「${permPrompt.host}」正在申请访问：${permPrompt.permissions.joinToString("、")}",
+                        text = "网站「${permPrompt.host}」请求使用：${permPrompt.permissions.joinToString("、")}",
                         fontSize = 13.sp,
                         color = palette.textSecondary,
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { rememberChoice = !rememberChoice }) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clickable { rememberChoice = !rememberChoice },
+                    ) {
                         Checkbox(checked = rememberChoice, onCheckedChange = { rememberChoice = it })
-                        Text("记住对此网站的决定", fontSize = 12.5.sp, color = palette.textPrimary)
+                        Text("记住此站点的决定", fontSize = 12.5.sp, color = palette.textPrimary)
                     }
                 }
             },
@@ -1026,7 +1231,7 @@ fun BrowserScreen(
                 TextButton(onClick = {
                     permPrompt.onDecision(false, rememberChoice)
                     pendingSitePermission = null
-                }) { Text("拒绝", color = palette.danger) }
+                }) { Text("拒绝", color = palette.textSecondary) }
             },
             confirmButton = {
                 TextButton(onClick = {
@@ -1037,25 +1242,7 @@ fun BrowserScreen(
         )
     }
 
-    // Strict SSL Certificate Error Notice (NEVER bypassed!)
-    val sslHost = sslErrorNoticeHost
-    if (sslHost != null) {
-        AlertDialog(
-            onDismissRequest = { sslErrorNoticeHost = null },
-            containerColor = palette.bgSurface,
-            title = { Text("安全警告：证书无效", fontWeight = FontWeight.Bold, color = palette.danger) },
-            text = {
-                Text(
-                    text = "网站「$sslHost」的 HTTPS 安全证书验证未通过，可能存在劫持或证书过期风险。为保障安全，MikuMiku 浏览器已强制中止该不安全连接。",
-                    fontSize = 13.sp,
-                    color = palette.textSecondary,
-                )
-            },
-            confirmButton = { TextButton(onClick = { sslErrorNoticeHost = null }) { Text("知道了", color = palette.accent, fontWeight = FontWeight.Bold) } },
-        )
-    }
-
-    // Long-Press Link / Image Context Menu
+    // Long-Press Link / Image Context Dialog
     val lp = longPressTarget
     if (lp != null) {
         AlertDialog(
@@ -1063,442 +1250,583 @@ fun BrowserScreen(
             containerColor = palette.bgSurface,
             title = {
                 Text(
-                    text = BrowserUrlHandler.extractHost(lp.url.ifBlank { lp.imageUrl }).ifBlank { "网页操作" },
+                    text = lp.anchorText.ifBlank { lp.url.ifBlank { lp.imageUrl } }.take(60),
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Bold,
                     color = palette.textPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(lp.url.ifBlank { lp.imageUrl }, fontSize = 11.5.sp, color = palette.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(6.dp))
-                    if (BrowserUrlHandler.isSafeWebUrl(lp.url)) {
-                        LongPressRow("在新标签页打开") {
+                    if (lp.url.isNotBlank() && BrowserUrlHandler.isSafeWebUrl(lp.url)) {
+                        TextButton(onClick = {
+                            browserManager.tabManager.createNewTab(url = lp.url, isIncognito = activeTab?.isIncognito == true, select = false)
+                            Toast.makeText(context, "已在后台新标签页打开", Toast.LENGTH_SHORT).show()
+                            longPressTarget = null
+                        }) { Text("后台新标签页打开", color = palette.textPrimary) }
+                        TextButton(onClick = {
                             browserManager.tabManager.createNewTab(url = lp.url, isIncognito = activeTab?.isIncognito == true, select = true)
                             longPressTarget = null
-                        }
-                        LongPressRow("后台标签页打开") {
-                            browserManager.tabManager.createNewTab(url = lp.url, isIncognito = activeTab?.isIncognito == true, select = false)
-                            Toast.makeText(context, "已在后台打开标签页", Toast.LENGTH_SHORT).show()
-                            longPressTarget = null
-                        }
-                        LongPressRow("复制链接地址") {
+                        }) { Text("新标签页打开", color = palette.accent, fontWeight = FontWeight.SemiBold) }
+                        TextButton(onClick = {
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText("url", lp.url))
-                            Toast.makeText(context, "已复制链接", Toast.LENGTH_SHORT).show()
+                            cm?.setPrimaryClip(ClipData.newPlainText("link", lp.url))
+                            Toast.makeText(context, "已复制链接地址", Toast.LENGTH_SHORT).show()
                             longPressTarget = null
-                        }
+                        }) { Text("复制链接地址", color = palette.textPrimary) }
                     }
-                    if (BrowserUrlHandler.isSafeWebUrl(lp.imageUrl)) {
-                        LongPressRow("查看原图") {
-                            browserManager.tabManager.createNewTab(url = lp.imageUrl, isIncognito = activeTab?.isIncognito == true, select = true)
+                    if (lp.imageUrl.isNotBlank() && BrowserUrlHandler.isSafeWebUrl(lp.imageUrl)) {
+                        TextButton(onClick = {
+                            lightboxState = listOf(lp.imageUrl) to 0
                             longPressTarget = null
-                        }
-                        LongPressRow("下载图片") {
-                            val imgUrl = lp.imageUrl
-                            val name = BrowserUrlHandler.resolveDownloadFileName(imgUrl, null, "image/jpeg")
+                        }) { Text("灯箱放大查看图片", color = palette.accent, fontWeight = FontWeight.SemiBold) }
+                        TextButton(onClick = {
+                            val name = BrowserUrlHandler.resolveDownloadFileName(lp.imageUrl, null, "image/jpeg")
                             pendingDownload = PendingDownloadConfirm(
-                                url = imgUrl,
+                                url = lp.imageUrl,
                                 suggestedFileName = name,
-                                mimeType = "image/*",
+                                mimeType = "image/jpeg",
                                 contentLength = -1L,
-                                sourceHost = BrowserUrlHandler.extractHost(imgUrl),
+                                sourceHost = BrowserUrlHandler.extractHost(lp.imageUrl),
                                 pageUrl = activeTab?.url.orEmpty(),
                                 userAgent = BrowserDownloadManager.DEFAULT_MOBILE_UA,
                                 isApkWarning = false,
                             )
                             longPressTarget = null
-                        }
+                        }) { Text("保存图片到本地", color = palette.textPrimary) }
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { longPressTarget = null }) { Text("取消", color = palette.textSecondary) } },
+            confirmButton = { TextButton(onClick = { longPressTarget = null }) { Text("关闭", color = palette.textMuted) } },
+        )
+    }
+
+    // SSL Certificate Rejection Alert (NEVER ignores SSL errors!)
+    val sslHost = sslErrorNoticeHost
+    if (sslHost != null) {
+        AlertDialog(
+            onDismissRequest = { sslErrorNoticeHost = null },
+            containerColor = palette.bgSurface,
+            title = { Text("连接不安全，已阻止访问", fontWeight = FontWeight.Bold, color = palette.danger) },
+            text = {
+                Text(
+                    text = "网站「$sslHost」的 HTTPS 安全证书无效或已过期。为保护你的隐私与账号安全，MikuMiku 浏览器不会绕过 SSL 证书校验。",
+                    fontSize = 13.sp,
+                    color = palette.textSecondary,
+                )
+            },
+            confirmButton = { TextButton(onClick = { sslErrorNoticeHost = null }) { Text("知道了", color = palette.accent, fontWeight = FontWeight.Bold) } },
         )
     }
 }
 
-@Composable
-private fun LongPressRow(label: String, onClick: () -> Unit) {
-    val palette = LocalBiliPurePalette.current
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
-    ) {
-        Text(label, fontSize = 14.sp, color = palette.textPrimary)
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-private fun acquireOrCreateWebViewForTab(
+private fun acquireOrCreateGeckoSessionForTab(
     context: Context,
     tab: BrowserTab,
     browserManager: BrowserManager,
     isDarkUi: Boolean,
-    onScrollDelta: (dy: Int, scrollY: Int) -> Unit,
-    onShowCustomView: (View, WebChromeClient.CustomViewCallback) -> Unit,
-    onHideCustomView: () -> Unit,
+    onPauseMusicForWebMedia: () -> Unit,
+    onScrollBarsToggle: (Boolean) -> Unit,
+    onFullScreenChange: (Boolean) -> Unit,
     onPendingDownload: (PendingDownloadConfirm) -> Unit,
     onExternalRedirect: (ExternalAppRedirectRequest) -> Unit,
     onSitePermissionPrompt: (SitePermissionPrompt) -> Unit,
     onLongPressTarget: (BrowserLongPressTarget) -> Unit,
-    onSslError: (host: String) -> Unit,
-    onWebError: (message: String) -> Unit,
-    onRenderCrash: () -> Unit,
-): WebView {
-    browserManager.tabManager.getLiveWebView(tab.id)?.let { return it }
+    onSslError: (String) -> Unit,
+    onWebError: (String) -> Unit,
+    onReaderArticleReady: (WebReaderArticle?) -> Unit,
+    onAutoReaderAvailable: (String) -> Unit,
+    onPageTextResult: (reqId: String, text: String, selection: String) -> Unit,
+    onOpenImageLightbox: (List<String>, Int) -> Unit,
+    onFindResult: (found: Boolean, query: String) -> Unit,
+    onSessionCrashed: () -> Unit,
+): GeckoSession {
+    val tabId = tab.id
+    browserManager.tabManager.getLiveSession(tabId)?.let { return it }
 
-    val webView = WebView(context)
-    // CRITICAL: Attach isolated ProfileStore profile BEFORE any loadUrl / settings interaction!
-    browserManager.privacyManager.attachProfile(webView, isIncognito = tab.isIncognito)
-    browserManager.privacyManager.applyCookiePolicy(
-        webView = webView,
-        isIncognito = tab.isIncognito,
-        blockThirdPartyCookies = browserManager.settings.state.value.blockThirdPartyCookies,
-    )
+    val settingsState = browserManager.settings.state.value
+    val runtime = GeckoRuntimeHost.getOrCreate(context, settingsState)
+    GeckoRuntimeHost.applyRuntimeSettings(settingsState, isDarkUi)
 
-    webView.settings.apply {
-        javaScriptEnabled = true
-        domStorageEnabled = true
-        databaseEnabled = false
-        // STRICT SECURITY: Never allow local file/content URI reads from web pages!
-        allowFileAccess = false
-        allowContentAccess = false
-        @Suppress("DEPRECATION")
-        allowFileAccessFromFileURLs = false
-        @Suppress("DEPRECATION")
-        allowUniversalAccessFromFileURLs = false
-        setSupportZoom(true)
-        builtInZoomControls = true
-        displayZoomControls = false
-        useWideViewPort = true
-        loadWithOverviewMode = true
-        mediaPlaybackRequiresUserGesture = true
-        javaScriptCanOpenWindowsAutomatically = false
-        setSupportMultipleWindows(true)
-        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        cacheMode = if (tab.isIncognito) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
-    }
+    val host = BrowserUrlHandler.extractHost(tab.url)
+    val siteSetting = browserManager.permissionManager.getSiteSetting(host)
+    val useTrackingProtection = settingsState.protectionLevel != BrowserProtectionLevel.OFF &&
+        !browserManager.adBlocker.isSiteWhitelisted(host)
 
-    applyDynamicWebViewSettings(webView, tab, browserManager, isDarkUi)
-
-    webView.setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
-        onScrollDelta(scrollY - oldScrollY, scrollY)
-    }
-
-    webView.setOnLongClickListener { v ->
-        val hit = (v as? WebView)?.hitTestResult ?: return@setOnLongClickListener false
-        val extra = hit.extra.orEmpty()
-        when (hit.type) {
-            WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
-                if (BrowserUrlHandler.isSafeWebUrl(extra)) {
-                    onLongPressTarget(BrowserLongPressTarget(BrowserLongPressTarget.LongPressType.LINK, url = extra))
-                    true
-                } else false
-            }
-            WebView.HitTestResult.IMAGE_TYPE -> {
-                if (BrowserUrlHandler.isSafeWebUrl(extra)) {
-                    onLongPressTarget(BrowserLongPressTarget(BrowserLongPressTarget.LongPressType.IMAGE, url = "", imageUrl = extra))
-                    true
-                } else false
-            }
-            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
-                if (BrowserUrlHandler.isSafeWebUrl(extra)) {
-                    onLongPressTarget(BrowserLongPressTarget(BrowserLongPressTarget.LongPressType.IMAGE_LINK, url = extra, imageUrl = extra))
-                    true
-                } else false
-            }
-            else -> false
-        }
-    }
-
-    webView.setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
-        if (!BrowserUrlHandler.isSafeWebUrl(url)) return@setDownloadListener
-        val fileName = BrowserUrlHandler.resolveDownloadFileName(url, contentDisposition, mimetype)
-        val isApk = fileName.lowercase().endsWith(".apk") ||
-            mimetype.equals("application/vnd.android.package-archive", ignoreCase = true)
-        onPendingDownload(
-            PendingDownloadConfirm(
-                url = url,
-                suggestedFileName = fileName,
-                mimeType = mimetype.orEmpty(),
-                contentLength = contentLength,
-                sourceHost = BrowserUrlHandler.extractHost(url),
-                pageUrl = webView.url.orEmpty(),
-                userAgent = userAgent.orEmpty().ifBlank { BrowserDownloadManager.DEFAULT_MOBILE_UA },
-                isApkWarning = isApk,
-            )
+    val sessionSettings = GeckoSessionSettings.Builder()
+        .usePrivateMode(tab.isIncognito)
+        .useTrackingProtection(useTrackingProtection)
+        .allowJavascript(siteSetting.jsEnabled)
+        .userAgentMode(
+            if (tab.isDesktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            else GeckoSessionSettings.USER_AGENT_MODE_MOBILE,
         )
-    }
+        .viewportMode(
+            if (tab.isDesktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+            else GeckoSessionSettings.VIEWPORT_MODE_MOBILE,
+        )
+        .build()
 
-    webView.webChromeClient = object : WebChromeClient() {
-        override fun onProgressChanged(view: WebView?, newProgress: Int) {
-            browserManager.tabManager.updateTab(tab.id) {
-                it.copy(progress = newProgress, isLoading = newProgress < 100)
-            }
-        }
+    val session = GeckoSession(sessionSettings)
 
-        override fun onReceivedTitle(view: WebView?, title: String?) {
-            val clean = title?.trim().orEmpty()
-            if (clean.isNotBlank()) {
-                browserManager.tabManager.updateTab(tab.id) { it.copy(title = clean) }
-                val curUrl = view?.url.orEmpty()
-                if (BrowserUrlHandler.isSafeWebUrl(curUrl)) {
-                    browserManager.historyManager.recordVisit(clean, curUrl, isIncognito = tab.isIncognito)
-                }
-            }
-        }
-
-        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-            if (view != null && callback != null) {
-                onShowCustomView(view, callback)
-            }
-        }
-
-        override fun onHideCustomView() {
-            onHideCustomView()
-        }
-
-        override fun onCreateWindow(
-            view: WebView?,
-            isDialog: Boolean,
-            isUserGesture: Boolean,
-            resultMsg: Message?,
-        ): Boolean {
-            val host = BrowserUrlHandler.extractHost(view?.url)
-            val siteBlockPopups = browserManager.permissionManager.getSiteSetting(host).blockPopupsOverride
-                ?: browserManager.settings.state.value.blockPopups
-            if (!isUserGesture && siteBlockPopups) {
-                return false
-            }
-            val href = view?.hitTestResult?.extra.orEmpty()
-            if (BrowserUrlHandler.isSafeWebUrl(href)) {
-                browserManager.tabManager.createNewTab(url = href, isIncognito = tab.isIncognito, select = true)
-                return false
-            }
-            return false
-        }
-
-        override fun onPermissionRequest(request: PermissionRequest?) {
-            if (request == null) return
-            val host = BrowserUrlHandler.extractHost(request.origin?.toString())
-            val resources = request.resources ?: emptyArray()
-            if (host.isBlank() || resources.isEmpty()) {
-                request.deny()
-                return
-            }
-            when (browserManager.permissionManager.decisionForWebResources(host, resources)) {
-                SitePermissionDecision.ALLOW -> request.grant(resources)
-                SitePermissionDecision.DENY -> request.deny()
-                SitePermissionDecision.ASK -> {
-                    onSitePermissionPrompt(
-                        SitePermissionPrompt(
-                            host = host,
-                            permissions = browserManager.permissionManager.friendlyResourceLabels(resources),
-                            onDecision = { granted, remember ->
-                                if (remember) {
-                                    browserManager.permissionManager.recordWebResourcesDecision(host, resources, granted)
-                                }
-                                if (granted) request.grant(resources) else request.deny()
-                            },
-                        )
+    session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+        override fun onLocationChange(
+            session: GeckoSession,
+            url: String?,
+            perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+            hasUserGesture: Boolean,
+        ) {
+            val safeUrl = url?.trim().orEmpty()
+            if (safeUrl.isNotBlank() && BrowserUrlHandler.isSafeWebUrl(safeUrl)) {
+                val sec = BrowserUrlHandler.securityStateForUrl(safeUrl)
+                browserManager.tabManager.updateTab(tabId) { cur ->
+                    cur.copy(
+                        url = safeUrl,
+                        securityState = sec,
+                        readerAvailable = false,
                     )
                 }
             }
         }
 
-        override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
-            if (origin.isNullOrBlank() || callback == null) return
-            val host = BrowserUrlHandler.extractHost(origin)
-            when (browserManager.permissionManager.decisionForGeolocation(host)) {
-                SitePermissionDecision.ALLOW -> callback.invoke(origin, true, false)
-                SitePermissionDecision.DENY -> callback.invoke(origin, false, false)
-                SitePermissionDecision.ASK -> {
-                    onSitePermissionPrompt(
-                        SitePermissionPrompt(
-                            host = host.ifBlank { origin },
-                            permissions = listOf("精确位置"),
-                            onDecision = { granted, remember ->
-                                if (remember) {
-                                    browserManager.permissionManager.recordGeolocationDecision(host, granted)
-                                }
-                                callback.invoke(origin, granted, false)
-                            },
-                        )
+        override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+            browserManager.tabManager.updateTab(tabId) { it.copy(canGoBack = canGoBack) }
+        }
+
+        override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+            browserManager.tabManager.updateTab(tabId) { it.copy(canGoForward = canGoForward) }
+        }
+
+        override fun onLoadRequest(
+            session: GeckoSession,
+            request: GeckoSession.NavigationDelegate.LoadRequest,
+        ): GeckoResult<AllowOrDeny> {
+            val rawUri = request.uri.trim()
+            val scheme = runCatching { Uri.parse(rawUri).scheme?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
+            if (scheme == "javascript" || scheme == "file" || scheme == "content") {
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
+            if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "blob" || scheme == "data") {
+                val curSettings = browserManager.settings.state.value
+                val pageHost = BrowserUrlHandler.extractHost(browserManager.tabManager.tabs.value.firstOrNull { it.id == tabId }?.url)
+                if (scheme.startsWith("http") &&
+                    curSettings.adBlockEnabled &&
+                    curSettings.protectionLevel != BrowserProtectionLevel.OFF &&
+                    browserManager.adBlocker.evaluateRequest(
+                        requestUrl = rawUri,
+                        pageHost = pageHost,
+                        isMainFrame = request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT && !request.isRedirect,
+                        adBlockEnabled = curSettings.adBlockEnabled,
+                        trackerBlockEnabled = curSettings.trackerBlockEnabled,
+                    ) != com.bilipure.music.core.browser.BrowserAdBlocker.BlockReason.NONE
+                ) {
+                    browserManager.tabManager.updateTab(tabId) { it.copy(blockedAdsCount = it.blockedAdsCount + 1) }
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+            // External schemes (zhihu://, intent://, bilibili://, market://, etc.)
+            if (browserManager.settings.state.value.blockExternalAppAutoJump) {
+                val currentUrl = browserManager.tabManager.tabs.value.firstOrNull { it.id == tabId }?.url.orEmpty()
+                onExternalRedirect(
+                    ExternalAppRedirectRequest(
+                        rawUrl = rawUri,
+                        targetScheme = scheme.ifBlank { "external" },
+                        sourceHost = BrowserUrlHandler.extractHost(currentUrl),
+                        description = rawUri,
                     )
+                )
+            }
+            return GeckoResult.fromValue(AllowOrDeny.DENY)
+        }
+
+        override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> {
+            val curSettings = browserManager.settings.state.value
+            val clean = uri.trim()
+            if (!BrowserUrlHandler.isSafeWebUrl(clean)) {
+                return GeckoResult.fromValue(null)
+            }
+            if (curSettings.blockPopups) {
+                // Controlled same-app tab navigation for user-initiated target=_blank links without pop-under spam
+                val pageHost = BrowserUrlHandler.extractHost(browserManager.tabManager.tabs.value.firstOrNull { it.id == tabId }?.url)
+                if (browserManager.adBlocker.evaluateRequest(clean, pageHost, isMainFrame = false, adBlockEnabled = curSettings.adBlockEnabled, trackerBlockEnabled = curSettings.trackerBlockEnabled) != com.bilipure.music.core.browser.BrowserAdBlocker.BlockReason.NONE) {
+                    browserManager.tabManager.updateTab(tabId) { it.copy(blockedAdsCount = it.blockedAdsCount + 1) }
+                    return GeckoResult.fromValue(null)
                 }
             }
+            // Open inside the same tab smoothly if target=_blank
+            session.loadUri(clean)
+            return GeckoResult.fromValue(null)
+        }
+
+        override fun onLoadError(
+            session: GeckoSession,
+            uri: String?,
+            error: WebRequestError,
+        ): GeckoResult<String> {
+            if (error.category == WebRequestError.ERROR_CATEGORY_SECURITY) {
+                val errHost = BrowserUrlHandler.extractHost(uri).ifBlank { "当前站点" }
+                browserManager.tabManager.updateTab(tabId) {
+                    it.copy(securityState = BrowserSecurityState.SSL_ERROR, isLoading = false, progress = 0)
+                }
+                onSslError(errHost)
+            } else {
+                browserManager.tabManager.updateTab(tabId) { it.copy(isLoading = false) }
+                onWebError("网络加载错误（错误码 ${error.code}）")
+            }
+            return GeckoResult.fromValue(null)
         }
     }
 
-    webView.webViewClient = object : WebViewClient() {
-        override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-            if (request == null) return null
-            val reqUrl = request.url?.toString().orEmpty()
-            val curTab = browserManager.tabManager.tabs.value.firstOrNull { it.id == tab.id }
-            val pageHost = BrowserUrlHandler.extractHost(curTab?.url)
-            val cfg = browserManager.settings.state.value
-            val reason = browserManager.adBlocker.evaluateRequest(
-                requestUrl = reqUrl,
-                pageHost = pageHost,
-                isMainFrame = request.isForMainFrame,
-                adBlockEnabled = cfg.adBlockEnabled,
-                trackerBlockEnabled = cfg.trackerBlockEnabled,
+    session.progressDelegate = object : GeckoSession.ProgressDelegate {
+        override fun onPageStart(session: GeckoSession, url: String) {
+            browserManager.tabManager.updateTab(tabId) {
+                it.copy(
+                    isLoading = true,
+                    progress = 12,
+                    blockedAdsCount = 0,
+                    readerAvailable = false,
+                )
+            }
+        }
+
+        override fun onProgressChange(session: GeckoSession, progress: Int) {
+            browserManager.tabManager.updateTab(tabId) {
+                it.copy(progress = progress.coerceIn(0, 100), isLoading = progress < 100)
+            }
+        }
+
+        override fun onPageStop(session: GeckoSession, success: Boolean) {
+            browserManager.tabManager.updateTab(tabId) { it.copy(isLoading = false, progress = 100) }
+            val currentTab = browserManager.tabManager.tabs.value.firstOrNull { it.id == tabId }
+            if (success && currentTab != null && !currentTab.isIncognito && BrowserUrlHandler.isSafeWebUrl(currentTab.url)) {
+                browserManager.historyManager.recordVisit(currentTab.title, currentTab.url, isIncognito = currentTab.isIncognito)
+            }
+            // Re-sync built-in extension settings to the freshly loaded DOM
+            val curHost = BrowserUrlHandler.extractHost(currentTab?.url)
+            browserManager.tabManager.postExtensionMessage(
+                tabId,
+                BrowserTabManager.buildExtensionConfigMessage(browserManager.settings.state.value, curHost, isDarkUi),
             )
-            if (reason != com.bilipure.music.core.browser.BrowserAdBlocker.BlockReason.NONE) {
-                browserManager.tabManager.updateTab(tab.id) { it.copy(blockedAdsCount = it.blockedAdsCount + 1) }
-                return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-            }
-            return null
         }
 
-        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-            val targetUrl = request?.url?.toString().orEmpty()
-            if (targetUrl.isBlank()) return true
-            if (BrowserUrlHandler.isSafeWebUrl(targetUrl)) {
-                return false
+        override fun onSecurityChange(
+            session: GeckoSession,
+            securityInfo: GeckoSession.ProgressDelegate.SecurityInformation,
+        ) {
+            val sec = if (securityInfo.isSecure) {
+                BrowserSecurityState.SECURE_HTTPS
+            } else {
+                BrowserSecurityState.INSECURE_HTTP
             }
-            if (BrowserUrlHandler.isExternalAppScheme(targetUrl)) {
-                val scheme = BrowserUrlHandler.extractScheme(targetUrl)
-                val sourceHost = BrowserUrlHandler.extractHost(view?.url)
-                if (browserManager.settings.state.value.blockExternalAppAutoJump) {
-                    onExternalRedirect(
-                        ExternalAppRedirectRequest(
-                            rawUrl = targetUrl,
-                            targetScheme = scheme,
-                            sourceHost = sourceHost,
-                            description = targetUrl,
-                        )
-                    )
-                } else {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            browserManager.tabManager.updateTab(tabId) { it.copy(securityState = sec) }
+        }
+
+        override fun onSessionStateChange(
+            session: GeckoSession,
+            sessionState: GeckoSession.SessionState,
+        ) {
+            browserManager.tabManager.saveSessionState(tabId, sessionState)
+        }
+    }
+
+    session.contentDelegate = object : GeckoSession.ContentDelegate {
+        override fun onTitleChange(session: GeckoSession, title: String?) {
+            val clean = title?.trim().orEmpty()
+            if (clean.isNotBlank() && !clean.startsWith("about:")) {
+                browserManager.tabManager.updateTab(tabId) { it.copy(title = clean) }
+            }
+        }
+
+        override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+            onFullScreenChange(fullScreen)
+        }
+
+        override fun onContextMenu(
+            session: GeckoSession,
+            screenX: Int,
+            screenY: Int,
+            element: GeckoSession.ContentDelegate.ContextElement,
+        ) {
+            val linkUri = element.linkUri.orEmpty()
+            val srcUri = element.srcUri.orEmpty()
+            val isImage = element.type == GeckoSession.ContentDelegate.ContextElement.TYPE_IMAGE
+            val target = when {
+                isImage && linkUri.isNotBlank() -> BrowserLongPressTarget(
+                    type = BrowserLongPressTarget.LongPressType.IMAGE_LINK,
+                    url = linkUri,
+                    imageUrl = srcUri,
+                    anchorText = element.title ?: element.altText ?: "",
+                )
+                isImage && srcUri.isNotBlank() -> BrowserLongPressTarget(
+                    type = BrowserLongPressTarget.LongPressType.IMAGE,
+                    url = "",
+                    imageUrl = srcUri,
+                    anchorText = element.altText ?: element.title ?: "",
+                )
+                linkUri.isNotBlank() -> BrowserLongPressTarget(
+                    type = BrowserLongPressTarget.LongPressType.LINK,
+                    url = linkUri,
+                    anchorText = element.title ?: linkUri,
+                )
+                else -> null
+            }
+            if (target != null) onLongPressTarget(target)
+        }
+
+        override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+            val dlUrl = response.uri.trim()
+            if (!BrowserUrlHandler.isSafeWebUrl(dlUrl)) return
+            val mime = response.headers["content-type"]?.substringBefore(';')?.trim().orEmpty()
+            val disp = response.headers["content-disposition"]
+            val len = response.headers["content-length"]?.toLongOrNull() ?: -1L
+            val suggested = BrowserUrlHandler.resolveDownloadFileName(dlUrl, disp, mime)
+            val isApk = suggested.lowercase().endsWith(".apk") || mime.equals("application/vnd.android.package-archive", ignoreCase = true)
+            val pageUrl = browserManager.tabManager.tabs.value.firstOrNull { it.id == tabId }?.url.orEmpty()
+            onPendingDownload(
+                PendingDownloadConfirm(
+                    url = dlUrl,
+                    suggestedFileName = suggested,
+                    mimeType = mime,
+                    contentLength = len,
+                    sourceHost = BrowserUrlHandler.extractHost(dlUrl),
+                    pageUrl = pageUrl,
+                    userAgent = BrowserDownloadManager.DEFAULT_MOBILE_UA,
+                    isApkWarning = isApk,
+                )
+            )
+        }
+
+        override fun onCrash(session: GeckoSession) {
+            browserManager.tabManager.onSessionCrashed(tabId)
+            onSessionCrashed()
+        }
+    }
+
+    session.contentBlockingDelegate = object : ContentBlocking.Delegate {
+        override fun onContentBlocked(session: GeckoSession, event: ContentBlocking.BlockEvent) {
+            browserManager.tabManager.updateTab(tabId) { it.copy(blockedAdsCount = it.blockedAdsCount + 1) }
+        }
+    }
+
+    session.historyDelegate = object : GeckoSession.HistoryDelegate {
+        override fun onHistoryStateChange(
+            session: GeckoSession,
+            historyList: GeckoSession.HistoryDelegate.HistoryList,
+        ) {
+            val entries = historyList.mapNotNull { item ->
+                val u = item.uri.trim()
+                if (u.isBlank() || u == "about:blank") null else (item.title.ifBlank { u } to u)
+            }.reversed().take(20)
+            browserManager.tabManager.updateTab(tabId) { it.copy(historyBackStack = entries) }
+        }
+    }
+
+    session.mediaSessionDelegate = object : MediaSession.Delegate {
+        override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+            onPauseMusicForWebMedia()
+            browserManager.tabManager.registerMediaSession(tabId, mediaSession)
+            browserManager.tabManager.updateTab(tabId) { it.copy(mediaPlaying = true) }
+        }
+
+        override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+            browserManager.tabManager.updateTab(tabId) { it.copy(mediaPlaying = false) }
+        }
+
+        override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+            browserManager.tabManager.unregisterMediaSession(tabId)
+            browserManager.tabManager.updateTab(tabId) { it.copy(mediaPlaying = false) }
+        }
+    }
+
+    session.permissionDelegate = object : GeckoSession.PermissionDelegate {
+        override fun onContentPermissionRequest(
+            session: GeckoSession,
+            perm: GeckoSession.PermissionDelegate.ContentPermission,
+        ): GeckoResult<Int> {
+            val result = GeckoResult<Int>()
+            val policy = browserManager.settings.state.value.autoplayPolicy
+            when (perm.permission) {
+                GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE -> {
+                    val value = if (policy == BrowserAutoplayPolicy.ALLOW_ALL) {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    } else {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                    }
+                    result.complete(value)
+                }
+                GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE -> {
+                    val value = if (policy == BrowserAutoplayPolicy.BLOCK_ALL) {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                    } else {
+                        GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                    }
+                    result.complete(value)
+                }
+                GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> {
+                    val permHost = BrowserUrlHandler.extractHost(perm.uri)
+                    val saved = browserManager.permissionManager.getSiteSetting(permHost).locationPermission
+                    when (saved) {
+                        SitePermissionDecision.ALLOW -> result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                        SitePermissionDecision.DENY -> result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                        SitePermissionDecision.ASK -> {
+                            onSitePermissionPrompt(
+                                SitePermissionPrompt(
+                                    host = permHost.ifBlank { perm.uri },
+                                    permissions = listOf("地理位置"),
+                                    onDecision = { granted, remember ->
+                                        if (remember && permHost.isNotBlank()) {
+                                            browserManager.permissionManager.saveLocationDecision(
+                                                permHost,
+                                                if (granted) SitePermissionDecision.ALLOW else SitePermissionDecision.DENY,
+                                            )
+                                        }
+                                        result.complete(
+                                            if (granted) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                                            else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY,
+                                        )
+                                    },
+                                )
+                            )
+                        }
                     }
                 }
-                return true
+                else -> result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
             }
-            return true
-        }
-
-        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-            val cleanUrl = url.orEmpty()
-            val host = BrowserUrlHandler.extractHost(cleanUrl)
-            val siteSetting = browserManager.permissionManager.getSiteSetting(host)
-            if (view != null && view.settings.javaScriptEnabled != siteSetting.jsEnabled) {
-                view.settings.javaScriptEnabled = siteSetting.jsEnabled
-            }
-            browserManager.tabManager.updateTab(tab.id) {
-                it.copy(
-                    url = cleanUrl.ifBlank { it.url },
-                    isLoading = true,
-                    progress = 10,
-                    canGoBack = view?.canGoBack() ?: it.canGoBack,
-                    canGoForward = view?.canGoForward() ?: it.canGoForward,
-                    securityState = BrowserUrlHandler.securityStateForUrl(cleanUrl),
-                    blockedAdsCount = 0,
-                )
-            }
-        }
-
-        override fun onPageFinished(view: WebView?, url: String?) {
-            val cleanUrl = url.orEmpty()
-            val pageTitle = view?.title?.trim().orEmpty().ifBlank { BrowserUrlHandler.extractHost(cleanUrl) }
-            browserManager.tabManager.updateTab(tab.id) {
-                it.copy(
-                    url = cleanUrl.ifBlank { it.url },
-                    title = pageTitle.ifBlank { it.title },
-                    isLoading = false,
-                    progress = 100,
-                    canGoBack = view?.canGoBack() ?: false,
-                    canGoForward = view?.canGoForward() ?: false,
-                    securityState = BrowserUrlHandler.securityStateForUrl(cleanUrl),
-                )
-            }
-            if (BrowserUrlHandler.isSafeWebUrl(cleanUrl)) {
-                browserManager.historyManager.recordVisit(pageTitle, cleanUrl, isIncognito = tab.isIncognito)
-            }
-            // Restore saved scroll position if this tab was revived from LRU pool eviction
-            val curTab = browserManager.tabManager.tabs.value.firstOrNull { it.id == tab.id }
-            if (curTab != null && curTab.scrollY > 0 && view != null && view.scrollY == 0) {
-                view.postDelayed({ runCatching { view.scrollTo(0, curTab.scrollY) } }, 160L)
-            }
-        }
-
-        override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: SslError?) {
-            // STRICT SECURITY: NEVER call handler.proceed()!
-            handler?.cancel()
-            val host = BrowserUrlHandler.extractHost(error?.url ?: view?.url).ifBlank { "当前站点" }
-            browserManager.tabManager.updateTab(tab.id) {
-                it.copy(isLoading = false, securityState = BrowserSecurityState.SSL_ERROR)
-            }
-            onSslError(host)
-        }
-
-        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-            if (request?.isForMainFrame == true) {
-                val desc = error?.description?.toString().orEmpty().ifBlank { "网络连接失败" }
-                browserManager.tabManager.updateTab(tab.id) { it.copy(isLoading = false) }
-                onWebError("无法加载页面：$desc")
-            }
-        }
-
-        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-            browserManager.tabManager.onRenderProcessCrashed(tab.id)
-            onRenderCrash()
-            return true
+            return result
         }
     }
 
-    // Restore navigation state if evicted earlier
-    val savedBundle = browserManager.tabManager.getSavedBundle(tab.id)
-    if (savedBundle != null) {
-        runCatching { webView.restoreState(savedBundle) }
+    // Attach built-in WebExtension messaging port once toolkit extension is installed
+    GeckoRuntimeHost.whenToolkitReady { ext ->
+        runCatching {
+            session.webExtensionController.setMessageDelegate(
+                ext,
+                object : WebExtension.MessageDelegate {
+                    override fun onConnect(port: WebExtension.Port) {
+                        browserManager.tabManager.registerPort(tabId, port)
+                        val curTab = browserManager.tabManager.tabs.value.firstOrNull { it.id == tabId }
+                        val curHost = BrowserUrlHandler.extractHost(curTab?.url)
+                        runCatching {
+                            port.postMessage(
+                                BrowserTabManager.buildExtensionConfigMessage(
+                                    browserManager.settings.state.value,
+                                    curHost,
+                                    isDarkUi,
+                                )
+                            )
+                        }
+                        port.setDelegate(object : WebExtension.PortDelegate {
+                            override fun onPortMessage(message: Any, p: WebExtension.Port) {
+                                val obj = message as? JSONObject ?: return
+                                when (obj.optString("type")) {
+                                    "reader_availability" -> {
+                                        val available = obj.optBoolean("available", false)
+                                        browserManager.tabManager.updateTab(tabId) { it.copy(readerAvailable = available) }
+                                        if (available) onAutoReaderAvailable(tabId)
+                                    }
+                                    "reader_article" -> {
+                                        val ok = obj.optBoolean("ok", false)
+                                        if (!ok) {
+                                            onReaderArticleReady(null)
+                                        } else {
+                                            onReaderArticleReady(parseReaderArticleJson(obj))
+                                        }
+                                    }
+                                    "page_text_result" -> {
+                                        val reqId = obj.optString("requestId")
+                                        val text = obj.optString("text")
+                                        val selection = obj.optString("selection")
+                                        onPageTextResult(reqId, text, selection)
+                                    }
+                                    "scroll_state" -> {
+                                        val dir = obj.optString("direction")
+                                        val scrollY = obj.optInt("scrollY", 0)
+                                        if (dir == "down" && scrollY > 140) onScrollBarsToggle(false)
+                                        else if (dir == "up" || scrollY < 50) onScrollBarsToggle(true)
+                                    }
+                                    "open_image_lightbox" -> {
+                                        val arr = obj.optJSONArray("images")
+                                        val imgs = buildList {
+                                            if (arr != null) {
+                                                for (i in 0 until arr.length()) {
+                                                    val u = arr.optString(i).trim()
+                                                    if (u.startsWith("http")) add(u)
+                                                }
+                                            }
+                                        }
+                                        val idx = obj.optInt("index", 0)
+                                        onOpenImageLightbox(imgs, idx)
+                                    }
+                                    "find_result" -> {
+                                        onFindResult(obj.optBoolean("found", false), obj.optString("query"))
+                                    }
+                                }
+                            }
+
+                            override fun onDisconnect(p: WebExtension.Port) {
+                                browserManager.tabManager.unregisterPort(tabId, p)
+                            }
+                        })
+                    }
+                },
+                GeckoRuntimeHost.TOOLKIT_NATIVE_APP,
+            )
+        }
     }
 
-    browserManager.tabManager.registerLiveWebView(tab.id, webView)
-    return webView
+    session.open(runtime)
+    browserManager.tabManager.registerLiveSession(tabId, session)
+
+    val savedState = browserManager.tabManager.getSavedSessionState(tabId)
+    if (savedState != null && !tab.isIncognito) {
+        runCatching { session.restoreState(savedState) }
+    } else if (BrowserUrlHandler.isSafeWebUrl(tab.url)) {
+        session.loadUri(tab.url)
+    }
+    return session
 }
 
-private fun applyDynamicWebViewSettings(
-    webView: WebView,
-    tab: BrowserTab,
-    browserManager: BrowserManager,
-    isDarkUi: Boolean,
-) {
-    val cfg = browserManager.settings.state.value
-    val s = webView.settings
-    val targetUa = if (tab.isDesktopMode) DESKTOP_USER_AGENT else BrowserDownloadManager.DEFAULT_MOBILE_UA
-    if (s.userAgentString != targetUa) {
-        s.userAgentString = targetUa
+private fun parseReaderArticleJson(obj: JSONObject): WebReaderArticle? {
+    val title = obj.optString("title").trim()
+    val url = obj.optString("url").trim()
+    val blocksArr = obj.optJSONArray("blocks")
+    val blocks = buildList {
+        if (blocksArr != null) {
+            for (i in 0 until blocksArr.length()) {
+                val b = blocksArr.optJSONObject(i) ?: continue
+                val kind = b.optString("kind", "paragraph")
+                val text = b.optString("text").trim()
+                val imgUrl = b.optString("url").trim()
+                if (kind == "image" && imgUrl.startsWith("http")) {
+                    add(ReaderBlock(kind = "image", text = text, url = imgUrl))
+                } else if (text.isNotBlank()) {
+                    add(ReaderBlock(kind = kind, text = text))
+                }
+            }
+        }
     }
-    if (s.textZoom != cfg.fontSizePercent) {
-        s.textZoom = cfg.fontSizePercent.coerceIn(75, 150)
+    if (blocks.isEmpty()) return null
+    val imagesArr = obj.optJSONArray("images")
+    val images = buildList {
+        if (imagesArr != null) {
+            for (i in 0 until imagesArr.length()) {
+                val u = imagesArr.optString(i).trim()
+                if (u.startsWith("http")) add(u)
+            }
+        }
     }
-    val wantDark = cfg.forceWebDarkMode || isDarkUi
-    if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-        runCatching { WebSettingsCompat.setAlgorithmicDarkeningAllowed(s, wantDark) }
-    }
-    browserManager.privacyManager.applyCookiePolicy(
-        webView = webView,
-        isIncognito = tab.isIncognito,
-        blockThirdPartyCookies = cfg.blockThirdPartyCookies,
+    return WebReaderArticle(
+        url = url,
+        title = title.ifBlank { "网页正文" },
+        author = obj.optString("author").trim(),
+        publishedTime = obj.optString("publishedTime").trim(),
+        siteName = obj.optString("siteName").trim(),
+        leadImageUrl = obj.optString("leadImageUrl").trim(),
+        paragraphs = blocks.filter { it.kind != "image" }.map { it.text },
+        blocks = blocks,
+        images = images,
     )
-}
-
-private fun decodeJsJsonString(raw: String?): String {
-    if (raw.isNullOrBlank() || raw == "null") return ""
-    val unquoted = if (raw.length >= 2 && raw.startsWith("\"") && raw.endsWith("\"")) {
-        raw.substring(1, raw.length - 1)
-    } else raw
-    return unquoted
-        .replace("\\u003C", "<")
-        .replace("\\u003c", "<")
-        .replace("\\u003E", ">")
-        .replace("\\u003e", ">")
-        .replace("\\n", "\n")
-        .replace("\\t", "\t")
-        .replace("\\\"", "\"")
-        .replace("\\\\", "\\")
 }

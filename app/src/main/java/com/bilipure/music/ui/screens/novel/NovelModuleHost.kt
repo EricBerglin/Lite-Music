@@ -72,7 +72,7 @@ fun NovelModuleHost(
 ) {
     val context = LocalContext.current
     var currentDest by remember { mutableStateOf<NovelNavDestination>(NovelNavDestination.Home) }
-    var lastHomeChannel by remember { mutableIntStateOf(1) }
+    var lastHomeChannel by remember { mutableIntStateOf(0) }
 
     fun openAnyBookReader(book: NovelBook, srcId: String, chOrPageIdx: Int, charOffset: Int, returnTo: NovelNavDestination) {
         currentDest = if (book.localFormat.equals("PDF", ignoreCase = true) || book.localFilePath.endsWith(".pdf", ignoreCase = true)) {
@@ -108,7 +108,7 @@ fun NovelModuleHost(
             }
         } else if (summary.duplicateCount > 0) {
             Toast.makeText(context, "该电子书已在书架中", Toast.LENGTH_SHORT).show()
-            lastHomeChannel = 0
+            lastHomeChannel = 1
             currentDest = NovelNavDestination.Home
         } else {
             val err = summary.unsupportedFiles.firstOrNull() ?: summary.errors.firstOrNull() ?: "暂不支持打开此文件"
@@ -116,9 +116,30 @@ fun NovelModuleHost(
         }
     }
 
+    val reducedMotion = com.bilipure.music.ui.theme.LocalReducedMotion.current
+    fun novelDepth(d: NovelNavDestination): Int = when (d) {
+        NovelNavDestination.Home -> 0
+        NovelNavDestination.Search, NovelNavDestination.EbookSearch, NovelNavDestination.EbookSourceManage -> 1
+        is NovelNavDestination.Detail, is NovelNavDestination.EbookDetail -> 2
+        is NovelNavDestination.Reader, is NovelNavDestination.PdfReader -> 3
+    }
+
     AnimatedContent(
         targetState = currentDest,
-        transitionSpec = { fadeIn() togetherWith fadeOut() },
+        transitionSpec = {
+            val fromD = novelDepth(initialState)
+            val toD = novelDepth(targetState)
+            val kind = when {
+                fromD == 0 && (targetState is NovelNavDestination.Search || targetState is NovelNavDestination.EbookSearch) ->
+                    com.bilipure.music.ui.theme.NavMotionKind.MODAL_OPEN
+                toD == 0 && (initialState is NovelNavDestination.Search || initialState is NovelNavDestination.EbookSearch) ->
+                    com.bilipure.music.ui.theme.NavMotionKind.MODAL_CLOSE
+                toD > fromD -> com.bilipure.music.ui.theme.NavMotionKind.PUSH
+                toD < fromD -> com.bilipure.music.ui.theme.NavMotionKind.POP
+                else -> com.bilipure.music.ui.theme.NavMotionKind.REPLACE
+            }
+            com.bilipure.music.ui.theme.BiliPureMotion.pageTransitionSpec(kind, reducedMotion)
+        },
         label = "novel_ebook_module_nav",
     ) { dest ->
         when (dest) {
@@ -150,7 +171,7 @@ fun NovelModuleHost(
                 repository = ebookRepository,
                 onOpenDetail = { item -> currentDest = NovelNavDestination.EbookDetail(item, fromSearch = true) },
                 onBack = {
-                    lastHomeChannel = 4
+                    lastHomeChannel = 0
                     currentDest = NovelNavDestination.Home
                 },
             )
@@ -159,7 +180,7 @@ fun NovelModuleHost(
                 repository = ebookRepository,
                 onOpenInAppBrowser = onOpenInAppBrowser,
                 onBack = {
-                    lastHomeChannel = 4
+                    lastHomeChannel = 0
                     currentDest = NovelNavDestination.Home
                 },
             )
@@ -184,7 +205,7 @@ fun NovelModuleHost(
                 },
                 onBack = {
                     currentDest = if (dest.fromSearch) NovelNavDestination.EbookSearch else {
-                        lastHomeChannel = 4
+                        lastHomeChannel = 1
                         NovelNavDestination.Home
                     }
                 },

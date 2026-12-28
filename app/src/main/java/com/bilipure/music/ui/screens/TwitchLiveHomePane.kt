@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.Favorite
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.History
@@ -79,8 +78,11 @@ import com.bilipure.music.core.live.LiveRepository
 import com.bilipure.music.core.live.LiveRoom
 import com.bilipure.music.core.live.LiveRoomStatus
 import com.bilipure.music.core.live.twitch.TWITCH_BRAND_COLOR_HEX
+import com.bilipure.music.core.live.twitch.TwitchAccountProfile
 import com.bilipure.music.core.live.twitch.TwitchApiException
+import com.bilipure.music.core.live.twitch.TwitchAuthManager
 import com.bilipure.music.core.live.twitch.TwitchCategoryMapper
+import com.bilipure.music.core.live.twitch.TwitchFollowedChannel
 import com.bilipure.music.core.live.twitch.TwitchGameItem
 import com.bilipure.music.core.live.twitch.TwitchLanguageFilter
 import com.bilipure.music.core.live.twitch.TwitchPlaybackAdapter
@@ -88,6 +90,8 @@ import com.bilipure.music.core.live.twitch.TwitchProvider
 import com.bilipure.music.core.storage.AppPreferences
 import com.bilipure.music.ui.components.LiveRoomCard
 import com.bilipure.music.ui.components.LiveRoomSkeletonCard
+import com.bilipure.music.ui.components.formatLivePopularity
+import com.bilipure.music.ui.screens.ebook.CustomTabsHelper
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -129,13 +133,24 @@ class TwitchHomeUiCache {
  * - Uses Twitch brand color #9146FF locally without changing MikuMiku's global theme
  * - Completely isolated from Bilibili Live (network, cache, pagination, errors, follows)
  */
+private enum class TwitchFollowSubTab(val label: String) {
+    ALL_FOLLOWED("全部关注"),
+    LIVE_FOLLOWED("正在直播"),
+    LOCAL_FAVORITES("本地收藏"),
+    HISTORY("历史"),
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TwitchLiveHomePane(
     twitchRepository: LiveRepository,
     twitchProvider: TwitchProvider,
+    twitchAuthManager: TwitchAuthManager? = null,
     preferences: AppPreferences,
     uiCache: TwitchHomeUiCache,
+    openFollowingSignal: Int = 0,
+    showAccountDialogExternal: Boolean = false,
+    onDismissAccountDialogExternal: () -> Unit = {},
     onOpenRoom: (LiveRoom) -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
@@ -145,11 +160,14 @@ fun TwitchLiveHomePane(
     val twitchPurple = Color(TWITCH_BRAND_COLOR_HEX)
 
     val workerUrl by preferences.twitchWorkerBaseUrl.collectAsState()
-    val savedLangId by preferences.twitchLanguageFilter.collectAsState()
-    val languageFilter = remember(savedLangId) { TwitchLanguageFilter.fromId(savedLangId) }
+    val languageFilter = TwitchLanguageFilter.ALL
 
     val followedAnchors by twitchRepository.followedAnchors.collectAsState()
     val watchHistory by twitchRepository.watchHistory.collectAsState()
+    val twitchAccount by (twitchAuthManager?.account ?: remember { kotlinx.coroutines.flow.MutableStateFlow<TwitchAccountProfile?>(null) }).collectAsState()
+    val officialFollowed by (twitchAuthManager?.followedChannels ?: remember { kotlinx.coroutines.flow.MutableStateFlow<List<TwitchFollowedChannel>>(emptyList()) }).collectAsState()
+    val isSyncingOfficialFollows by (twitchAuthManager?.isSyncingFollows ?: remember { kotlinx.coroutines.flow.MutableStateFlow(false) }).collectAsState()
+    val authErrorMsg by (twitchAuthManager?.authError ?: remember { kotlinx.coroutines.flow.MutableStateFlow<String?>(null) }).collectAsState()
 
     var selection by remember { mutableStateOf(uiCache.selection) }
     var topGames by remember { mutableStateOf(uiCache.games) }
@@ -163,7 +181,7 @@ fun TwitchLiveHomePane(
     var showMoreGamesSheet by remember { mutableStateOf(false) }
     var showWorkerConfigDialog by remember { mutableStateOf(false) }
     var showDirectChannelDialog by remember { mutableStateOf(false) }
-    var showHistoryMode by remember { mutableStateOf(false) }
+    var followSubTab by remember { mutableStateOf(TwitchFollowSubTab.ALL_FOLLOWED) }
     val pageMap = remember { mutableStateMapOf<String, Int>().apply { putAll(uiCache.pageByKey) } }
 
     val gridState = rememberLazyGridState()
@@ -203,6 +221,9 @@ fun TwitchLiveHomePane(
                 twitchRepository.ensureLocalLoaded()
                 if (twitchProvider.apiService.isConfigured) {
                     runCatching { twitchRepository.refreshFollowedAnchorStatuses() }
+                }
+                if (twitchAuthManager != null && twitchAuthManager.account.value != null) {
+                    twitchAuthManager.syncFollowedChannels()
                 }
                 if (reqId == requestSeq) isLoading = false
             }
@@ -279,6 +300,18 @@ fun TwitchLiveHomePane(
         }
     }
 
+    LaunchedEffect(Unit) {
+        twitchAuthManager?.ensureLoaded()
+        // Delayed idle-time WebView kernel prewarm (zero stream/ad traffic, never blocks first paint!)
+        com.bilipure.music.core.live.twitch.TwitchWebViewPool.scheduleIdlePrewarm(context, delayMs = 1_800L)
+    }
+
+    LaunchedEffect(openFollowingSignal) {
+        if (openFollowingSignal > 0) {
+            loadTab(TwitchTabSelection.Following, languageFilter, forceRefresh = true)
+        }
+    }
+
     LaunchedEffect(workerUrl, languageFilter) {
         twitchRepository.ensureLocalLoaded()
         twitchProvider.activeLanguageFilter = languageFilter
@@ -350,7 +383,7 @@ fun TwitchLiveHomePane(
             // 更多分类 button
             Box(
                 modifier = Modifier
-                    .padding(end = 6.dp)
+                    .padding(end = 10.dp)
                     .size(30.dp)
                     .clip(CircleShape)
                     .background(palette.bgElevated)
@@ -367,59 +400,6 @@ fun TwitchLiveHomePane(
             ) {
                 Icon(Icons.Outlined.GridView, contentDescription = "更多分类", tint = palette.textSecondary, modifier = Modifier.size(16.dp))
             }
-
-            // Worker endpoint setup button
-            Box(
-                modifier = Modifier
-                    .padding(end = 10.dp)
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(if (workerUrl.isNotBlank()) twitchPurple.copy(alpha = 0.14f) else palette.bgElevated)
-                    .clickable { showWorkerConfigDialog = true },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    Icons.Outlined.Dns,
-                    contentDescription = "配置 Twitch 服务地址",
-                    tint = if (workerUrl.isNotBlank()) twitchPurple else palette.textSecondary,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
-
-        // 2. Language Filter Row: 全部 | 中文 | 英文 | 日文 | 韩文 | 其他
-        if (selection != TwitchTabSelection.Following) {
-            LazyRow(
-                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                contentPadding = PaddingValues(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                items(TwitchLanguageFilter.entries, key = { it.id }) { lang ->
-                    val active = lang == languageFilter
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(if (active) twitchPurple else Color.Transparent)
-                            .border(
-                                width = 0.6.dp,
-                                color = if (active) twitchPurple else palette.divider,
-                                shape = RoundedCornerShape(8.dp),
-                            )
-                            .clickable {
-                                preferences.setTwitchLanguageFilter(lang.id)
-                                loadTab(selection, lang, forceRefresh = false)
-                            }
-                            .padding(horizontal = 9.dp, vertical = 3.dp),
-                    ) {
-                        Text(
-                            text = lang.labelZh,
-                            fontSize = 11.2.sp,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                            color = if (active) Color.White else palette.textMuted,
-                        )
-                    }
-                }
-            }
         }
 
         HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
@@ -427,12 +407,43 @@ fun TwitchLiveHomePane(
         // 3. Content Body
         if (selection == TwitchTabSelection.Following) {
             TwitchFollowingPane(
+                account = twitchAccount,
+                officialFollowed = officialFollowed,
+                isSyncingOfficial = isSyncingOfficialFollows,
+                authErrorMsg = authErrorMsg,
                 followedAnchors = followedAnchors,
                 watchHistory = watchHistory,
-                showHistory = showHistoryMode,
-                isRefreshing = isLoading,
-                onToggleShowHistory = { showHistoryMode = it },
+                activeSubTab = followSubTab,
+                isRefreshing = isLoading || isSyncingOfficialFollows,
+                onSelectSubTab = { followSubTab = it },
                 onRefreshStatus = { loadTab(TwitchTabSelection.Following, languageFilter, forceRefresh = true) },
+                onStartTwitchLogin = {
+                    val url = twitchAuthManager?.buildOAuthStartUrl(forceVerify = false)
+                    if (!url.isNullOrBlank()) CustomTabsHelper.openUrl(context, url)
+                },
+                onOpenOfficialFollowed = { ch ->
+                    onOpenRoom(
+                        LiveRoom(
+                            platform = LivePlatform.TWITCH,
+                            roomId = ch.broadcasterLogin,
+                            channelLogin = ch.broadcasterLogin,
+                            title = ch.liveTitle.ifBlank { ch.broadcasterName },
+                            coverUrl = ch.thumbnailUrl,
+                            anchorName = ch.broadcasterName,
+                            anchorAvatar = ch.avatarUrl,
+                            anchorUid = ch.broadcasterId.toLongOrNull() ?: 0L,
+                            areaId = ch.gameId,
+                            areaName = ch.gameName,
+                            popularity = ch.viewerCount,
+                            viewerCount = ch.viewerCount,
+                            language = ch.language,
+                            status = if (ch.isLive) LiveRoomStatus.LIVE else LiveRoomStatus.OFFLINE,
+                        )
+                    )
+                },
+                onOpenOfficialChannelManage = { login ->
+                    CustomTabsHelper.openUrl(context, TwitchPlaybackAdapter.officialChannelUrl(login))
+                },
                 onOpenAnchor = { anchor ->
                     onOpenRoom(
                         LiveRoom(
@@ -683,6 +694,99 @@ fun TwitchLiveHomePane(
         )
     }
 
+    // Twitch Account Management Dialog (我的关注 / 同步关注 / 账号信息 / 切换账号 / 退出登录)
+    if (showAccountDialogExternal && twitchAuthManager != null) {
+        val acc = twitchAccount
+        AlertDialog(
+            onDismissRequest = onDismissAccountDialogExternal,
+            containerColor = palette.bgSurface,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    if (acc != null && acc.profileImageUrl.isNotBlank()) {
+                        AsyncImage(
+                            model = acc.profileImageUrl,
+                            contentDescription = acc.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.size(36.dp).clip(CircleShape),
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = acc?.displayName ?: "Twitch 账号",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 16.sp,
+                            color = palette.textPrimary,
+                        )
+                        if (acc != null) {
+                            Text(
+                                text = "@${acc.login} · ID ${acc.userId}",
+                                fontSize = 11.5.sp,
+                                color = palette.textMuted,
+                            )
+                        }
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (acc != null) {
+                        val liveCount = officialFollowed.count { it.isLive }
+                        Text(
+                            text = "已同步 ${officialFollowed.size} 位 Twitch 官方关注主播（其中 $liveCount 位正在直播）。授权范围仅限最小权限 user:read:follows。",
+                            fontSize = 12.sp,
+                            color = palette.textSecondary,
+                        )
+                        Text(
+                            text = "说明：OAuth API 登录与内置播放器网页登录相互独立，不会向播放器 Cookie 注入令牌。若需在官方频道新增或取消关注，可在关注页跳转官方频道操作后回来同步。",
+                            fontSize = 11.2.sp,
+                            color = palette.textMuted,
+                        )
+                        HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
+                        AccountActionRow("我的关注（查看已同步列表）", twitchPurple) {
+                            onDismissAccountDialogExternal()
+                            followSubTab = TwitchFollowSubTab.ALL_FOLLOWED
+                            loadTab(TwitchTabSelection.Following, languageFilter, forceRefresh = false)
+                        }
+                        AccountActionRow(
+                            if (isSyncingOfficialFollows) "正在同步关注…" else "立即同步官方关注",
+                            twitchPurple,
+                        ) {
+                            scope.launch {
+                                twitchAuthManager.syncFollowedChannels()
+                                    .onSuccess { list ->
+                                        Toast.makeText(context, "同步成功，共 ${list.size} 位关注主播", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .onFailure { err ->
+                                        Toast.makeText(context, err.message ?: "同步失败", Toast.LENGTH_LONG).show()
+                                    }
+                            }
+                        }
+                        AccountActionRow("切换 Twitch 账号", palette.textPrimary) {
+                            onDismissAccountDialogExternal()
+                            val url = twitchAuthManager.buildOAuthStartUrl(forceVerify = true)
+                            CustomTabsHelper.openUrl(context, url)
+                        }
+                        AccountActionRow("退出 Twitch 登录", palette.danger) {
+                            onDismissAccountDialogExternal()
+                            scope.launch {
+                                twitchAuthManager.signOut()
+                                Toast.makeText(context, "已退出 Twitch 登录，保留游客模式与本地收藏", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismissAccountDialogExternal) {
+                    Text("关闭", color = palette.textSecondary)
+                }
+            },
+        )
+    }
+
     // Direct Channel Name Entry (works even before Worker is deployed — opens official Twitch mobile web!)
     if (showDirectChannelDialog) {
         var channelInput by remember { mutableStateOf("") }
@@ -727,13 +831,36 @@ fun TwitchLiveHomePane(
 }
 
 @Composable
+private fun AccountActionRow(label: String, textColor: Color, onClick: () -> Unit) {
+    val palette = LocalBiliPurePalette.current
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(palette.bgElevated)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Text(text = label, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = textColor)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 private fun TwitchFollowingPane(
+    account: TwitchAccountProfile?,
+    officialFollowed: List<TwitchFollowedChannel>,
+    isSyncingOfficial: Boolean,
+    authErrorMsg: String?,
     followedAnchors: List<LiveFollowedAnchor>,
     watchHistory: List<com.bilipure.music.core.live.LiveHistoryEntry>,
-    showHistory: Boolean,
+    activeSubTab: TwitchFollowSubTab,
     isRefreshing: Boolean,
-    onToggleShowHistory: (Boolean) -> Unit,
+    onSelectSubTab: (TwitchFollowSubTab) -> Unit,
     onRefreshStatus: () -> Unit,
+    onStartTwitchLogin: () -> Unit,
+    onOpenOfficialFollowed: (TwitchFollowedChannel) -> Unit,
+    onOpenOfficialChannelManage: (String) -> Unit,
     onOpenAnchor: (LiveFollowedAnchor) -> Unit,
     onUnfollow: (String) -> Unit,
     onClearHistory: () -> Unit,
@@ -741,7 +868,10 @@ private fun TwitchFollowingPane(
 ) {
     val palette = LocalBiliPurePalette.current
     val twitchPurple = Color(TWITCH_BRAND_COLOR_HEX)
-    val sortedFollows = remember(followedAnchors) {
+    val pullState = rememberPullToRefreshState()
+
+    val liveOfficialFollowed = remember(officialFollowed) { officialFollowed.filter { it.isLive } }
+    val sortedLocalFollows = remember(followedAnchors) {
         followedAnchors.sortedWith(
             compareBy<LiveFollowedAnchor> { if (it.lastLiveStatus.isLive) 0 else 1 }
                 .thenByDescending { it.lastWatchedAtMs }
@@ -750,20 +880,50 @@ private fun TwitchFollowingPane(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Following Sub-Tabs: 全部关注 | 正在直播 | 本地收藏 | 历史
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FollowModeChip("本地关注 (${sortedFollows.size})", !showHistory, twitchPurple) { onToggleShowHistory(false) }
-                FollowModeChip("观看历史 (${watchHistory.size})", showHistory, twitchPurple) { onToggleShowHistory(true) }
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                item {
+                    FollowModeChip(
+                        label = "全部关注${if (account != null) " (${officialFollowed.size})" else ""}",
+                        active = activeSubTab == TwitchFollowSubTab.ALL_FOLLOWED,
+                        accent = twitchPurple,
+                    ) { onSelectSubTab(TwitchFollowSubTab.ALL_FOLLOWED) }
+                }
+                item {
+                    FollowModeChip(
+                        label = "正在直播${if (account != null) " (${liveOfficialFollowed.size})" else ""}",
+                        active = activeSubTab == TwitchFollowSubTab.LIVE_FOLLOWED,
+                        accent = twitchPurple,
+                    ) { onSelectSubTab(TwitchFollowSubTab.LIVE_FOLLOWED) }
+                }
+                item {
+                    FollowModeChip(
+                        label = "本地收藏 (${sortedLocalFollows.size})",
+                        active = activeSubTab == TwitchFollowSubTab.LOCAL_FAVORITES,
+                        accent = twitchPurple,
+                    ) { onSelectSubTab(TwitchFollowSubTab.LOCAL_FAVORITES) }
+                }
+                item {
+                    FollowModeChip(
+                        label = "历史 (${watchHistory.size})",
+                        active = activeSubTab == TwitchFollowSubTab.HISTORY,
+                        accent = twitchPurple,
+                    ) { onSelectSubTab(TwitchFollowSubTab.HISTORY) }
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (!showHistory) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(start = 6.dp)) {
+                if (activeSubTab != TwitchFollowSubTab.HISTORY) {
                     Icon(
                         Icons.Outlined.Refresh,
-                        contentDescription = "刷新开播状态",
+                        contentDescription = "刷新关注状态",
                         tint = twitchPurple,
                         modifier = Modifier.size(20.dp).clickable(onClick = onRefreshStatus),
                     )
@@ -778,124 +938,300 @@ private fun TwitchFollowingPane(
             }
         }
 
-        if (!showHistory) {
-            if (sortedFollows.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Icon(Icons.Outlined.Favorite, contentDescription = null, tint = twitchPurple.copy(alpha = 0.6f), modifier = Modifier.size(30.dp))
-                        Text("暂无本地关注的 Twitch 主播（无需登录即可关注）", fontSize = 13.sp, color = palette.textMuted)
-                        TextButton(onClick = onOpenDirectChannel) {
-                            Text("输入主播名直达直播间", color = twitchPurple, fontWeight = FontWeight.SemiBold)
-                        }
-                    }
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(sortedFollows, key = { it.globalId }) { anchor ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(palette.bgSurface)
-                                .border(0.6.dp, palette.divider, RoundedCornerShape(14.dp))
-                                .clickable { onOpenAnchor(anchor) }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .background(twitchPurple.copy(alpha = 0.14f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                if (anchor.anchorAvatar.isNotBlank()) {
-                                    AsyncImage(
-                                        model = anchor.anchorAvatar,
-                                        contentDescription = anchor.anchorName,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize().clip(CircleShape),
-                                    )
-                                } else {
-                                    Text(anchor.anchorName.take(1).uppercase(), fontWeight = FontWeight.Bold, color = twitchPurple)
-                                }
-                            }
-                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(anchor.anchorName, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, maxLines = 1)
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(5.dp))
-                                            .background(if (anchor.lastLiveStatus.isLive) twitchPurple else palette.bgElevated)
-                                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                                    ) {
-                                        Text(
-                                            text = if (anchor.lastLiveStatus.isLive) "直播中" else "未开播",
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (anchor.lastLiveStatus.isLive) Color.White else palette.textMuted,
-                                        )
-                                    }
-                                }
+        if (!authErrorMsg.isNullOrBlank() && (activeSubTab == TwitchFollowSubTab.ALL_FOLLOWED || activeSubTab == TwitchFollowSubTab.LIVE_FOLLOWED)) {
+            Text(
+                text = authErrorMsg,
+                fontSize = 11.5.sp,
+                color = palette.danger,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 2.dp),
+            )
+        }
+
+        PullToRefreshBox(
+            isRefreshing = isRefreshing,
+            onRefresh = onRefreshStatus,
+            state = pullState,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            when (activeSubTab) {
+                TwitchFollowSubTab.ALL_FOLLOWED, TwitchFollowSubTab.LIVE_FOLLOWED -> {
+                    if (account == null) {
+                        Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Icon(Icons.Outlined.CloudSync, contentDescription = null, tint = twitchPurple, modifier = Modifier.size(34.dp))
+                                Text("登录 Twitch 同步你的官方关注主播", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
                                 Text(
-                                    text = anchor.lastTitle.ifBlank { anchor.areaName.ifBlank { anchor.roomId } },
+                                    text = "通过 Twitch 官方 OAuth 授权（仅申请 user:read:follows），可自动分页拉取全部关注主播与实时开播状态；不登录也可继续使用「本地收藏」。",
                                     fontSize = 12.sp,
                                     color = palette.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
                                 )
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Button(
+                                        onClick = onStartTwitchLogin,
+                                        colors = ButtonDefaults.buttonColors(containerColor = twitchPurple, contentColor = Color.White),
+                                    ) { Text("登录 Twitch") }
+                                    TextButton(onClick = { onSelectSubTab(TwitchFollowSubTab.LOCAL_FAVORITES) }) {
+                                        Text("查看本地收藏", color = twitchPurple)
+                                    }
+                                }
                             }
-                            TextButton(onClick = { onUnfollow(anchor.globalId) }) {
-                                Text("取关", fontSize = 11.5.sp, color = palette.textMuted)
+                        }
+                    } else if (activeSubTab == TwitchFollowSubTab.LIVE_FOLLOWED) {
+                        if (liveOfficialFollowed.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = if (isSyncingOfficial) "正在同步关注主播的开播状态…" else "你关注的 Twitch 主播当前均未开播",
+                                        fontSize = 13.sp,
+                                        color = palette.textMuted,
+                                    )
+                                    TextButton(onClick = onRefreshStatus) {
+                                        Text("刷新状态", color = twitchPurple)
+                                    }
+                                }
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                items(liveOfficialFollowed, key = { it.broadcasterId }) { ch ->
+                                    LiveRoomCard(
+                                        room = LiveRoom(
+                                            platform = LivePlatform.TWITCH,
+                                            roomId = ch.broadcasterLogin,
+                                            channelLogin = ch.broadcasterLogin,
+                                            title = ch.liveTitle.ifBlank { ch.broadcasterName },
+                                            coverUrl = ch.thumbnailUrl,
+                                            anchorName = ch.broadcasterName,
+                                            anchorAvatar = ch.avatarUrl,
+                                            anchorUid = ch.broadcasterId.toLongOrNull() ?: 0L,
+                                            areaId = ch.gameId,
+                                            areaName = ch.gameName,
+                                            popularity = ch.viewerCount,
+                                            viewerCount = ch.viewerCount,
+                                            language = ch.language,
+                                            status = LiveRoomStatus.LIVE,
+                                        ),
+                                        onClick = { onOpenOfficialFollowed(ch) },
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        if (officialFollowed.isEmpty()) {
+                            Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = if (isSyncingOfficial) "正在同步你的 Twitch 关注列表…" else "你的 Twitch 账号暂无关注主播",
+                                        fontSize = 13.sp,
+                                        color = palette.textMuted,
+                                    )
+                                    TextButton(onClick = onRefreshStatus) {
+                                        Text("重新同步", color = twitchPurple)
+                                    }
+                                }
+                            }
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(officialFollowed, key = { it.broadcasterId }) { ch ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(palette.bgSurface)
+                                            .border(0.6.dp, palette.divider, RoundedCornerShape(14.dp))
+                                            .clickable { onOpenOfficialFollowed(ch) }
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .clip(CircleShape)
+                                                .background(twitchPurple.copy(alpha = 0.14f)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (ch.avatarUrl.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = ch.avatarUrl,
+                                                    contentDescription = ch.broadcasterName,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                                )
+                                            } else {
+                                                Text(ch.broadcasterName.take(1).uppercase(), fontWeight = FontWeight.Bold, color = twitchPurple)
+                                            }
+                                        }
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Text(ch.broadcasterName, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, maxLines = 1)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(5.dp))
+                                                        .background(if (ch.isLive) twitchPurple else palette.bgElevated)
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                                ) {
+                                                    Text(
+                                                        text = if (ch.isLive) "直播中 · ${formatLivePopularity(ch.viewerCount)}" else "未开播",
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (ch.isLive) Color.White else palette.textMuted,
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = if (ch.isLive) {
+                                                    listOf(ch.gameName, ch.liveTitle).filter { it.isNotBlank() }.joinToString(" · ")
+                                                } else {
+                                                    "@${ch.broadcasterLogin} · 官方关注"
+                                                },
+                                                fontSize = 12.sp,
+                                                color = palette.textSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        TextButton(onClick = { onOpenOfficialChannelManage(ch.broadcasterLogin) }) {
+                                            Text("管理", fontSize = 11.5.sp, color = palette.textMuted)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
-            }
-        } else {
-            if (watchHistory.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("暂无 Twitch 观看记录", fontSize = 13.5.sp, color = palette.textMuted)
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(watchHistory, key = { it.globalId }) { h ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(palette.bgSurface)
-                                .clickable {
-                                    onOpenAnchor(
-                                        LiveFollowedAnchor(
-                                            globalId = h.globalId,
-                                            platform = LivePlatform.TWITCH,
-                                            anchorUid = h.anchorUid,
-                                            roomId = h.roomId,
-                                            anchorName = h.anchorName,
-                                            anchorAvatar = h.anchorAvatar,
-                                            lastTitle = h.title,
-                                            areaName = h.areaName,
-                                        )
-                                    )
+
+                TwitchFollowSubTab.LOCAL_FAVORITES -> {
+                    if (sortedLocalFollows.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Icon(Icons.Outlined.Favorite, contentDescription = null, tint = twitchPurple.copy(alpha = 0.6f), modifier = Modifier.size(30.dp))
+                                Text("暂无本地收藏的 Twitch 主播（仅保存在本机，与官方关注独立）", fontSize = 13.sp, color = palette.textMuted)
+                                TextButton(onClick = onOpenDirectChannel) {
+                                    Text("输入主播名直达直播间", color = twitchPurple, fontWeight = FontWeight.SemiBold)
                                 }
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(Icons.Outlined.History, contentDescription = null, tint = twitchPurple, modifier = Modifier.size(18.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(h.anchorName, fontSize = 13.8.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
-                                Text(h.title.ifBlank { h.areaName }, fontSize = 12.sp, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            items(sortedLocalFollows, key = { it.globalId }) { anchor ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(palette.bgSurface)
+                                        .border(0.6.dp, palette.divider, RoundedCornerShape(14.dp))
+                                        .clickable { onOpenAnchor(anchor) }
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(twitchPurple.copy(alpha = 0.14f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (anchor.anchorAvatar.isNotBlank()) {
+                                            AsyncImage(
+                                                model = anchor.anchorAvatar,
+                                                contentDescription = anchor.anchorName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                            )
+                                        } else {
+                                            Text(anchor.anchorName.take(1).uppercase(), fontWeight = FontWeight.Bold, color = twitchPurple)
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(anchor.anchorName, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary, maxLines = 1)
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .background(if (anchor.lastLiveStatus.isLive) twitchPurple else palette.bgElevated)
+                                                    .padding(horizontal = 5.dp, vertical = 1.dp),
+                                            ) {
+                                                Text(
+                                                    text = if (anchor.lastLiveStatus.isLive) "直播中" else "未开播",
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (anchor.lastLiveStatus.isLive) Color.White else palette.textMuted,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = anchor.lastTitle.ifBlank { anchor.areaName.ifBlank { anchor.roomId } },
+                                            fontSize = 12.sp,
+                                            color = palette.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    TextButton(onClick = { onUnfollow(anchor.globalId) }) {
+                                        Text("移除", fontSize = 11.5.sp, color = palette.textMuted)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                TwitchFollowSubTab.HISTORY -> {
+                    if (watchHistory.isEmpty()) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text("暂无 Twitch 观看记录", fontSize = 13.5.sp, color = palette.textMuted)
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            items(watchHistory, key = { it.globalId }) { h ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(palette.bgSurface)
+                                        .clickable {
+                                            onOpenAnchor(
+                                                LiveFollowedAnchor(
+                                                    globalId = h.globalId,
+                                                    platform = LivePlatform.TWITCH,
+                                                    anchorUid = h.anchorUid,
+                                                    roomId = h.roomId,
+                                                    anchorName = h.anchorName,
+                                                    anchorAvatar = h.anchorAvatar,
+                                                    lastTitle = h.title,
+                                                    areaName = h.areaName,
+                                                )
+                                            )
+                                        }
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Icon(Icons.Outlined.History, contentDescription = null, tint = twitchPurple, modifier = Modifier.size(18.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(h.anchorName, fontSize = 13.8.sp, fontWeight = FontWeight.SemiBold, color = palette.textPrimary)
+                                        Text(h.title.ifBlank { h.areaName }, fontSize = 12.sp, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                             }
                         }
                     }

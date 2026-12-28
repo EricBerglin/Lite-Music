@@ -1,13 +1,23 @@
 package com.bilipure.music.core.live
 
+import com.bilipure.music.core.live.twitch.InMemoryTwitchSessionStorage
 import com.bilipure.music.core.live.twitch.TwitchApiException
 import com.bilipure.music.core.live.twitch.TwitchApiService
+import com.bilipure.music.core.live.twitch.TwitchAudioPreference
+import com.bilipure.music.core.live.twitch.TwitchAuthManager
+import com.bilipure.music.core.live.twitch.TwitchAuthUrlValidator
 import com.bilipure.music.core.live.twitch.TwitchCategoryMapper
 import com.bilipure.music.core.live.twitch.TwitchChatClient
+import com.bilipure.music.core.live.twitch.TwitchEmbedPlayState
+import com.bilipure.music.core.live.twitch.TwitchEmbedStartMode
 import com.bilipure.music.core.live.twitch.TwitchGameItem
 import com.bilipure.music.core.live.twitch.TwitchLanguageFilter
 import com.bilipure.music.core.live.twitch.TwitchPlaybackAdapter
+import com.bilipure.music.core.live.twitch.TwitchPlayerDiagnostics
 import com.bilipure.music.core.live.twitch.TwitchProvider
+import com.bilipure.music.core.live.twitch.TwitchQualityPreference
+import com.bilipure.music.core.live.twitch.TwitchRecoveryState
+import com.bilipure.music.core.live.twitch.TwitchStartupTimings
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,9 +42,22 @@ class TwitchLiveModuleTest {
         assertTrue(embed is LivePlaybackMode.OfficialEmbed)
         embed as LivePlaybackMode.OfficialEmbed
         assertEquals("shroud", embed.channelLogin)
-        assertEquals("https://custom-twitch.example.org/player?channel=shroud", embed.embedUrl)
+        assertEquals("https://custom-twitch.example.org/player?channel=shroud&autoplay=true&muted=true", embed.embedUrl)
         assertEquals("custom-twitch.example.org", embed.parentDomain)
         assertEquals("https://www.twitch.tv/shroud", embed.officialChannelUrl)
+
+        // Manual click compatibility mode (Scheme A: autoplay=false, muted=false)
+        val manualEmbed = TwitchPlaybackAdapter.resolvePlaybackMode(
+            channelLogin = "shroud",
+            workerBaseUrl = "",
+            webViewSupportsEmbed = true,
+            startMode = TwitchEmbedStartMode.MANUAL_CLICK,
+        )
+        assertTrue(manualEmbed is LivePlaybackMode.OfficialEmbed)
+        assertEquals(
+            "${TwitchApiService.DEFAULT_OFFICIAL_WORKER_URL}/player?channel=shroud&autoplay=false&muted=false",
+            (manualEmbed as LivePlaybackMode.OfficialEmbed).embedUrl,
+        )
 
         // Blank worker URL automatically uses built-in official HTTPS Worker URL -> OfficialEmbed!
         val defaultOfficial = TwitchPlaybackAdapter.resolvePlaybackMode(
@@ -44,9 +67,36 @@ class TwitchLiveModuleTest {
         )
         assertTrue(defaultOfficial is LivePlaybackMode.OfficialEmbed)
         assertEquals(
-            "${TwitchApiService.DEFAULT_OFFICIAL_WORKER_URL}/player?channel=shroud",
+            "${TwitchApiService.DEFAULT_OFFICIAL_WORKER_URL}/player?channel=shroud&autoplay=true&muted=true",
             (defaultOfficial as LivePlaybackMode.OfficialEmbed).embedUrl,
         )
+
+        // Quality preference query parameter encoding (SMOOTH_FIRST / HD_FIRST vs AUTO)
+        val smoothEmbed = TwitchPlaybackAdapter.resolvePlaybackMode(
+            channelLogin = "shroud",
+            qualityPreference = TwitchQualityPreference.SMOOTH_FIRST,
+        ) as LivePlaybackMode.OfficialEmbed
+        assertTrue(smoothEmbed.embedUrl.endsWith("&qpref=smooth"))
+
+        val hdEmbed = TwitchPlaybackAdapter.resolvePlaybackMode(
+            channelLogin = "shroud",
+            qualityPreference = TwitchQualityPreference.HD_FIRST,
+        ) as LivePlaybackMode.OfficialEmbed
+        assertTrue(hdEmbed.embedUrl.endsWith("&qpref=hd"))
+
+        val timingsSummary = TwitchStartupTimings(
+            t0ClickMs = 1000L,
+            t1PageAppearMs = 12L,
+            t2WebViewReadyMs = 8L,
+            t3PageLoadedMs = 950L,
+            t4SdkReadyMs = 2100L,
+            t6PlayingMs = 4200L,
+            t7FirstStatsMs = 4350L,
+            usedPrewarmedWebView = true,
+        ).formatSummary()
+        assertTrue(timingsSummary.contains("预热命中"))
+        assertTrue(timingsSummary.contains("T2=8ms"))
+        assertTrue(timingsSummary.contains("首帧T6=4200ms"))
 
         // Non-HTTPS or unsupported WebView falls back cleanly to OfficialWebPage — NEVER fakes an HLS URL!
         val fallbackHttp = TwitchPlaybackAdapter.resolvePlaybackMode(
@@ -368,5 +418,226 @@ class TwitchLiveModuleTest {
         val biliRooms = biliRepo.getRecommendedRooms(page = 1, forceRefresh = true)
         assertEquals(1, biliRooms.rooms.size)
         assertEquals("21496316", biliRooms.rooms[0].roomId)
+    }
+
+    @Test
+    fun authUrlValidator_allowsOnlyOfficialHttpsTwitchHosts() {
+        assertTrue(TwitchAuthUrlValidator.isTrustedTwitchAuthUrl("https://id.twitch.tv/oauth2/authorize?client_id=abc"))
+        assertTrue(TwitchAuthUrlValidator.isTrustedTwitchAuthUrl("https://www.twitch.tv/login"))
+        assertTrue(TwitchAuthUrlValidator.isTrustedTwitchAuthUrl("https://passport.twitch.tv/authorize"))
+        assertTrue(TwitchAuthUrlValidator.isTrustedTwitchAuthUrl("https://twitch.tv/shroud"))
+
+        assertFalse(TwitchAuthUrlValidator.isTrustedTwitchAuthUrl("http://id.twitch.tv/oauth2/authorize"))
+        assertFalse(TwitchAuthUrlValidator.isTrustedTwitchAuthUrl("https://evil-twitch.tv/login"))
+        assertFalse(TwitchAuthUrlValidator.isTrustedTwitchAuthUrl("https://twitch.tv.attacker.com/login"))
+        assertFalse(TwitchAuthUrlValidator.isTrustedTwitchAuthUrl("javascript:alert(1)"))
+        assertFalse(TwitchAuthUrlValidator.isTrustedTwitchAuthUrl(""))
+    }
+
+    @Test
+    fun audioPreferenceAndBalancedQuality_resolveUnmutedAndBalancedUrls() {
+        assertFalse(TwitchAudioPreference.REMEMBER_LAST.resolveInitialMuted(lastMuted = false))
+        assertTrue(TwitchAudioPreference.REMEMBER_LAST.resolveInitialMuted(lastMuted = true))
+        assertFalse(TwitchAudioPreference.ALWAYS_UNMUTED.resolveInitialMuted(lastMuted = true))
+        assertTrue(TwitchAudioPreference.ALWAYS_MUTED.resolveInitialMuted(lastMuted = false))
+
+        val balancedUnmuted = TwitchPlaybackAdapter.resolvePlaybackMode(
+            channelLogin = "shroud",
+            startMode = TwitchEmbedStartMode.MUTED_AUTOPLAY,
+            qualityPreference = TwitchQualityPreference.BALANCED,
+            initialMuted = false,
+        ) as LivePlaybackMode.OfficialEmbed
+        assertTrue(balancedUnmuted.embedUrl.contains("&autoplay=true&muted=false&qpref=balanced"))
+    }
+
+    @Test
+    fun twitchAuthManager_enforcesCsrfState_exchangesCode_syncsPaginatedFollows_refreshesAndSignsOut() = runBlocking {
+        val storage = InMemoryTwitchSessionStorage()
+        var fakeNow = 1_700_000_000_000L
+        val calls = mutableListOf<String>()
+        var refreshCalled = false
+        var revokeCalled = false
+
+        val authManager = TwitchAuthManager(
+            workerBaseUrlProvider = { "https://mikumiku-twitch-worker.mikumiku-live.workers.dev" },
+            storage = storage,
+            clockMs = { fakeNow },
+            httpCall = { method, url, headers, _ ->
+                calls += "$method $url"
+                when {
+                    url.endsWith("/api/twitch/oauth/exchange") -> 200 to """
+                        {
+                          "access_token": "tok_initial_secret_12345",
+                          "refresh_token": "ref_secret_99999",
+                          "expires_in": 3600,
+                          "scope": ["user:read:follows"],
+                          "user": {
+                            "id": "555",
+                            "login": "miku_user",
+                            "display_name": "MikuUser",
+                            "profile_image_url": "https://static-cdn.jtvnw.net/u/555.png"
+                          }
+                        }
+                    """.trimIndent()
+
+                    url.endsWith("/api/twitch/oauth/refresh") -> {
+                        refreshCalled = true
+                        200 to """
+                            {
+                              "access_token": "tok_refreshed_67890",
+                              "refresh_token": "ref_secret_new",
+                              "expires_in": 7200
+                            }
+                        """.trimIndent()
+                    }
+
+                    url.endsWith("/api/twitch/oauth/revoke") -> {
+                        revokeCalled = true
+                        200 to """{"ok":true}"""
+                    }
+
+                    url.contains("/api/twitch/me/followed-channels") && !url.contains("after=p2") -> {
+                        if (headers["Authorization"] == "Bearer tok_expired") {
+                            401 to """{"error":"TWITCH_USER_UNAUTHORIZED"}"""
+                        } else {
+                            200 to """
+                                {
+                                  "data": [
+                                    {"broadcaster_id": "10", "broadcaster_login": "offline_one", "broadcaster_name": "OfflineOne", "followed_at": "2026-01-01T00:00:00Z"},
+                                    {"broadcaster_id": "20", "broadcaster_login": "live_star", "broadcaster_name": "LiveStar", "followed_at": "2026-02-01T00:00:00Z"}
+                                  ],
+                                  "pagination": {"cursor": "p2"}
+                                }
+                            """.trimIndent()
+                        }
+                    }
+
+                    url.contains("/api/twitch/me/followed-channels") && url.contains("after=p2") -> 200 to """
+                        {
+                          "data": [
+                            {"broadcaster_id": "20", "broadcaster_login": "live_star", "broadcaster_name": "LiveStar"},
+                            {"broadcaster_id": "30", "broadcaster_login": "live_top", "broadcaster_name": "LiveTop"}
+                          ],
+                          "pagination": {}
+                        }
+                    """.trimIndent()
+
+                    url.contains("/api/twitch/me/followed-streams") -> 200 to """
+                        {
+                          "data": [
+                            {
+                              "user_id": "20",
+                              "user_login": "live_star",
+                              "title": "Speedrun Live",
+                              "game_id": "509658",
+                              "game_name": "Just Chatting",
+                              "viewer_count": 1200,
+                              "language": "zh",
+                              "thumbnail_url": "https://static-cdn.jtvnw.net/live_star-{width}x{height}.jpg",
+                              "profile_image_url": "https://static-cdn.jtvnw.net/avatar_20.png"
+                            },
+                            {
+                              "user_id": "30",
+                              "user_login": "live_top",
+                              "title": "Top Stream",
+                              "game_id": "21779",
+                              "game_name": "League of Legends",
+                              "viewer_count": 9800,
+                              "language": "en",
+                              "thumbnail_url": "https://static-cdn.jtvnw.net/live_top-{width}x{height}.jpg",
+                              "profile_image_url": "https://static-cdn.jtvnw.net/avatar_30.png"
+                            }
+                          ],
+                          "pagination": {}
+                        }
+                    """.trimIndent()
+
+                    url.contains("/api/twitch/users") -> 200 to """
+                        {
+                          "data": [
+                            {"id": "10", "profile_image_url": "https://static-cdn.jtvnw.net/avatar_10.png"}
+                          ]
+                        }
+                    """.trimIndent()
+
+                    else -> 404 to """{"error":"NOT_FOUND"}"""
+                }
+            },
+        )
+
+        val startUrl = authManager.buildOAuthStartUrl(forceVerify = false)
+        assertTrue(startUrl.startsWith("https://mikumiku-twitch-worker.mikumiku-live.workers.dev/api/twitch/oauth/start?state="))
+        val generatedState = startUrl.substringAfter("state=").substringBefore("&")
+
+        // Mismatched CSRF state MUST be rejected!
+        val badResult = authManager.completeAuthorizationCode("valid_auth_code_123", "wrong_state_value")
+        assertTrue(badResult.isFailure)
+        assertNull(authManager.account.value)
+
+        // Generate fresh state and complete valid exchange + paginated follow sync
+        val startUrl2 = authManager.buildOAuthStartUrl(forceVerify = true)
+        assertTrue(startUrl2.contains("force_verify=true"))
+        val validState = startUrl2.substringAfter("state=").substringBefore("&")
+        val okResult = authManager.completeAuthorizationCode("valid_auth_code_12345", validState)
+        assertTrue(okResult.isSuccess)
+        assertEquals("MikuUser", authManager.account.value?.displayName)
+
+        // Verify deduplication by broadcasterId (id=20 appeared on both pages) + live-first viewer sort!
+        val follows = authManager.followedChannels.value
+        assertEquals(3, follows.size)
+        assertEquals(listOf("30", "20", "10"), follows.map { it.broadcasterId })
+        assertTrue(follows[0].isLive)
+        assertTrue(follows[1].isLive)
+        assertFalse(follows[2].isLive)
+        assertEquals("https://static-cdn.jtvnw.net/avatar_10.png", follows[2].avatarUrl)
+
+        // Fast-forward clock past token expiration -> sync triggers automatic refresh!
+        fakeNow += 4_000_000L
+        val resync = authManager.syncFollowedChannels()
+        assertTrue(resync.isSuccess)
+        assertTrue(refreshCalled)
+        assertEquals("tok_refreshed_67890", storage.loadSession()?.accessToken)
+
+        // Sign out revokes token and clears session + cached follows
+        authManager.signOut()
+        assertTrue(revokeCalled)
+        assertNull(authManager.account.value)
+        assertTrue(authManager.followedChannels.value.isEmpty())
+        assertNull(storage.loadSession())
+    }
+
+    @Test
+    fun diagnosticsReport_formatsAllMetricsAndContainsZeroSecrets() {
+        val diag = TwitchPlayerDiagnostics(
+            state = TwitchEmbedPlayState.PLAYING,
+            recoveryState = TwitchRecoveryState.NORMAL,
+            isMuted = false,
+            viewportWidthPx = 1080,
+            viewportHeightPx = 608,
+            iframeWidthPx = 1080,
+            iframeHeightPx = 608,
+            workerPageVersion = 3,
+            videoResolution = "1280x720",
+            fps = 60,
+            playbackRateKbps = 4200,
+            bufferSizeSec = 3.6,
+            skippedFrames = 2,
+            codecs = "avc1,mp4a",
+            stutterCount = 1,
+            totalStutterMs = 2400L,
+            autoSwitchCount = 1,
+        )
+        val timings = TwitchStartupTimings(t0ClickMs = 1000L, t6PlayingMs = 1850L, usedPrewarmedWebView = true)
+        val report = diag.buildSanitizedReport("shroud", timings)
+        assertTrue(report.contains("1280x720"))
+        assertTrue(report.contains("60 FPS"))
+        assertTrue(report.contains("4200 kbps"))
+        assertTrue(report.contains("3.6s"))
+        assertTrue(report.contains("1850ms"))
+        assertTrue(report.contains("卡顿次数: 1"))
+        assertTrue(report.contains("v3"))
+        assertFalse(report.contains("Bearer"))
+        assertFalse(report.contains("Cookie"))
+        assertFalse(report.contains("client_secret"))
     }
 }

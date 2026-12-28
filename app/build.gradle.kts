@@ -102,8 +102,8 @@ android {
         applicationId = "com.bilipure.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.4.0"
+        versionCode = 6
+        versionName = "1.5.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("zh", "zh-rCN", "en")
@@ -248,7 +248,10 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.jsoup:jsoup:1.18.3")
     implementation("androidx.browser:browser:1.8.0")
+    // Dedicated Twitch live player WebView profile isolation (NOT used by general browser or Zhihu)
     implementation("androidx.webkit:webkit:1.12.1")
+    // Official Mozilla GeckoView 150 stable (arm64-v8a, Kotlin 2.3.20, zero Media3 conflict, MPL-2.0)
+    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:150.0.20260511200624")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-guava:1.10.2")
 
     // Image loading & Cover Palette Extraction
@@ -260,6 +263,8 @@ dependencies {
 
     // Persistent Battery-Friendly Background Content Reserve Preloading
     implementation("androidx.work:work-runtime-ktx:2.10.0")
+
+    implementation("androidx.documentfile:documentfile:1.0.1")
 
     // Unit Testing (includes Robolectric for real Android SQLite V4->V5 migration & query latency tests)
     testImplementation("junit:junit:4.13.2")

@@ -13,6 +13,11 @@ enum class LivePlatform(
     val displayName: String,
 ) {
     BILIBILI("bilibili", "哔哩哔哩"),
+    DOUYIN("douyin", "抖音"),
+    HUYA("huya", "虎牙"),
+    DOUYU("douyu", "斗鱼"),
+    ACFUN("acfun", "A站"),
+    YOUTUBE("youtube", "YouTube"),
     TWITCH("twitch", "Twitch");
 
     companion object {

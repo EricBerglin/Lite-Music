@@ -120,6 +120,10 @@ data class ArtistProfile(
     val avatarUrl: String,
     val sign: String = "",
     val tracks: List<Track> = emptyList(),
+    val isFollowed: Boolean = false,
+    val level: Int = 0,
+    val pendantUrl: String = "",
+    val officialType: Int = -1,
 )
 
 enum class PlayMode(val label: String) {
@@ -529,11 +533,10 @@ enum class ArticleTopicTab(
     ),
     STUDY(
         id = "study",
-        label = "学习笔记",
+        label = "学习专区",
         enLabel = "Study",
         biliCid = 41,
-        seedQueries = listOf("学习 笔记 干货总结", "英语 学习 经验分享", "效率 方法 自我提升", "知识 梳理 笔记"),
-        isMoreCategory = true,
+        seedQueries = listOf("考研复习", "英语学习", "高考数学", "学习方法", "编程入门", "读书笔记", "四六级备考", "自学教程"),
     ),
     AUTO_SPORTS(
         id = "auto_sports",
@@ -547,9 +550,11 @@ enum class ArticleTopicTab(
     val isThirdPartyOther: Boolean get() = this == OTHER
 
     companion object {
-        val primaryTabs: List<ArticleTopicTab> get() = entries.filterNot { it.isMoreCategory }
-        val biliPrimaryTabs: List<ArticleTopicTab> get() = entries.filter { !it.isMoreCategory && it != OTHER }
-        val moreTabs: List<ArticleTopicTab> get() = entries.filter { it.isMoreCategory }
+        // Keep legacy IDs for stored items and external feed classification.
+        val biliPrimaryTabs = listOf(ALL, DAILY, DYNAMICS, ACG, GAME, TECH, STUDY, MOVIES, FOOD)
+        val primaryTabs get() = biliPrimaryTabs
+        val biliAllTabs get() = biliPrimaryTabs
+        val moreTabs get() = emptyList<ArticleTopicTab>()
     }
 }
 
@@ -588,12 +593,30 @@ data class BiliArticleItem(
     val commentOid: Long = 0L,
     val commentType: Int = 12,
     val fullBodyText: String = "",
+    val dynamicBvid: String = "",
+    val videoDurationText: String = "",
+    val danmakuCount: Long = 0L,
+    val pubActionText: String = "",
+    val isSupplementalDynamic: Boolean = false,
 ) {
     val isDynamic: Boolean get() = dynamicId.isNotBlank()
+    val isAcFunArticle: Boolean get() = commentType == ACFUN_COMMENT_TYPE
     val effectiveCommentOid: Long get() = if (commentOid > 0L) commentOid else id
-    val effectiveCommentType: Int get() = if (isDynamic && commentType > 0) commentType else 12
-    val canonicalRecId: String get() = dynamicId.ifBlank { id.toString() }
+    val effectiveCommentType: Int get() = when {
+        isAcFunArticle -> ACFUN_COMMENT_TYPE
+        isDynamic && commentType > 0 -> commentType
+        else -> 12
+    }
+    val canonicalRecId: String get() = when {
+        isAcFunArticle -> "acfun:$id"
+        dynamicId.isNotBlank() -> dynamicId
+        else -> id.toString()
+    }
     val secondaryRecId: String get() = origContentId.ifBlank { if (dynamicId.isNotBlank() && id > 0L) id.toString() else "" }
+
+    companion object {
+        const val ACFUN_COMMENT_TYPE: Int = 9003
+    }
 }
 
 sealed class BiliArticleBlock {
@@ -668,17 +691,11 @@ enum class LittleTvTab(
         regionRid = 0,
         seedQueries = emptyList(),
     ),
-    ACG(
-        id = "acg",
-        label = "二次元",
-        regionRid = 1,
-        seedQueries = listOf(
-            "新番 漫评 深度解析",
-            "二次元 动画 手书 AMV",
-            "国创 番剧 杂谈 推荐",
-            "动漫 名场面 高燃 混剪",
-            "二次元 日常 整活 动画",
-        ),
+    RANKING(
+        id = "ranking",
+        label = "全区排行榜",
+        regionRid = 0,
+        seedQueries = emptyList(),
     ),
     STUDY(
         id = "study",
@@ -769,7 +786,20 @@ data class BiliVideoItem(
     val isCoined: Boolean = false,
     val isFavorited: Boolean = false,
     val isAuthorFollowed: Boolean = false,
+    val sourcePlatform: String = "bilibili",
+    val isPortrait: Boolean = false,
 ) {
+    val isAcFun: Boolean
+        get() = sourcePlatform.equals("acfun", ignoreCase = true) ||
+            bvid.startsWith("ac", ignoreCase = true)
+
+    val isYouTube: Boolean
+        get() = sourcePlatform.equals("youtube", ignoreCase = true) ||
+            bvid.startsWith("yt_", ignoreCase = true)
+
+    val youTubeVideoId: String
+        get() = bvid.removePrefix("yt_").removePrefix("YT_").trim()
+
     fun toAudioTrack(): Track {
         return Track(
             bvid = bvid,
@@ -795,6 +825,8 @@ data class BiliVideoQualityOption(
     val audioBackups: List<String> = emptyList(),
     val mimeType: String = "video/mp4",
     val isMuxedDurl: Boolean = false,
+    val isHls: Boolean = false,
+    val referer: String = "",
 )
 
 data class BiliVideoPlayResult(

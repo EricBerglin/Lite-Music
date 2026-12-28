@@ -45,11 +45,20 @@ class TwitchProvider(
         streamCache.clear()
     }
 
-    fun resolvePlaybackMode(channelLogin: String, webViewSupportsEmbed: Boolean = true): LivePlaybackMode =
+    fun resolvePlaybackMode(
+        channelLogin: String,
+        webViewSupportsEmbed: Boolean = true,
+        startMode: TwitchEmbedStartMode = TwitchEmbedStartMode.MUTED_AUTOPLAY,
+        qualityPreference: TwitchQualityPreference = TwitchQualityPreference.AUTO,
+        initialMuted: Boolean = startMode.muted,
+    ): LivePlaybackMode =
         TwitchPlaybackAdapter.resolvePlaybackMode(
             channelLogin = channelLogin,
             workerBaseUrl = apiService.currentBaseUrl(),
             webViewSupportsEmbed = webViewSupportsEmbed,
+            startMode = startMode,
+            qualityPreference = qualityPreference,
+            initialMuted = initialMuted,
         )
 
     override suspend fun getCategories(): List<LiveCategory> {

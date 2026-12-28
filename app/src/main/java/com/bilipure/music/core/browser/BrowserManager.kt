@@ -7,9 +7,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Unified entry facade for MikuMiku's standalone Via-style native browser module.
- * Coordinates tabs, history, bookmarks, downloads, ad-blocking, permissions, settings,
- * OS-level WebView ProfileStore isolation, and user-triggered AI assistance.
+ * Unified entry facade for MikuMiku's standalone GeckoView native browser module.
+ * Coordinates tabs (GeckoSession LRU pool), history, bookmarks, downloads, Enhanced Tracking Protection,
+ * custom ad/tracker filter rules, built-in WebExtensions, permissions, offline reader articles, and AI assistance.
  */
 class BrowserManager(
     context: Context,
@@ -51,6 +51,12 @@ class BrowserManager(
         }
     }
 
+    fun syncRuntimeSettings(isAppDark: Boolean) {
+        val state = settings.state.value
+        GeckoRuntimeHost.applyRuntimeSettings(state, isAppDark)
+        tabManager.broadcastExtensionConfig(state, isAppDark)
+    }
+
     fun toggleSiteAdBlockWhitelist(host: String): Boolean {
         val clean = host.trim().lowercase().removePrefix("www.")
         if (clean.isBlank()) return false
@@ -61,8 +67,52 @@ class BrowserManager(
         return nextWhitelisted
     }
 
+    fun toggleExtension(ext: BrowserExtensionId, enabled: Boolean, isAppDark: Boolean = false) {
+        settings.update { cur ->
+            val nextSet = if (enabled) cur.enabledExtensions + ext.id else cur.enabledExtensions - ext.id
+            if (ext == BrowserExtensionId.DARK_MODE) {
+                cur.copy(enabledExtensions = nextSet, forceWebDarkMode = enabled)
+            } else {
+                cur.copy(enabledExtensions = nextSet)
+            }
+        }
+        syncRuntimeSettings(isAppDark)
+    }
+
+    fun toggleExtensionForHost(ext: BrowserExtensionId, host: String, isAppDark: Boolean = false): Boolean {
+        val clean = host.trim().lowercase().removePrefix("www.")
+        if (clean.isBlank()) return false
+        var nowEnabledForHost = true
+        settings.update { cur ->
+            val existing = cur.extensionDisabledHosts[ext.id].orEmpty()
+            val updated = if (clean in existing) {
+                nowEnabledForHost = true
+                existing - clean
+            } else {
+                nowEnabledForHost = false
+                existing + clean
+            }
+            val nextMap = cur.extensionDisabledHosts.toMutableMap()
+            if (updated.isEmpty()) nextMap.remove(ext.id) else nextMap[ext.id] = updated
+            cur.copy(extensionDisabledHosts = nextMap)
+        }
+        syncRuntimeSettings(isAppDark)
+        return nowEnabledForHost
+    }
+
+    fun resetAllExtensions(isAppDark: Boolean = false) {
+        settings.update { cur ->
+            cur.copy(
+                enabledExtensions = BrowserExtensionId.defaultEnabledIds,
+                extensionDisabledHosts = emptyMap(),
+                forceWebDarkMode = false,
+            )
+        }
+        syncRuntimeSettings(isAppDark)
+    }
+
     /**
-     * Clears selected browser data strictly inside MikuMiku Browser's isolated storage.
+     * Clears selected browser data strictly inside MikuMiku GeckoView Browser's isolated storage.
      * NEVER clears Bilibili login cookies, music playlists, downloads, novels, or AI keys!
      */
     fun clearBrowsingData(
@@ -78,7 +128,8 @@ class BrowserManager(
             privacyManager.clearBrowserCookiesAndStorage()
         }
         if (clearCache) {
-            tabManager.clearAllWebViewCaches()
+            tabManager.clearAllSessionCaches()
+            privacyManager.clearBrowserCaches()
             privacyManager.clearTabThumbnails()
         }
         if (clearSiteSettings) {

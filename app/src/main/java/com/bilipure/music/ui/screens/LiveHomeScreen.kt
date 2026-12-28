@@ -15,9 +15,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +31,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -61,6 +66,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -148,6 +154,8 @@ fun LiveHomeScreen(
     uiCache: LiveHomeUiCache,
     onOpenRoom: (LiveRoom) -> Unit,
     onTopHeaderVisibilityChange: ((Boolean) -> Unit)? = null,
+    showTopHeroBanner: Boolean = true,
+    topHeroCarousel: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalBiliPurePalette.current
     val haptic = LocalHapticFeedback.current
@@ -155,6 +163,11 @@ fun LiveHomeScreen(
 
     var selection by remember { mutableStateOf(uiCache.selection) }
     var categories by remember { mutableStateOf(uiCache.categories) }
+    val algoContext = androidx.compose.ui.platform.LocalContext.current
+    val algorithmProfile by com.bilipure.music.core.recommendation.AlgorithmCardStore.profile.collectAsState()
+    LaunchedEffect(Unit) {
+        com.bilipure.music.core.recommendation.AlgorithmCardStore.ensureInitialized(algoContext)
+    }
     var rooms by remember { mutableStateOf(uiCache.roomsByKey[uiCache.selection.tabKey].orEmpty()) }
     var accountFollowingLive by remember { mutableStateOf<List<LiveRoom>>(emptyList()) }
     var isLoading by remember { mutableStateOf(rooms.isEmpty() && selection != LiveHomeSelection.Following) }
@@ -324,9 +337,15 @@ fun LiveHomeScreen(
         }
     }
 
-    // Initial load of dynamic categories & current tab rooms
+    // Initial load of dynamic categories & current tab rooms (+ following live for hero strip)
     LaunchedEffect(Unit) {
         liveRepository.ensureLocalLoaded()
+        if (isBiliLoggedIn && accountFollowingLive.isEmpty()) {
+            launch {
+                runCatching { liveRepository.getAccountFollowingLiveRooms(page = 1) }
+                    .onSuccess { accountFollowingLive = it.rooms }
+            }
+        }
         if (categories.isEmpty()) {
             runCatching { liveRepository.getCategories(forceRefresh = false) }
                 .onSuccess { fetched ->
@@ -427,50 +446,45 @@ fun LiveHomeScreen(
         label = "livePullSpace",
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .nestedScroll(topHeaderScroll),
-    ) {
-        // Horizontal Dynamic Category Row + Fixed Right `≡` All-Categories Button
+    val categoryStripContent: @Composable () -> Unit = {
+        // Stitch dark-purple pill category bar (positioned below Hero Live Card & 「我的关注」)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(top = 2.dp, bottom = 4.dp),
+                .padding(top = 4.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             LazyRow(
                 modifier = Modifier.weight(1f),
-                contentPadding = PaddingValues(start = 16.dp, end = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 items(quickTabs, key = { it.tabKey }) { tab ->
                     val selected = tab.tabKey == selection.tabKey
-                    Column(
+                    Box(
                         modifier = Modifier
-                            .clickable(interactionSource = null, indication = null) {
+                            .clip(RoundedCornerShape(50))
+                            .background(if (selected) Color(0xFF8B5CF6) else Color(0xFF1B1B22))
+                            .border(
+                                width = 0.6.dp,
+                                color = if (selected) Color(0x66C084FC) else Color(0x1EFFFFFF),
+                                shape = RoundedCornerShape(50),
+                            )
+                            .clickable {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 loadSelection(tab, forceRefresh = false)
                             }
-                            .padding(vertical = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = tab.displayLabel,
-                            fontSize = if (selected) 14.5.sp else 13.5.sp,
-                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                            color = if (selected) palette.accent else palette.textSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) Color.White else Color(0xFFB5B5BD),
                             maxLines = 1,
                             softWrap = false,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Box(
-                            modifier = Modifier
-                                .width(18.dp)
-                                .height(2.4.dp)
-                                .clip(RoundedCornerShape(50))
-                                .background(if (selected) palette.accent else Color.Transparent),
                         )
                     }
                 }
@@ -479,10 +493,11 @@ fun LiveHomeScreen(
             // Fixed right expand icon for full 2-level dynamic category sheet
             Box(
                 modifier = Modifier
-                    .padding(end = 10.dp)
-                    .size(30.dp)
+                    .padding(end = 14.dp)
+                    .size(32.dp)
                     .clip(CircleShape)
-                    .background(palette.bgElevated)
+                    .background(Color(0xFF1B1B22))
+                    .border(0.6.dp, Color(0x22FFFFFF), CircleShape)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         if (categories.isEmpty()) {
@@ -501,13 +516,22 @@ fun LiveHomeScreen(
                 Icon(
                     imageVector = Icons.Rounded.Menu,
                     contentDescription = "全部直播分区",
-                    tint = palette.textPrimary,
+                    tint = Color(0xFFE5E5EC),
                     modifier = Modifier.size(16.dp),
                 )
             }
         }
+    }
 
-        HorizontalDivider(color = palette.divider, thickness = 0.6.dp)
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(topHeaderScroll),
+    ) {
+        if (topHeroCarousel == null) {
+            categoryStripContent()
+            HorizontalDivider(color = palette.divider, thickness = 0.6.dp)
+        }
 
         PullToRefreshBox(
             isRefreshing = isPullRefreshing,
@@ -550,6 +574,10 @@ fun LiveHomeScreen(
                 }
 
                 if (selection == LiveHomeSelection.Following) {
+                    if (topHeroCarousel != null) {
+                        topHeroCarousel()
+                        categoryStripContent()
+                    }
                     LiveFollowingSection(
                         localFollows = followedAnchors,
                         watchHistory = watchHistory,
@@ -566,19 +594,106 @@ fun LiveHomeScreen(
                         },
                     )
                 } else {
+                    val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                    val useFullBleedHero = topHeroCarousel != null
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
                         state = gridState,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 28.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        contentPadding = PaddingValues(
+                            start = if (useFullBleedHero) 0.dp else 12.dp,
+                            end = if (useFullBleedHero) 0.dp else 12.dp,
+                            top = 6.dp,
+                            bottom = navBottomPad + 14.dp,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(if (useFullBleedHero) 0.dp else 10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        if (topHeroCarousel != null) {
+                            item(span = { GridItemSpan(2) }, key = "live_platform_hero_carousel") {
+                                topHeroCarousel()
+                            }
+                        }
+
+                        val quickFollowRooms = buildList {
+                            accountFollowingLive.forEach { add(it) }
+                            followedAnchors.filter { it.lastLiveStatus.isLive }.forEach { f ->
+                                if (none { it.roomId == f.roomId }) {
+                                    add(
+                                        LiveRoom(
+                                            platform = f.platform,
+                                            roomId = f.roomId,
+                                            shortId = f.shortId,
+                                            title = f.lastTitle.ifBlank { "${f.anchorName} 的直播间" },
+                                            coverUrl = "",
+                                            anchorName = f.anchorName,
+                                            anchorAvatar = f.anchorAvatar,
+                                            anchorUid = f.anchorUid,
+                                            areaName = f.areaName,
+                                            status = f.lastLiveStatus,
+                                        )
+                                    )
+                                }
+                            }
+                            if (size < 6) {
+                                followedAnchors.filterNot { it.lastLiveStatus.isLive }.take(6 - size).forEach { f ->
+                                    if (none { it.roomId == f.roomId }) {
+                                        add(
+                                            LiveRoom(
+                                                platform = f.platform,
+                                                roomId = f.roomId,
+                                                shortId = f.shortId,
+                                                title = f.lastTitle.ifBlank { "${f.anchorName} 的直播间" },
+                                                coverUrl = "",
+                                                anchorName = f.anchorName,
+                                                anchorAvatar = f.anchorAvatar,
+                                                anchorUid = f.anchorUid,
+                                                areaName = f.areaName,
+                                                status = f.lastLiveStatus,
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (selection == LiveHomeSelection.Recommend && quickFollowRooms.isNotEmpty()) {
+                            item(span = { GridItemSpan(2) }, key = "live_following_strip") {
+                                val liveNowCount = quickFollowRooms.count { it.status.isLive }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = if (useFullBleedHero) 20.dp else 6.dp),
+                                ) {
+                                    LiveFollowingAvatarsStrip(
+                                        rooms = quickFollowRooms,
+                                        liveCount = liveNowCount,
+                                        onOpenRoom = onOpenRoom,
+                                        onOpenAll = { loadSelection(LiveHomeSelection.Following, forceRefresh = false) },
+                                    )
+                                }
+                            }
+                        }
+
+                        if (topHeroCarousel != null) {
+                            item(span = { GridItemSpan(2) }, key = "live_inline_category_strip") {
+                                categoryStripContent()
+                            }
+                        }
+
                         if (isLoading && rooms.isEmpty()) {
-                            items(8) {
-                                LiveRoomSkeletonCard()
+                            items(8) { idx ->
+                                Box(
+                                    modifier = if (useFullBleedHero) {
+                                        Modifier.padding(
+                                            start = if (idx % 2 == 0) 12.dp else 5.dp,
+                                            end = if (idx % 2 == 0) 5.dp else 12.dp,
+                                        )
+                                    } else Modifier,
+                                ) {
+                                    LiveRoomSkeletonCard()
+                                }
                             }
                         } else if (rooms.isEmpty()) {
                             item(span = { GridItemSpan(2) }) {
@@ -612,11 +727,43 @@ fun LiveHomeScreen(
                                 }
                             }
                         } else {
-                            items(rooms, key = { it.globalId }) { room ->
-                                LiveRoomCard(
-                                    room = room,
-                                    onClick = { onOpenRoom(room) },
-                                )
+                            val showLiveHero = showTopHeroBanner && topHeroCarousel == null && selection == LiveHomeSelection.Recommend && rooms.size >= 4
+                            val rankedRooms = com.bilipure.music.core.recommendation.AlgorithmCardStore.rankLiveRoomsByProfile(rooms, algorithmProfile)
+                            val heroRooms = if (showLiveHero) rankedRooms.take(3) else emptyList()
+                            val gridRooms = if (showLiveHero) rankedRooms.drop(1) else rankedRooms
+
+                            if (heroRooms.isNotEmpty()) {
+                                item(span = { GridItemSpan(2) }, key = "live_featured_hero") {
+                                    LiveFeaturedHeroBanner(
+                                        rooms = heroRooms,
+                                        onOpenRoom = onOpenRoom,
+                                        onMoreLive = {
+                                            if (categories.isNotEmpty()) {
+                                                showCategorySheet = true
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+
+                            items(
+                                count = gridRooms.size,
+                                key = { idx -> gridRooms[idx].globalId },
+                            ) { idx ->
+                                val room = gridRooms[idx]
+                                Box(
+                                    modifier = if (useFullBleedHero) {
+                                        Modifier.padding(
+                                            start = if (idx % 2 == 0) 12.dp else 5.dp,
+                                            end = if (idx % 2 == 0) 5.dp else 12.dp,
+                                        )
+                                    } else Modifier,
+                                ) {
+                                    LiveRoomCard(
+                                        room = room,
+                                        onClick = { onOpenRoom(room) },
+                                    )
+                                }
                             }
 
                             item(span = { GridItemSpan(2) }, key = "live_footer") {
@@ -679,10 +826,11 @@ private fun LiveFollowingSection(
     val liveFollows = localFollows.filter { it.lastLiveStatus.isLive }
     val offlineFollows = localFollows.filterNot { it.lastLiveStatus.isLive }
 
+    val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = navBottomPad + 16.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -945,6 +1093,258 @@ internal fun AnchorAvatarCircle(
                 fontWeight = FontWeight.Bold,
                 color = palette.accent,
             )
+        }
+    }
+}
+
+
+@Composable
+private fun LiveFeaturedHeroBanner(
+    rooms: List<LiveRoom>,
+    onOpenRoom: (LiveRoom) -> Unit,
+    onMoreLive: () -> Unit,
+) {
+    if (rooms.isEmpty()) return
+    val palette = LocalBiliPurePalette.current
+    val biliPink = palette.brandAccent
+    val pagerState = rememberPagerState(pageCount = { rooms.size })
+
+    HorizontalPager(
+        state = pagerState,
+        modifier = Modifier.fillMaxWidth(),
+    ) { page ->
+        val room = rooms[page]
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.bgSurface)
+                .border(0.6.dp, palette.divider.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
+                .clickable { onOpenRoom(room) },
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(192.dp)
+                    .background(palette.bgElevated),
+            ) {
+                AsyncImage(
+                    model = room.coverUrl,
+                    contentDescription = room.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .background(
+                            Brush.verticalGradient(listOf(Color(0x88000000), Color.Transparent))
+                        ),
+                )
+                // Top-left anchor pill
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0x66000000))
+                        .padding(start = 3.dp, end = 9.dp, top = 3.dp, bottom = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AsyncImage(
+                        model = room.anchorAvatar.ifBlank { room.coverUrl },
+                        contentDescription = room.anchorName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(24.dp)
+                            .clip(CircleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.8f), CircleShape),
+                    )
+                    Text(
+                        text = room.anchorName,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                // Top-right LIVE badge
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(biliPink.copy(alpha = 0.92f))
+                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(5.dp)
+                            .clip(CircleShape)
+                            .background(Color.White),
+                    )
+                    Text(
+                        text = "直播中",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                }
+            }
+
+            // Bottom white/surface footer: Title on left + outlined 「更多直播」 pill on right
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = room.title,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .border(1.dp, biliPink.copy(alpha = 0.7f), RoundedCornerShape(50))
+                        .clickable(onClick = onMoreLive)
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                ) {
+                    Text(
+                        text = "更多直播",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = biliPink,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveFollowingAvatarsStrip(
+    rooms: List<LiveRoom>,
+    liveCount: Int,
+    onOpenRoom: (LiveRoom) -> Unit,
+    onOpenAll: () -> Unit,
+) {
+    val palette = LocalBiliPurePalette.current
+    val biliPink = palette.brandAccent
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(palette.bgSurface)
+            .border(0.6.dp, palette.divider.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+            .padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = "我的关注",
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = palette.textPrimary,
+                )
+                Text(
+                    text = if (liveCount > 0) "${liveCount}人正在直播" else "${rooms.size}位关注主播",
+                    fontSize = 12.sp,
+                    color = if (liveCount > 0) biliPink else palette.textMuted,
+                )
+            }
+            Text(
+                text = "全部 >",
+                fontSize = 12.sp,
+                color = palette.textMuted,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .clickable(onClick = onOpenAll)
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+            )
+        }
+
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            items(rooms.take(12), key = { "strip_${it.globalId}" }) { room ->
+                Column(
+                    modifier = Modifier
+                        .width(56.dp)
+                        .clickable { onOpenRoom(room) },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    width = if (room.status.isLive) 1.8.dp else 1.dp,
+                                    color = if (room.status.isLive) biliPink else palette.divider,
+                                    shape = CircleShape,
+                                )
+                                .padding(2.5.dp),
+                        ) {
+                            AsyncImage(
+                                model = room.anchorAvatar.ifBlank { room.coverUrl },
+                                contentDescription = room.anchorName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(CircleShape)
+                                    .background(palette.bgElevated),
+                            )
+                        }
+                        if (room.status.isLive) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(11.dp)
+                                    .clip(CircleShape)
+                                    .background(biliPink)
+                                    .border(1.5.dp, palette.bgSurface, CircleShape),
+                            )
+                        }
+                    }
+                    Text(
+                        text = room.anchorName,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        color = palette.textSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

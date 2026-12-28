@@ -151,6 +151,8 @@ fun TrackActionSheet(
     isCached: Boolean,
     downloadProgress: Float?,
     sleepTimerRemainingSec: Int = 0,
+    sakuraEnabled: Boolean? = null,
+    onToggleSakura: (Boolean) -> Unit = {},
     onDismiss: () -> Unit,
     onPlayNext: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -207,6 +209,22 @@ fun TrackActionSheet(
 
             Spacer(Modifier.height(14.dp))
             HorizontalDivider(color = palette.divider)
+
+            if (sakuraEnabled != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        tr("樱花飘落特效", "Falling Sakura"),
+                        modifier = Modifier.weight(1f),
+                        color = palette.textPrimary,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    Switch(checked = sakuraEnabled, onCheckedChange = onToggleSakura)
+                }
+                HorizontalDivider(color = palette.divider)
+            }
 
             // Player shortcuts
             Row(

@@ -73,6 +73,14 @@ class BiliAiMusicService(
     private val biliApi: BiliApiService,
     val recommendationEngine: RecommendationEngine = RecommendationEngine(InMemoryRecommendationStore()),
 ) {
+    val aiRecommendationCalibrator: com.bilipure.music.core.recommendation.AiRecommendationCalibrator =
+        com.bilipure.music.core.recommendation.AiRecommendationCalibrator(deepSeek = deepSeek)
+
+    val unifiedRecommendationEngine: com.bilipure.music.core.recommendation.UnifiedRecommendationEngine =
+        com.bilipure.music.core.recommendation.UnifiedRecommendationEngine(
+            legacyEngine = recommendationEngine,
+            aiCalibrator = aiRecommendationCalibrator,
+        )
     @Volatile private var lastVideoAiEnhanceMs: Long = 0L
     @Volatile private var lastArticleAiEnhanceMs: Long = 0L
 
@@ -328,7 +336,7 @@ class BiliAiMusicService(
         seenBvids: Set<String> = emptySet(),
         targetPoolSize: Int = VIDEO_RESERVOIR_TARGET,
     ) {
-        if (tab == LittleTvTab.FOLLOWING) return
+        if (tab == LittleTvTab.FOLLOWING || tab == LittleTvTab.RANKING) return
         val reservoir = videoReservoirs.computeIfAbsent(tab) {
             VideoTabReservoir(nextRecallPage = startPage.coerceAtLeast(1))
         }
@@ -434,6 +442,17 @@ class BiliAiMusicService(
                 summaryHint = if (list.isNotEmpty()) "关注 UP 主最新投稿" else "暂无关注 UP 主更新",
                 usedAi = false,
                 hasMore = followingPage?.hasMore ?: false,
+            )
+        }
+
+        // Dedicated ordered Bilibili All-Category Ranking (全区排行榜 TOP 100)
+        if (tab == LittleTvTab.RANKING) {
+            val ranked = runCatching { biliApi.getVideoAllRanking() }.getOrDefault(emptyList())
+            return@coroutineScope VideoCurationResult(
+                videos = ranked,
+                summaryHint = if (ranked.isNotEmpty()) "B 站全区排行榜" else "暂未获取到全区排行榜",
+                usedAi = false,
+                hasMore = false,
             )
         }
 
@@ -571,7 +590,6 @@ class BiliAiMusicService(
                         withTimeoutOrNull(recallTimeoutMs) {
                             runCatching {
                                 when (tab) {
-                                    LittleTvTab.ACG -> biliApi.getVideoRegionFeed(regionRid = 1, page = wavePage)
                                     LittleTvTab.STUDY -> biliApi.getVideoRegionFeed(regionRid = 36, page = wavePage)
                                     LittleTvTab.DANCE -> biliApi.getVideoRegionFeed(regionRid = 129, page = wavePage)
                                     LittleTvTab.KICHIKU -> biliApi.getVideoRegionFeed(regionRid = 119, page = wavePage)
@@ -583,7 +601,7 @@ class BiliAiMusicService(
                                             order = orders[(wavePage + waveIdx) % orders.size],
                                         )
                                     }
-                                    LittleTvTab.HOME, LittleTvTab.FOLLOWING -> emptyList()
+                                    LittleTvTab.HOME, LittleTvTab.FOLLOWING, LittleTvTab.RANKING -> emptyList()
                                 }
                             }.getOrDefault(emptyList())
                         }.orEmpty()
@@ -643,50 +661,14 @@ class BiliAiMusicService(
             )
         }
 
-        // Optional lightweight AI tag enrichment (strictly throttled to avoid extra API cost on routine refreshes!)
-        val nowMs = System.currentTimeMillis()
-        val allowOptionalAi = !isBackgroundPrefetch &&
-            !isGuestMode &&
-            deepSeek.isConfigured() &&
-            rankedFresh.size >= 6 &&
-            (nowMs - lastVideoAiEnhanceMs >= RecommendationConfig.OPTIONAL_AI_COOLDOWN_MS)
-
-        var finalVideos = rankedFresh
-        var usedAi = false
-        var summaryHint = if (isGuestMode) {
+        // Strictly non-blocking first screen: NEVER stall curateLittleTvVideos() waiting on LLM HTTP latency!
+        // Optional AI semantic calibration runs asynchronously via `aiRecommendationCalibrator` on non-visible/upcoming batches.
+        val finalVideos = rankedFresh
+        val usedAi = false
+        val summaryHint = if (isGuestMode) {
             "游客探索模式 · 已为你精选 ${rankedFresh.size} 个全新视频"
         } else {
             "已为你精选 ${rankedFresh.size} 个全新「${tab.label}」视频"
-        }
-
-        if (allowOptionalAi) {
-            lastVideoAiEnhanceMs = nowMs
-            val candLines = rankedFresh.take(18).mapIndexed { idx, v ->
-                "${idx + 1}. bv=${v.bvid} | ${v.title.take(40)} | 时长:${v.durationSec}s"
-            }.joinToString("\n")
-            val sysPrompt = """
-你是 B 站视频精选编辑。请为下方已筛选好的候选视频补充简短看点标签，可微调顺序。只能使用已有 bv，不得编造或重复。
-严格输出极简 JSON：{"h":"10~18字导语","p":[["BV号","2~4字标签"]]}
-            """.trimIndent()
-            val aiObj = withTimeoutOrNull(3_200L) {
-                runCatching { deepSeek.chatJson(sysPrompt, "分区：${tab.label}\n$candLines", maxTokens = 260) }.getOrNull()
-            }
-            if (aiObj != null) {
-                val byBv = rankedFresh.associateBy { it.bvid }
-                val tagged = (aiObj["p"].asArr() ?: emptyList()).mapNotNull { el ->
-                    val tuple = el.asArr() ?: return@mapNotNull null
-                    val bv = tuple.getOrNull(0)?.asPrim()?.contentOrNull?.trim().orEmpty()
-                    val base = byBv[bv] ?: return@mapNotNull null
-                    val tag = tuple.getOrNull(1)?.asPrim()?.contentOrNull?.trim().orEmpty().take(8)
-                    base.copy(aiTag = tag)
-                }.distinctBy { it.bvid }
-                if (tagged.isNotEmpty()) {
-                    val usedIds = tagged.map { it.bvid }.toHashSet()
-                    finalVideos = (tagged + rankedFresh.filterNot { it.bvid in usedIds }).take(targetCount)
-                    summaryHint = aiObj.str("h").ifBlank { summaryHint }
-                    usedAi = true
-                }
-            }
         }
 
         // Foreground delivery marks State 2 (dispatched in this session), NOT persistent exposure!
@@ -722,7 +704,7 @@ class BiliAiMusicService(
         val tabsToWarm = listOf(
             ArticleTopicTab.DAILY,
             ArticleTopicTab.DYNAMICS,
-            ArticleTopicTab.GAME_ZONE,
+            ArticleTopicTab.STUDY,
             ArticleTopicTab.ACG,
             ArticleTopicTab.GAME,
             ArticleTopicTab.TECH,
@@ -1924,6 +1906,7 @@ class BiliAiMusicService(
 
         fun passesUserFilters(item: BiliArticleItem): Boolean {
             if (isLowQualityArticle(item)) return false
+            if (!ArticleRelevance.accepts(topic, item)) return false
             if (item.id in hiddenIds || item.id in activeFeedIds) return false
             if (item.authorName.lowercase() in blockedAuthors) return false
             if (mutedWords.isNotEmpty()) {
@@ -1950,8 +1933,47 @@ class BiliAiMusicService(
                 replyCount = a.replyCount,
                 imageCount = a.imageUrls.size,
                 tags = a.tags,
-                channelBoost = channelBoost,
+                channelBoost = channelBoost + ArticleRelevance.boost(topic, a),
             )
+
+        // Dedicated AcFun (A站) ACG article feed for 「二次元」 tab (native cards + native reader, zero WebView)
+        if (topic == ArticleTopicTab.ACG) {
+            val batch = runCatching {
+                com.bilipure.music.core.network.AcFunArticleService.fetchAcgArticleFeed(
+                    page = page,
+                    cursorToken = dynamicOffset,
+                    limitPerRealm = 6,
+                )
+            }.getOrElse { err ->
+                return@coroutineScope ArticleCurationResult(
+                    articles = emptyList(),
+                    summaryHint = "A 站二次元文章加载失败：${err.message ?: "请检查网络后重试"}",
+                    usedAi = false,
+                    nextDynamicOffset = dynamicOffset,
+                    hasMore = false,
+                )
+            }
+            val filtered = batch.items.filter { item ->
+                if (item.id in hiddenIds || item.id in activeFeedIds || item.id in excludeIds) return@filter false
+                if (item.authorName.lowercase() in blockedAuthors) return@filter false
+                if (mutedWords.isNotEmpty()) {
+                    val hay = "${item.title} ${item.summary} ${item.categoryName}".lowercase()
+                    if (mutedWords.any { hay.contains(it) }) return@filter false
+                }
+                true
+            }
+            return@coroutineScope ArticleCurationResult(
+                articles = filtered.take(targetCount.coerceAtLeast(15)),
+                summaryHint = if (filtered.isNotEmpty()) {
+                    "已为你加载 ${filtered.size} 篇 A 站二次元图文（动漫杂谈 / 美图 / 漫画 / COS）"
+                } else {
+                    "暂未获取到新的 A 站二次元文章"
+                },
+                usedAi = false,
+                nextDynamicOffset = batch.nextCursorToken,
+                hasMore = batch.hasMore,
+            )
+        }
 
         // Dedicated Bilibili Space Dynamics (空间动态) recall pipeline with true cursor pagination & ZERO duplicate backfill
         if (topic == ArticleTopicTab.DYNAMICS) {
@@ -2125,7 +2147,7 @@ class BiliAiMusicService(
                 }
                 searchDeferreds.forEach { def ->
                     val (items, boost) = def.await()
-                    items.filter { passesUserFilters(it) }.forEach {
+                    items.filter { passesUserFilters(it) && (topic == ArticleTopicTab.ALL || ArticleRelevance.score(topic, it) > 0) }.forEach {
                         combined += toRankable(it, boost)
                     }
                 }
@@ -2170,7 +2192,7 @@ class BiliAiMusicService(
                 val d3 = async {
                     withTimeoutOrNull(5_500L) {
                         runCatching {
-                            biliApi.getArticleRecommends(cid = 0, page = (1..12).random(), pageSize = 30, sort = 1)
+                            biliApi.getArticleRecommends(cid = topic.biliCid, page = (1..12).random(), pageSize = 30, sort = 1)
                         }.getOrDefault(emptyList())
                     }.orEmpty()
                 }
@@ -2255,7 +2277,7 @@ class BiliAiMusicService(
                 "${idx + 1}. id=${a.id} | [${a.categoryName.ifBlank { "专栏" }}][$imgFlag] ${a.title.take(42)}"
             }.joinToString("\n")
             val systemPrompt = """
-你是 B 站图文专栏编辑。请为下方已筛选好的候选图文生成精简看点标签并可微调顺序。只能选择已有 id，不得编造或重复。
+你是 B 站图文专栏编辑。请为下方已筛选好的候选图文生成精简看点标签，优先主题相关、有实际参考价值的内容，避免营销与标题党。只能选择已有 id，不得编造或重复。
 严格输出极简 JSON：{"h":"10~18字导语","p":[[id,"2~4字标签"]]}
             """.trimIndent()
             val aiObj = withTimeoutOrNull(3_200L) {
@@ -2268,7 +2290,8 @@ class BiliAiMusicService(
                 val (hintText, aiPicks) = parseCompactAiPicks(aiObj, byId, topic.label)
                 if (aiPicks.isNotEmpty()) {
                     val pickedIds = aiPicks.map { it.id }.toHashSet()
-                    finalArticles = (aiPicks + finalArticles.filterNot { it.id in pickedIds }).take(targetCount)
+                    val tagged = aiPicks.associateBy { it.id }
+                    finalArticles = finalArticles.map { tagged[it.id] ?: it }
                     if (hintText.isNotBlank()) summaryHint = hintText
                     usedAi = true
                 }
@@ -2798,6 +2821,60 @@ class BiliAiMusicService(
             item.viewCount >= 10_000L -> "高阅读人气专栏 · 推荐细品"
             else -> "B 站精选图文 · 沉浸阅读"
         }
+    }
+
+    /**
+     * Uses configured DeepSeek (or any OpenAI-compatible AI provider configured in Settings)
+     * to semantically filter and re-rank candidate videos against the active Algorithm Studio profile.
+     *
+     * P0 Fix: Explicitly rejected candidates (`decision == REJECT` with confidence >= 0.65) are
+     * STRICTLY dropped and NEVER appended back via `remaining`!
+     */
+    suspend fun rerankVideosForAlgorithmCard(
+        candidates: List<BiliVideoItem>,
+        selectedCategories: Set<String>,
+        profile: com.bilipure.music.core.recommendation.RecommendationProfile =
+            com.bilipure.music.core.recommendation.RecommendationProfileStore.activeProfile.value,
+    ): List<BiliVideoItem> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        if (!deepSeek.isConfigured() || candidates.size < 3) {
+            return@withContext candidates
+        }
+        val effectiveProfile = if (selectedCategories.isNotEmpty() && profile.positiveVideoCategories().isEmpty()) {
+            profile.copy(videoCategoryStrengths = selectedCategories.associateWith { 75 })
+        } else {
+            profile
+        }
+        val batch = aiRecommendationCalibrator.calibrateVideoBatch(candidates, effectiveProfile)
+        if (batch.assessedById.isEmpty()) return@withContext candidates
+
+        val kept = ArrayList<BiliVideoItem>()
+        val demoted = ArrayList<BiliVideoItem>()
+        val unevaluated = ArrayList<BiliVideoItem>()
+
+        for (video in candidates) {
+            if (video.bvid in batch.rejectedIds) {
+                // Strictly dropped — NEVER re-append rejected clickbait / off-topic items!
+                continue
+            }
+            val assess = batch.assessedById[video.bvid]
+            if (assess == null) {
+                unevaluated.add(video)
+            } else {
+                val tagged = if (assess.reason.isNotBlank()) {
+                    video.copy(aiTag = "AI 校准 · ${assess.reason}")
+                } else {
+                    video
+                }
+                when (assess.decision) {
+                    com.bilipure.music.core.recommendation.AiRecommendationCalibrator.AiDecision.KEEP -> kept.add(tagged)
+                    com.bilipure.music.core.recommendation.AiRecommendationCalibrator.AiDecision.DEMOTE -> demoted.add(tagged)
+                    com.bilipure.music.core.recommendation.AiRecommendationCalibrator.AiDecision.REJECT -> Unit
+                }
+            }
+        }
+        val sortedKept = kept.sortedByDescending { batch.assessedById[it.bvid]?.relevance ?: 0.5 }
+        val sortedDemoted = demoted.sortedByDescending { batch.assessedById[it.bvid]?.relevance ?: 0.3 }
+        (sortedKept + sortedDemoted + unevaluated).distinctBy { it.bvid }
     }
 
     companion object {

@@ -656,46 +656,6 @@ fun ArticleSearchScreen(
                             }
                         }
 
-                        // Platform filter strip
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = 18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            item(key = "plat_all") {
-                                val sel = selectedPlatformFilter == null
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (sel) palette.accentFill else palette.bgElevated)
-                                        .clickable { onSelectPlatformFilter(null) }
-                                        .padding(horizontal = 11.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        text = "全部",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (sel) palette.onAccentFill else palette.textSecondary,
-                                    )
-                                }
-                            }
-                            items(FeedPlatform.entries, key = { it.id }) { plat ->
-                                val sel = selectedPlatformFilter == plat
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (sel) palette.accentFill else palette.bgElevated)
-                                        .clickable { onSelectPlatformFilter(plat) }
-                                        .padding(horizontal = 11.dp, vertical = 4.dp),
-                                ) {
-                                    Text(
-                                        text = plat.displayName,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (sel) palette.onAccentFill else palette.textSecondary,
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
 

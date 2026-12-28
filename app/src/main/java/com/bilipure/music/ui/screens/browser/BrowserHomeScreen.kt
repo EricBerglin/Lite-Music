@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.Search
@@ -60,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.bilipure.music.R
+import com.bilipure.music.core.browser.BrowserBookmark
 import com.bilipure.music.core.browser.BrowserHistoryEntry
 import com.bilipure.music.core.browser.BrowserQuickDial
 import com.bilipure.music.core.browser.BrowserSearchEngine
@@ -69,10 +71,11 @@ import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import java.io.File
 
 /**
- * Via-inspired minimalist start page:
- * - Pure spacious canvas (zero ads, zero news feeds, zero hot search noise!)
- * - Centered MikuMiku emblem, rounded search capsule with switchable search engine,
- *   user-customizable Quick Dials (add / long-press edit, reorder, delete), and optional Recent Visits.
+ * Via × Firefox × Safari minimalist start page:
+ * - Pure spacious canvas (zero ads, zero promotional feeds, zero hot-search clutter)
+ * - Custom background color / wallpaper support
+ * - Centered search capsule with switchable search engine
+ * - Customizable & reorderable Quick Dials, Bookmark Folders, and optional Recent Visits
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -80,10 +83,11 @@ fun BrowserHomeScreen(
     settings: BrowserSettingsState,
     quickDials: List<BrowserQuickDial>,
     recentVisits: List<BrowserHistoryEntry>,
+    bookmarks: List<BrowserBookmark> = emptyList(),
     isIncognito: Boolean,
-    isTrueIncognitoSupported: Boolean,
     onSubmitQuery: (String) -> Unit,
     onOpenUrl: (String) -> Unit,
+    onOpenBookmarks: () -> Unit = {},
     onSelectSearchEngine: (BrowserSearchEngine) -> Unit,
     onSaveQuickDial: (id: Long, title: String, url: String) -> Unit,
     onDeleteQuickDial: (Long) -> Unit,
@@ -97,6 +101,7 @@ fun BrowserHomeScreen(
     var editingDial by remember { mutableStateOf<BrowserQuickDial?>(null) }
     var showAddDialDialog by remember { mutableStateOf(false) }
     var dialActionTarget by remember { mutableStateOf<BrowserQuickDial?>(null) }
+    var selectedFolder by remember { mutableStateOf<String?>(null) }
 
     val customBgColor = remember(settings.customBackgroundHex, isIncognito, palette.bgCanvas) {
         if (isIncognito) {
@@ -108,6 +113,10 @@ fun BrowserHomeScreen(
     val textPrimary = if (isIncognito) Color(0xFFF3F4F6) else palette.textPrimary
     val textMuted = if (isIncognito) Color(0xFF9CA3AF) else palette.textMuted
     val cardBg = if (isIncognito) Color(0xFF282C37) else palette.bgSurface
+
+    val bookmarkFolders = remember(bookmarks) {
+        bookmarks.groupBy { it.folder.ifBlank { "默认收藏" } }
+    }
 
     Box(
         modifier = modifier
@@ -125,7 +134,7 @@ fun BrowserHomeScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(palette.bgCanvas.copy(alpha = 0.58f)),
+                    .background(palette.bgCanvas.copy(alpha = 0.56f)),
             )
         }
 
@@ -136,9 +145,8 @@ fun BrowserHomeScreen(
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Spacer(Modifier.height(64.dp))
+            Spacer(Modifier.height(58.dp))
 
-            // Brand / Incognito Emblem
             if (isIncognito) {
                 Box(
                     modifier = Modifier
@@ -157,18 +165,14 @@ fun BrowserHomeScreen(
                 }
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    text = "无痕浏览",
+                    text = "无痕隐私浏览",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Bold,
                     color = textPrimary,
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = if (isTrueIncognitoSupported) {
-                        "已启用系统 WebView 独立无痕隔离环境，关闭无痕标签后自动彻底销毁 Cookie 与缓存，不保存历史与缩略图。"
-                    } else {
-                        "当前系统 WebView 版本暂不支持独立多配置文件隔离；无痕标签仍不会保存历史、表单与缩略图，建议升级 Android System WebView 获取完整 Cookie 隔离。"
-                    },
+                    text = "已启用 Mozilla GeckoView 原生隐私会话：独立内存 Cookie 与站点存储，关闭无痕标签后立即销毁，不保存浏览历史、缩略图或表单数据，且禁止 AI 读取页面。",
                     fontSize = 11.8.sp,
                     lineHeight = 17.sp,
                     color = textMuted,
@@ -180,7 +184,7 @@ fun BrowserHomeScreen(
                     painter = painterResource(id = R.mipmap.ic_launcher),
                     contentDescription = "MikuMiku",
                     modifier = Modifier
-                        .size(60.dp)
+                        .size(58.dp)
                         .clip(RoundedCornerShape(16.dp)),
                 )
                 Spacer(Modifier.height(10.dp))
@@ -193,9 +197,9 @@ fun BrowserHomeScreen(
                 )
             }
 
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(26.dp))
 
-            // Via-style Rounded Search Capsule
+            // Centered minimalist search capsule
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -261,10 +265,7 @@ fun BrowserHomeScreen(
                     onValueChange = { searchInput = it },
                     singleLine = true,
                     cursorBrush = SolidColor(palette.accent),
-                    textStyle = TextStyle(
-                        color = textPrimary,
-                        fontSize = 14.sp,
-                    ),
+                    textStyle = TextStyle(color = textPrimary, fontSize = 14.sp),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(
                         onSearch = {
@@ -278,11 +279,7 @@ fun BrowserHomeScreen(
                     decorationBox = { inner ->
                         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
                             if (searchInput.isEmpty()) {
-                                Text(
-                                    text = "搜索或输入网址",
-                                    color = textMuted,
-                                    fontSize = 13.5.sp,
-                                )
+                                Text("搜索或输入网址", color = textMuted, fontSize = 13.5.sp)
                             }
                             inner()
                         }
@@ -312,9 +309,9 @@ fun BrowserHomeScreen(
                 }
             }
 
-            Spacer(Modifier.height(30.dp))
+            Spacer(Modifier.height(28.dp))
 
-            // 4-Column Quick Dials Grid (plus "+ 添加" slot)
+            // 4-column Quick Dials
             val allSlots: List<BrowserQuickDial?> = quickDials + null
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -408,16 +405,92 @@ fun BrowserHomeScreen(
                                 }
                             }
                         }
-                        repeat(4 - rowItems.size) {
-                            Spacer(Modifier.weight(1f))
+                        repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+
+            // Bookmark Folders strip (non-incognito only when user has saved bookmarks)
+            if (!isIncognito && bookmarkFolders.isNotEmpty()) {
+                Spacer(Modifier.height(24.dp))
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(Icons.Outlined.Folder, contentDescription = null, tint = textMuted, modifier = Modifier.size(14.dp))
+                            Text("书签文件夹", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = textMuted)
+                        }
+                        Text(
+                            text = "全部 (${bookmarks.size})",
+                            fontSize = 11.5.sp,
+                            color = palette.accent,
+                            modifier = Modifier.clickable(onClick = onOpenBookmarks),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        bookmarkFolders.forEach { (folder, items) ->
+                            val expanded = selectedFolder == folder
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (expanded) palette.accentSoft else cardBg.copy(alpha = 0.85f))
+                                    .border(0.6.dp, if (expanded) palette.accent.copy(alpha = 0.45f) else palette.divider.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                    .clickable { selectedFolder = if (expanded) null else folder }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Icon(Icons.Outlined.Folder, contentDescription = null, tint = if (expanded) palette.accent else textMuted, modifier = Modifier.size(14.dp))
+                                Text(
+                                    text = "$folder (${items.size})",
+                                    fontSize = 12.sp,
+                                    fontWeight = if (expanded) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = if (expanded) palette.accent else textPrimary,
+                                )
+                            }
+                        }
+                    }
+                    val openItems = selectedFolder?.let { bookmarkFolders[it] }.orEmpty()
+                    if (openItems.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            openItems.take(6).forEach { bm ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(11.dp))
+                                        .background(cardBg.copy(alpha = 0.8f))
+                                        .clickable { onOpenUrl(bm.url) }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(bm.title, fontSize = 12.8.sp, fontWeight = FontWeight.Medium, color = textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(BrowserUrlHandler.extractHost(bm.url).ifBlank { bm.url }, fontSize = 10.8.sp, color = textMuted, maxLines = 1)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Optional Recent Visits (strictly hidden when toggle is OFF or in Incognito)
+            // Optional Recent Visits
             if (!isIncognito && settings.showRecentVisitsOnHome && recentVisits.isNotEmpty()) {
-                Spacer(Modifier.height(28.dp))
+                Spacer(Modifier.height(24.dp))
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -426,18 +499,8 @@ fun BrowserHomeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.History,
-                            contentDescription = null,
-                            tint = textMuted,
-                            modifier = Modifier.size(14.dp),
-                        )
-                        Text(
-                            text = "最近访问",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = textMuted,
-                        )
+                        Icon(Icons.Outlined.History, contentDescription = null, tint = textMuted, modifier = Modifier.size(14.dp))
+                        Text("最近访问", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = textMuted)
                     }
                     recentVisits.take(5).forEach { entry ->
                         Row(
@@ -451,14 +514,7 @@ fun BrowserHomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = entry.title,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Text(entry.title, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 Text(
                                     text = entry.host.ifBlank { BrowserUrlHandler.extractHost(entry.url) },
                                     fontSize = 11.sp,
@@ -476,7 +532,6 @@ fun BrowserHomeScreen(
         }
     }
 
-    // Long-press quick dial action dialog (Edit / Move Left / Move Right / Delete)
     val actionDial = dialActionTarget
     if (actionDial != null) {
         AlertDialog(
@@ -488,77 +543,36 @@ fun BrowserHomeScreen(
                     Text(actionDial.url, fontSize = 12.sp, color = palette.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = {
-                            onMoveQuickDial(actionDial.id, -1)
-                            dialActionTarget = null
-                        }) { Text("前移", color = palette.textPrimary) }
-                        TextButton(onClick = {
-                            onMoveQuickDial(actionDial.id, +1)
-                            dialActionTarget = null
-                        }) { Text("后移", color = palette.textPrimary) }
-                        TextButton(onClick = {
-                            editingDial = actionDial
-                            dialActionTarget = null
-                        }) { Text("编辑", color = palette.accent) }
+                        TextButton(onClick = { onMoveQuickDial(actionDial.id, -1); dialActionTarget = null }) { Text("前移", color = palette.textPrimary) }
+                        TextButton(onClick = { onMoveQuickDial(actionDial.id, +1); dialActionTarget = null }) { Text("后移", color = palette.textPrimary) }
+                        TextButton(onClick = { editingDial = actionDial; dialActionTarget = null }) { Text("编辑", color = palette.accent) }
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = {
-                    onDeleteQuickDial(actionDial.id)
-                    dialActionTarget = null
-                }) { Text("删除", color = palette.danger) }
+                TextButton(onClick = { onDeleteQuickDial(actionDial.id); dialActionTarget = null }) { Text("删除", color = palette.danger) }
             },
             confirmButton = {
-                TextButton(onClick = { dialActionTarget = null }) {
-                    Text("关闭", color = palette.textSecondary)
-                }
+                TextButton(onClick = { dialActionTarget = null }) { Text("关闭", color = palette.textSecondary) }
             },
         )
     }
 
-    // Add or Edit Quick Dial dialog
     val editTarget = editingDial
     if (showAddDialDialog || editTarget != null) {
         var titleInput by remember(editTarget?.id, showAddDialDialog) { mutableStateOf(editTarget?.title.orEmpty()) }
         var urlInput by remember(editTarget?.id, showAddDialDialog) { mutableStateOf(editTarget?.url.orEmpty()) }
         AlertDialog(
-            onDismissRequest = {
-                showAddDialDialog = false
-                editingDial = null
-            },
+            onDismissRequest = { showAddDialDialog = false; editingDial = null },
             containerColor = palette.bgSurface,
-            title = {
-                Text(
-                    text = if (editTarget != null) "编辑快捷网址" else "添加快捷网址",
-                    fontWeight = FontWeight.Bold,
-                    color = palette.textPrimary,
-                )
-            },
+            title = { Text(if (editTarget != null) "编辑快捷网址" else "添加快捷网址", fontWeight = FontWeight.Bold, color = palette.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
-                        value = titleInput,
-                        onValueChange = { titleInput = it },
-                        label = { Text("名称") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        label = { Text("网址（如 https://example.com）") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    OutlinedTextField(value = titleInput, onValueChange = { titleInput = it }, label = { Text("名称") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = urlInput, onValueChange = { urlInput = it }, label = { Text("网址（如 https://example.com）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
-            dismissButton = {
-                TextButton(onClick = {
-                    showAddDialDialog = false
-                    editingDial = null
-                }) { Text("取消", color = palette.textSecondary) }
-            },
+            dismissButton = { TextButton(onClick = { showAddDialDialog = false; editingDial = null }) { Text("取消", color = palette.textSecondary) } },
             confirmButton = {
                 TextButton(onClick = {
                     val cleanUrl = urlInput.trim()

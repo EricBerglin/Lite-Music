@@ -6,13 +6,26 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <queries>
+        <package android:name="moe.shizuku.privileged.api" />
         <package android:name="com.predidit.kazumi" />
+        <package android:name="zed.rainxch.githubstore" />
+        <package android:name="com.github.zly2006.zhplus" />
+        <package android:name="com.github.zly2006.zhplus.lite" />
         <package android:name="tv.danmaku.bili" />
         <package android:name="com.bilibili.app.in" />
         <package android:name="com.netease.cloudmusic" />
@@ -24,11 +37,16 @@
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="kazumi" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
     </queries>
 
     <application
         android:name=".BiliPureApp"
         android:allowBackup="true"
+        android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -72,6 +90,16 @@
                 <data android:mimeType="application/pdf" />
                 <data android:mimeType="text/plain" />
             </intent-filter>
+            <!-- Official Twitch OAuth 2.0 Authorization Code deep link return (short-lived code + state ONLY, never tokens!) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:scheme="mikumiku"
+                    android:host="twitch"
+                    android:pathPrefix="/oauth-callback" />
+            </intent-filter>
         </activity>
 
         <service
@@ -82,6 +110,58 @@
                 <action android:name="androidx.media3.session.MediaSessionService" />
             </intent-filter>
         </service>
+
+        <!-- Embedded Native Changheng (Focus, Ambient Mixer, Xiaomi Notes, Routines, Wellness) -->
+        <activity
+            android:name="com.eric.changheng.ChanghengHostActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BiliPure" />
+
+        <service
+            android:name="com.eric.changheng.service.FocusTimerService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback|specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="persistent_focus_timer_and_dynamic_island" />
+        </service>
+
+        <!-- Changheng Global Quick-Notes Edge Sidebar (常恒速记常驻侧边栏) -->
+        <activity
+            android:name="com.eric.changheng.sidebar.QuickNotesOverlayActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode"
+            android:windowSoftInputMode="adjustResize"
+            android:theme="@style/Theme.BiliPure.TranslucentOverlay" />
+
+        <service
+            android:name="com.eric.changheng.sidebar.QuickNotesSidebarService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="changheng_quick_notes_edge_sidebar" />
+        </service>
+
+        <receiver
+            android:name="com.eric.changheng.service.BootCompletedReceiver"
+            android:enabled="true"
+            android:exported="true"
+            android:directBootAware="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="miui.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
 
         <provider
             android:name="androidx.core.content.FileProvider"

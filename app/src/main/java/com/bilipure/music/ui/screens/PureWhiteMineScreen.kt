@@ -2,6 +2,7 @@ package com.bilipure.music.ui.screens
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,11 +15,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -36,13 +37,13 @@ import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.LightMode
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.People
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,6 +56,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,7 +65,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -71,14 +78,11 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.Font
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
-import com.bilipure.music.R
 import com.bilipure.music.core.util.Formatters
 import com.bilipure.music.domain.model.BiliFavFolder
 import com.bilipure.music.domain.model.BiliUser
@@ -89,14 +93,14 @@ import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import com.bilipure.music.ui.theme.comicHardShadow
 import com.bilipure.music.ui.theme.pressableScale
 import com.bilipure.music.ui.theme.tr
-
-private val MineDisplayFont = FontFamily(
-    Font(R.font.hero_display_extrabold, FontWeight.ExtraBold),
-)
+import com.eric.changheng.model.TimerMode
+import com.eric.changheng.model.TimerPhase
+import com.eric.changheng.service.FocusTimerService
+import com.eric.changheng.ui.components.ChanghengBrandMark
 
 /**
  * Lite Music 「纯白卡片」主题专属我的页 — 1:1 还原 Stitch 定稿 (`white_card_mine_v2`):
- * 1. 顶栏：`Mine` 大标题 + 右上角悬浮纯白圆形设置齿轮按钮
+ * 1. 顶栏：左上角「常恒」品牌入口（含独立运行态计时胶囊）+ 右上角深浅色切换与设置按钮
  * 2. 账号与 DeepSeek AI 整合白卡（账号行右上角带「退出 / 登录」胶囊 + 下半区粉色鲸鱼 DeepSeek AI 引擎入口）
  * 3. 三列带唱片叠层露出效果的快捷白卡：`喜欢`、`最近`、`离线` + 右下角快捷播放圆钮
  * 4. `自建歌单 N | B站收藏夹` 切换 + 右侧 3 枚极简图标（`+` 新建、`≡` 排序、`⊞` 更多工具抽屉收纳漫游模式/我的关注/收藏夹同步/AI配置）
@@ -124,7 +128,7 @@ fun PureWhiteMineScreen(
     onOpenQrLogin: () -> Unit,
     onLogout: () -> Unit,
     onOpenDeepSeekConfig: () -> Unit,
-    onOpenBrowser: () -> Unit = {},
+    onOpenChangheng: () -> Unit = {},
     onOpenLiked: () -> Unit,
     onPlayLiked: () -> Unit,
     onOpenHistory: () -> Unit,
@@ -169,25 +173,18 @@ fun PureWhiteMineScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(20.dp),
     ) {
-        // 1. Top Header: Bold "Mine" + Floating Pure-White Circular Settings Gear
+        // 1. Top Header: Interactive Changheng (常恒) Entry + Floating Theme & Settings Buttons
         item {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    text = tr("Mine", "Mine"),
-                    style = MaterialTheme.typography.displaySmall.copy(
-                        fontFamily = MineDisplayFont,
-                        fontSize = 34.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        letterSpacing = (-0.8).sp,
-                    ),
-                    color = palette.textPrimary,
-                    modifier = Modifier.padding(start = 12.dp),
+                ChanghengMineHeaderEntry(
+                    onClick = onOpenChangheng,
+                    modifier = Modifier.weight(1f),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     val themeAction = if (palette.isDark) {
@@ -439,59 +436,6 @@ fun PureWhiteMineScreen(
                     )
                 }
 
-                // Independent Built-in Via-Style Browser Entry Row (no bottom-bar clutter)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .pressableScale(0.985f)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(palette.bgElevated)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenBrowser()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(11.dp))
-                            .background(palette.accentSoft),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Language,
-                            contentDescription = null,
-                            tint = palette.accent,
-                            modifier = Modifier.size(21.dp),
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = tr("浏览器", "Browser"),
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold,
-                            ),
-                            color = palette.textPrimary,
-                        )
-                        Text(
-                            text = tr("独立极简内置浏览器 · 多标签、广告过滤与电子书下载", "Lightweight built-in browser · Tabs, AdBlock & Downloads"),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
-                            color = palette.textSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = palette.textMuted,
-                        modifier = Modifier.size(19.dp),
-                    )
-                }
             }
         }
 
@@ -1096,6 +1040,175 @@ fun PureWhiteMineScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChanghengMineHeaderEntry(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalBiliPurePalette.current
+    val haptic = LocalHapticFeedback.current
+    val pillShape = if (palette.isComicCard) RoundedCornerShape(3.dp) else RoundedCornerShape(50)
+    val entryLabel = tr("打开常恒", "Open Changheng")
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        // Unified 42.dp floating white capsule pill (identical height, surface & shadow to right-side Moon & Settings pills)
+        Row(
+            modifier = Modifier
+                .height(42.dp)
+                .pressableScale(0.96f)
+                .then(
+                    if (palette.isComicCard) {
+                        Modifier.comicHardShadow(palette, offsetX = 3.dp, offsetY = 3.dp, cornerRadius = 3.dp)
+                    } else {
+                        Modifier.shadow(
+                            elevation = 6.dp,
+                            shape = pillShape,
+                            ambientColor = Color(0x14111216),
+                            spotColor = Color(0x10111216),
+                        )
+                    }
+                )
+                .clip(pillShape)
+                .background(palette.bgSurface)
+                .then(
+                    if (palette.isComicCard) Modifier.border(2.dp, palette.comicBorder, pillShape) else Modifier
+                )
+                .clickable(role = Role.Button) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                }
+                .semantics { contentDescription = entryLabel }
+                .padding(start = 13.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChanghengEightPointStarIcon(
+                isDark = palette.isDark,
+                size = 23.dp,
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = tr("常恒", "Changheng"),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 17.5.sp,
+                    lineHeight = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                ),
+                color = palette.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            ChanghengHeaderLiveBadge()
+            Spacer(Modifier.width(3.dp))
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = palette.textMuted.copy(alpha = 0.68f),
+                modifier = Modifier.size(16.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Changheng (常恒) emblem — renders the user's original 8-pointed compass star PNG
+ * (`R.drawable.ic_changheng_star`, transparent outer background).
+ */
+@Composable
+private fun ChanghengEightPointStarIcon(
+    isDark: Boolean = false,
+    size: androidx.compose.ui.unit.Dp = 23.dp,
+) {
+    val invertFilter = if (isDark) {
+        androidx.compose.ui.graphics.ColorFilter.colorMatrix(
+            androidx.compose.ui.graphics.ColorMatrix(
+                floatArrayOf(
+                    -1f, 0f, 0f, 0f, 255f,
+                    0f, -1f, 0f, 0f, 255f,
+                    0f, 0f, -1f, 0f, 255f,
+                    0f, 0f, 0f, 1f, 0f,
+                ),
+            ),
+        )
+    } else null
+    androidx.compose.foundation.Image(
+        painter = androidx.compose.ui.res.painterResource(id = com.bilipure.music.R.drawable.ic_changheng_star),
+        contentDescription = "常恒",
+        contentScale = ContentScale.Fit,
+        colorFilter = invertFilter,
+        modifier = Modifier.size(size),
+    )
+}
+
+@Composable
+private fun ChanghengHeaderLiveBadge() {
+    val palette = LocalBiliPurePalette.current
+    val timer by FocusTimerService.runtime.collectAsState()
+    val sport by FocusTimerService.sport.collectAsState()
+    val focusActive = timer.phase != TimerPhase.IDLE
+    val sportActive = !focusActive && sport.phase != TimerPhase.IDLE
+    val isRunning = (focusActive && timer.phase == TimerPhase.RUNNING) ||
+        (sportActive && sport.phase == TimerPhase.RUNNING)
+    val activeBadge = when {
+        focusActive -> {
+            val statusText = when {
+                timer.phase != TimerPhase.RUNNING -> tr("已暂停", "Paused")
+                timer.mode == TimerMode.FOCUS -> tr("专注中", "Focus")
+                else -> tr("休息中", "Break")
+            }
+            "$statusText ${timer.formattedClock}"
+        }
+        sportActive -> {
+            val statusText = if (sport.phase == TimerPhase.RUNNING) {
+                tr("运动中", "Sport")
+            } else {
+                tr("已暂停", "Paused")
+            }
+            "$statusText ${sport.formattedClock}"
+        }
+        else -> null
+    } ?: return
+
+    val badgeShape = if (palette.isComicCard) RoundedCornerShape(4.dp) else RoundedCornerShape(50)
+    Spacer(Modifier.width(8.dp))
+    Row(
+        modifier = Modifier
+            .clip(badgeShape)
+            .background(palette.accentSoft)
+            .border(
+                width = if (palette.isComicCard) 1.2.dp else 0.8.dp,
+                color = if (palette.isComicCard) palette.comicBorder else palette.accent.copy(alpha = 0.24f),
+                shape = badgeShape,
+            )
+            .padding(horizontal = 8.dp, vertical = 3.5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(if (isRunning) palette.accent else palette.textMuted),
+        )
+        Text(
+            text = activeBadge,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum",
+            ),
+            color = if (isRunning) palette.accent else palette.textSecondary,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

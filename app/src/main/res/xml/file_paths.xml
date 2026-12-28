@@ -12,4 +12,11 @@
     <files-path
         name="browser_downloads"
         path="browser_downloads/" />
+    <!-- Scoped strictly to embedded Changheng notes long-image share & note media -->
+    <cache-path
+        name="shared_notes"
+        path="shared_notes/" />
+    <files-path
+        name="note_media"
+        path="note_media/" />
 </paths>

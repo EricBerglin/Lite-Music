@@ -76,3 +76,25 @@
 }
 -keep class androidx.work.WorkManagerInitializer { *; }
 -keep class com.bilipure.music.core.preload.ReservePreloadWorker { *; }
+
+# Embedded Changheng Native module (kotlinx.serialization + Foreground Service + Boot Receiver)
+-keep,includedescriptorclasses class com.eric.changheng.**$$serializer { *; }
+-keep @kotlinx.serialization.Serializable class com.eric.changheng.** { *; }
+-keepclassmembers class com.eric.changheng.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.eric.changheng.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep class com.eric.changheng.service.FocusTimerService { *; }
+-keep class com.eric.changheng.service.BootCompletedReceiver { *; }
+-keep class com.eric.changheng.ChanghengHostActivity { *; }
+-keep class com.eric.changheng.sidebar.** { *; }
+
+# Mozilla GeckoView JNI / reflection keeps (required under R8 full mode + -repackageclasses)
+-keep class org.mozilla.gecko.** { *; }
+-keep class org.mozilla.geckoview.** { *; }
+-keepattributes *Annotation*, EnclosingMethod, InnerClasses
+-dontwarn org.mozilla.gecko.**
+-dontwarn org.mozilla.geckoview.**
+-dontwarn org.yaml.snakeyaml.**

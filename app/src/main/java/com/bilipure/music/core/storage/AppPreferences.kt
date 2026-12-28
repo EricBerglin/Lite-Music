@@ -49,6 +49,14 @@ class AppPreferences(context: Context) {
         return PlayerStyle.fromId(prefs.getString(KEY_PLAYER_STYLE, PlayerStyle.PURE_WHITE_CARD.id))
     }
 
+    private val _sakuraEnabled = MutableStateFlow(prefs.getBoolean("player_sakura_enabled", true))
+    val sakuraEnabled: StateFlow<Boolean> = _sakuraEnabled.asStateFlow()
+
+    fun setSakuraEnabled(enabled: Boolean) {
+        _sakuraEnabled.value = enabled
+        prefs.edit().putBoolean("player_sakura_enabled", enabled).apply()
+    }
+
     private val _playerStyle = MutableStateFlow(loadInitialPlayerStyle())
     val playerStyle: StateFlow<PlayerStyle> = _playerStyle.asStateFlow()
 
@@ -95,6 +103,9 @@ class AppPreferences(context: Context) {
 
     private val _glassEffectEnabled = MutableStateFlow(prefs.getBoolean(KEY_GLASS_EFFECT, true))
     val glassEffectEnabled: StateFlow<Boolean> = _glassEffectEnabled.asStateFlow()
+
+    private val _reducedMotionEnabled = MutableStateFlow(prefs.getBoolean(KEY_REDUCED_MOTION, false))
+    val reducedMotionEnabled: StateFlow<Boolean> = _reducedMotionEnabled.asStateFlow()
 
     private val _splashDurationMs = MutableStateFlow(
         run {
@@ -222,6 +233,16 @@ class AppPreferences(context: Context) {
     private val _twitchChatAiTranslateEnabled = MutableStateFlow(prefs.getBoolean(KEY_TWITCH_CHAT_AI_TRANSLATE, false))
     val twitchChatAiTranslateEnabled: StateFlow<Boolean> = _twitchChatAiTranslateEnabled.asStateFlow()
 
+    private val _twitchQualityPreference = MutableStateFlow(prefs.getString(KEY_TWITCH_QUALITY_PREF, "auto").orEmpty().ifBlank { "auto" })
+    val twitchQualityPreference: StateFlow<String> = _twitchQualityPreference.asStateFlow()
+
+    private val _twitchAudioPreference = MutableStateFlow(prefs.getString(KEY_TWITCH_AUDIO_PREF, "remember_last").orEmpty().ifBlank { "remember_last" })
+    val twitchAudioPreference: StateFlow<String> = _twitchAudioPreference.asStateFlow()
+
+    // First use defaults to UNMUTED (false) — never forces muted by default!
+    private val _twitchLastMuted = MutableStateFlow(prefs.getBoolean(KEY_TWITCH_LAST_MUTED, false))
+    val twitchLastMuted: StateFlow<Boolean> = _twitchLastMuted.asStateFlow()
+
     // Multi-platform Graphic Feed settings
     private val _enabledFeedPlatforms = MutableStateFlow(loadEnabledFeedPlatforms())
     val enabledFeedPlatforms: StateFlow<Set<String>> = _enabledFeedPlatforms.asStateFlow()
@@ -274,6 +295,10 @@ class AppPreferences(context: Context) {
     // Novel Reader Preferences (isolated typography, theme, TTS, and background update settings)
     private val _novelReaderConfig = MutableStateFlow(loadNovelReaderConfig())
     val novelReaderConfig: StateFlow<com.bilipure.music.core.novel.NovelReaderConfig> = _novelReaderConfig.asStateFlow()
+
+    // Direct Novel Web Sites (opened in MikuMiku's built-in Chromium browser)
+    private val _novelWebSites = MutableStateFlow(loadNovelWebSites())
+    val novelWebSites: StateFlow<List<com.bilipure.music.core.novel.NovelWebSite>> = _novelWebSites.asStateFlow()
 
     // In-App Self-Update Preferences
     private val _autoUpdateCheckEnabled = MutableStateFlow(prefs.getBoolean(KEY_AUTO_UPDATE_CHECK_ENABLED, true))
@@ -382,6 +407,11 @@ class AppPreferences(context: Context) {
     fun setGlassEffectEnabled(enabled: Boolean) {
         _glassEffectEnabled.value = enabled
         prefs.edit().putBoolean(KEY_GLASS_EFFECT, enabled).apply()
+    }
+
+    fun setReducedMotionEnabled(enabled: Boolean) {
+        _reducedMotionEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_REDUCED_MOTION, enabled).apply()
     }
 
     fun setSplashDurationMs(ms: Int) {
@@ -934,6 +964,23 @@ class AppPreferences(context: Context) {
         prefs.edit().putBoolean(KEY_TWITCH_CHAT_AI_TRANSLATE, enabled).apply()
     }
 
+    fun setTwitchQualityPreference(prefId: String) {
+        val clean = prefId.trim().lowercase().ifBlank { "auto" }
+        _twitchQualityPreference.value = clean
+        prefs.edit().putString(KEY_TWITCH_QUALITY_PREF, clean).apply()
+    }
+
+    fun setTwitchAudioPreference(prefId: String) {
+        val clean = prefId.trim().lowercase().ifBlank { "remember_last" }
+        _twitchAudioPreference.value = clean
+        prefs.edit().putString(KEY_TWITCH_AUDIO_PREF, clean).apply()
+    }
+
+    fun setTwitchLastMuted(muted: Boolean) {
+        _twitchLastMuted.value = muted
+        prefs.edit().putBoolean(KEY_TWITCH_LAST_MUTED, muted).apply()
+    }
+
     fun resetFeedPlatformDefaults() {
         val all = com.bilipure.music.core.feed.FeedPlatform.allIds
         _enabledFeedPlatforms.value = all
@@ -1052,6 +1099,41 @@ class AppPreferences(context: Context) {
         }.getOrDefault(com.bilipure.music.core.novel.NovelReaderConfig())
     }
 
+    private fun loadNovelWebSites(): List<com.bilipure.music.core.novel.NovelWebSite> {
+        val raw = prefs.getString(KEY_NOVEL_WEB_SITES, null)
+            ?: return com.bilipure.music.core.novel.NovelWebSite.defaultSites()
+        return runCatching {
+            json.decodeFromString<List<com.bilipure.music.core.novel.NovelWebSite>>(raw)
+        }.getOrElse { com.bilipure.music.core.novel.NovelWebSite.defaultSites() }
+    }
+
+    fun upsertNovelWebSite(site: com.bilipure.music.core.novel.NovelWebSite) {
+        val normalizedUrl = com.bilipure.music.core.novel.NovelWebSite.normalizeUrl(site.url)
+        if (normalizedUrl.isBlank()) return
+        val clean = site.copy(
+            name = site.name.trim().ifBlank { site.hostLabel },
+            url = normalizedUrl,
+            note = site.note.trim(),
+        )
+        val cur = _novelWebSites.value.toMutableList()
+        val idx = cur.indexOfFirst { it.id == clean.id }
+        if (idx >= 0) cur[idx] = clean else cur.add(0, clean)
+        _novelWebSites.value = cur
+        prefs.edit().putString(KEY_NOVEL_WEB_SITES, json.encodeToString(cur)).apply()
+    }
+
+    fun deleteNovelWebSite(siteId: String) {
+        val updated = _novelWebSites.value.filterNot { it.id == siteId }
+        _novelWebSites.value = updated
+        prefs.edit().putString(KEY_NOVEL_WEB_SITES, json.encodeToString(updated)).apply()
+    }
+
+    fun resetNovelWebSites() {
+        val defaults = com.bilipure.music.core.novel.NovelWebSite.defaultSites()
+        _novelWebSites.value = defaults
+        prefs.edit().putString(KEY_NOVEL_WEB_SITES, json.encodeToString(defaults)).apply()
+    }
+
     private fun sanitizePreloadIntervalHours(hours: Int): Int =
         if (hours in setOf(1, 2, 4, 8)) hours else DEFAULT_BG_PRELOAD_INTERVAL_HOURS
 
@@ -1073,6 +1155,7 @@ class AppPreferences(context: Context) {
         private const val KEY_AUTO_AI_LYRICS = "auto_ai_lyrics"
         private const val KEY_AMBIENT_BG = "ambient_bg_enabled"
         private const val KEY_GLASS_EFFECT = "glass_effect_enabled"
+        private const val KEY_REDUCED_MOTION = "reduced_motion_enabled"
         private const val KEY_SPLASH_DURATION_MS = "splash_duration_ms"
         private const val KEY_MIGRATED_SPLASH_2200_V1 = "migrated_splash_2200_v1"
         const val DEFAULT_SPLASH_DURATION_MS = 2200
@@ -1136,7 +1219,11 @@ class AppPreferences(context: Context) {
         private const val KEY_TWITCH_WORKER_BASE_URL = "twitch_worker_base_url_v1"
         private const val KEY_TWITCH_LANGUAGE_FILTER = "twitch_language_filter_v1"
         private const val KEY_TWITCH_CHAT_AI_TRANSLATE = "twitch_chat_ai_translate_v1"
+        private const val KEY_TWITCH_QUALITY_PREF = "twitch_quality_pref_v1"
+        private const val KEY_TWITCH_AUDIO_PREF = "twitch_audio_pref_v1"
+        private const val KEY_TWITCH_LAST_MUTED = "twitch_last_muted_v1"
         private const val KEY_NOVEL_READER_CONFIG = "mikumi_novel_reader_config_v1"
+        private const val KEY_NOVEL_WEB_SITES = "mikumi_novel_web_sites_v1"
         const val DEFAULT_BG_PRELOAD_INTERVAL_HOURS = 2
         const val DEFAULT_STREAM_CACHE_LIMIT_MB = 500
         const val DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"

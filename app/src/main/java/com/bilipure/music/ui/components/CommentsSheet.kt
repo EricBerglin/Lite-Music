@@ -11,10 +11,25 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -43,21 +58,28 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.SentimentSatisfied
 import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -68,6 +90,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -80,9 +103,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -97,6 +126,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -104,14 +134,20 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import com.bilipure.music.core.ai.BiliAiMusicService
 import com.bilipure.music.core.network.BiliApiService
 import com.bilipure.music.core.util.Formatters
 import com.bilipure.music.domain.model.BiliComment
 import com.bilipure.music.domain.model.BiliEmote
+import com.bilipure.music.domain.model.BiliVideoAiContext
+import com.bilipure.music.domain.model.BiliVideoItem
 import com.bilipure.music.domain.model.CommentSortMode
 import com.bilipure.music.domain.model.Track
 import com.bilipure.music.domain.model.UploadedBiliImage
+import com.bilipure.music.domain.model.VideoAiChatMessage
+import com.bilipure.music.ui.theme.AppThemeId
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
+import com.bilipure.music.ui.theme.paletteFor
 import com.bilipure.music.ui.theme.pressableScale
 import com.bilipure.music.ui.theme.tr
 import kotlinx.coroutines.Dispatchers
@@ -150,11 +186,64 @@ fun VideoCommentsSheet(
     isCurrentPlayingTrack: Boolean,
     onSeekToMs: ((Long) -> Unit)?,
     onDismiss: () -> Unit,
+    aiMusicService: BiliAiMusicService? = null,
+    videoTitle: String = "",
+    videoDesc: String = "",
+    videoAuthor: String = "",
+    videoTname: String = "",
+    videoDurationSec: Int = 0,
+    isDeepSeekConfigured: Boolean = false,
+    onOpenDeepSeekConfig: (() -> Unit)? = null,
+    embeddedInSidePanel: Boolean = false,
+    initialTab: Int = 0,
 ) {
-    val palette = LocalBiliPurePalette.current
+    val outerPalette = LocalBiliPurePalette.current
+    val palette = if (embeddedInSidePanel || outerPalette.isDark) {
+        remember {
+            com.bilipure.music.ui.theme.BiliPurePalette(
+                id = AppThemeId.DARK,
+                isDark = true,
+                bgCanvas = Color(0xFF060608),
+                bgSurface = Color(0xFF111116),
+                bgElevated = Color(0xFF181820),
+                glassSurface = Color(0xFF14141B),
+                glassBorder = Color(0x2EA855F7),
+                accent = Color(0xFFA855F7),
+                accentSecondary = Color(0xFFC084FC),
+                accentSoft = Color(0x2B8B5CF6),
+                goldSoft = Color(0x38F59E0B),
+                roseChipText = Color(0xFFD8B4FE),
+                onAccent = Color.White,
+                onAccentPill = Color.White,
+                textPrimary = Color(0xFFF5F5F7),
+                textSecondary = Color(0xFFB5B5BD),
+                textMuted = Color(0xFF7D7D8C),
+                divider = Color(0x22A855F7),
+                danger = Color(0xFFFF6B8A),
+                success = Color(0xFF4ADE80),
+                ambientTop = Color(0xFF0A0A0E),
+                ambientBottom = Color(0xFF060608),
+                accentFill = Color(0xFF8B5CF6),
+                onAccentFill = Color.White,
+                brandAccentOverride = Color(0xFFA855F7),
+            )
+        }
+    } else {
+        outerPalette
+    }
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+
+    var selectedSheetTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) } // 0 = 评论, 1 = AI 解析
+    var aiSummaryParagraph by remember { mutableStateOf("") }
+    var aiHighlightQuote by remember { mutableStateOf("") }
+    var aiCommentPulse by remember { mutableStateOf("") }
+    var isAiAnalyzing by remember { mutableStateOf(false) }
+    var aiAnalysisDoneForBvid by remember { mutableStateOf("") }
+    var aiFollowUpInput by remember { mutableStateOf("") }
+    var isAiFollowUpLoading by remember { mutableStateOf(false) }
+    val aiFollowUpMessages = remember { mutableStateListOf<Pair<String, String>>() }
 
     var sortMode by remember { mutableStateOf(CommentSortMode.HOT) }
     var comments by remember { mutableStateOf<List<BiliComment>>(emptyList()) }
@@ -285,33 +374,353 @@ fun VideoCommentsSheet(
         loadFirstPage(sortMode)
     }
 
-    val sheetBg = if (palette.isDark) palette.bgSurface else Color.White
+    val topQuotedComments = remember(comments) {
+        comments
+            .filter { it.message.trim().isNotBlank() }
+            .sortedByDescending { it.likeCount }
+            .take(2)
+    }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        containerColor = sheetBg,
-        contentColor = palette.textPrimary,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-    ) {
+    fun runAiVideoAnalysis(force: Boolean = false) {
+        if (aiMusicService == null) return
+        if (!force && aiAnalysisDoneForBvid == track.bvid && aiSummaryParagraph.isNotBlank()) return
+        val resolvedTitle = videoTitle.ifBlank { track.title }
+        val resolvedAuthor = videoAuthor.ifBlank { track.artist }
+        val resolvedDuration = if (videoDurationSec > 0) videoDurationSec else track.durationSec
+
+        if (!isDeepSeekConfigured) {
+            aiSummaryParagraph = buildString {
+                append("《$resolvedTitle》")
+                if (resolvedAuthor.isNotBlank()) append("由 UP 主「$resolvedAuthor」发布")
+                if (videoTname.isNotBlank()) append("，归属「$videoTname」分区")
+                append("。")
+                if (videoDesc.isNotBlank()) {
+                    append(videoDesc.trim().replace("\n", " ").take(110))
+                }
+            }
+            aiHighlightQuote = if (videoDesc.isNotBlank()) {
+                "简介亮点：${videoDesc.trim().replace("\n", " ").take(100)}"
+            } else {
+                "看点提示：配置 DeepSeek API 后可自动结合视频字幕、章节与热门评论生成深度 AI 解析。"
+            }
+            aiCommentPulse = if (topQuotedComments.isNotEmpty()) {
+                "评论区已有 ${if (totalCount > 0) totalCount else comments.size} 条互动，以下为当前点赞最高的两条代表性热评："
+            } else {
+                "评论区讨论正在酝酿中，欢迎发表你的看法。"
+            }
+            aiAnalysisDoneForBvid = track.bvid
+            return
+        }
+
+        isAiAnalyzing = true
+        val snapComments = comments.sortedByDescending { it.likeCount }.take(5)
+        scope.launch {
+            val ctx = runCatching {
+                api.getVideoAiContext(
+                    video = BiliVideoItem(
+                        bvid = track.bvid,
+                        aid = resolvedAid,
+                        cid = track.cid,
+                        title = resolvedTitle,
+                        authorName = resolvedAuthor,
+                        durationSec = resolvedDuration,
+                        desc = videoDesc,
+                        tname = videoTname,
+                    ),
+                )
+            }.getOrElse {
+                BiliVideoAiContext(
+                    bvid = track.bvid,
+                    title = resolvedTitle,
+                    authorName = resolvedAuthor,
+                    durationSec = resolvedDuration,
+                    desc = videoDesc,
+                    tname = videoTname,
+                )
+            }
+            val commentsBrief = snapComments.mapIndexed { idx, c ->
+                "${idx + 1}. ${c.userName}（${c.likeCount}赞）：${c.message.replace("\n", " ").take(90)}"
+            }.joinToString("\n")
+            val prompt = buildString {
+                appendLine("请像抖音「AI 解析」那样，用自然简洁的中文分三段输出（严格保留方括号标签，不要使用 Markdown 标题符号）：")
+                appendLine("[核心解析] 用 2 句精炼概括视频核心内容与看点。")
+                appendLine("[背景延伸] 用 1~2 句补充关键背景、出处或核心细节。")
+                appendLine("[评论风向] 用 1~2 句概括评论区观众的主要观点与情绪共鸣。")
+                if (commentsBrief.isNotBlank()) {
+                    appendLine("参考高赞评论：")
+                    appendLine(commentsBrief)
+                }
+            }
+            val raw = runCatching {
+                aiMusicService.askAboutVideo(
+                    ctx = ctx,
+                    history = emptyList(),
+                    question = prompt,
+                    isSummaryRequest = true,
+                )
+            }.getOrNull()
+
+            if (!raw.isNullOrBlank()) {
+                val clean = raw.replace("**", "").trim()
+                val p1 = Regex("""\[核心解析\]([\s\S]*?)(?=\[背景延伸\]|\[评论风向\]|$)""").find(clean)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val p2 = Regex("""\[背景延伸\]([\s\S]*?)(?=\[评论风向\]|$)""").find(clean)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                val p3 = Regex("""\[评论风向\]([\s\S]*?)$""").find(clean)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+                if (p1.isNotBlank() || p2.isNotBlank() || p3.isNotBlank()) {
+                    aiSummaryParagraph = p1.ifBlank { clean.take(140) }
+                    aiHighlightQuote = p2
+                    aiCommentPulse = p3
+                } else {
+                    val paras = clean.split(Regex("\n+")).map { it.trim() }.filter { it.isNotBlank() }
+                    aiSummaryParagraph = paras.getOrNull(0).orEmpty()
+                    aiHighlightQuote = paras.getOrNull(1).orEmpty()
+                    aiCommentPulse = paras.drop(2).joinToString(" ")
+                }
+                aiAnalysisDoneForBvid = track.bvid
+            } else {
+                aiSummaryParagraph = "《$resolvedTitle》——暂时无法连接到 AI 服务，已为你精选评论区高赞观点："
+                aiHighlightQuote = ""
+                aiCommentPulse = ""
+            }
+            isAiAnalyzing = false
+        }
+    }
+
+    fun sendAiFollowUp() {
+        val q = aiFollowUpInput.trim()
+        if (q.isBlank() || isAiFollowUpLoading || aiMusicService == null) return
+        if (!isDeepSeekConfigured) {
+            onOpenDeepSeekConfig?.invoke()
+            Toast.makeText(context, "请先配置 DeepSeek API Key", Toast.LENGTH_SHORT).show()
+            return
+        }
+        aiFollowUpInput = ""
+        isAiFollowUpLoading = true
+        val resolvedTitle = videoTitle.ifBlank { track.title }
+        val resolvedAuthor = videoAuthor.ifBlank { track.artist }
+        val resolvedDuration = if (videoDurationSec > 0) videoDurationSec else track.durationSec
+        scope.launch {
+            val ctx = BiliVideoAiContext(
+                bvid = track.bvid,
+                title = resolvedTitle,
+                authorName = resolvedAuthor,
+                durationSec = resolvedDuration,
+                desc = videoDesc,
+                tname = videoTname,
+            )
+            val reply = runCatching {
+                aiMusicService.askAboutVideo(
+                    ctx = ctx,
+                    history = emptyList(),
+                    question = q,
+                    isSummaryRequest = false,
+                )
+            }.getOrElse { err -> err.message ?: "AI 暂时无法回答，请稍后再试" }
+            aiFollowUpMessages.add(q to reply.replace("**", "").trim())
+            isAiFollowUpLoading = false
+        }
+    }
+
+    LaunchedEffect(selectedSheetTab, track.bvid, comments.size) {
+        if (selectedSheetTab == 1 && aiMusicService != null && aiAnalysisDoneForBvid != track.bvid && !isAiAnalyzing) {
+            runAiVideoAnalysis(force = false)
+        }
+    }
+
+    val sheetBg = if (embeddedInSidePanel) Color(0xFF111116) else if (palette.isDark) palette.bgSurface else Color.White
+
+    @Composable
+    fun CommentsPanelBody(modifier: Modifier = Modifier) {
+        CompositionLocalProvider(LocalBiliPurePalette provides palette) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.86f),
+            modifier = modifier
+                .background(sheetBg)
+                .pointerInput(aiMusicService != null, selectedSheetTab) {
+                    if (aiMusicService == null) return@pointerInput
+                    var accumX = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { accumX = 0f },
+                        onHorizontalDrag = { _, dragAmount ->
+                            accumX += dragAmount
+                        },
+                        onDragEnd = {
+                            if (selectedSheetTab == 0 && kotlin.math.abs(accumX) >= 85f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedSheetTab = 1
+                            } else if (selectedSheetTab == 1 && kotlin.math.abs(accumX) >= 85f) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedSheetTab = 0
+                            }
+                            accumX = 0f
+                        },
+                        onDragCancel = { accumX = 0f },
+                    )
+                },
         ) {
-            // Heybox-style clean Comments Header (top video title removed for cleaner space)
-            Column(
+            // Douyin-style Header: [评论 <count>]  [AI 解析]   |   Right: Sort toggle / Refresh + Close (in side panel)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp),
+                    .padding(horizontal = 14.dp, vertical = if (embeddedInSidePanel) 8.dp else 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                HeyboxCommentsHeaderRow(
-                    totalCount = totalCount,
-                    sortMode = sortMode,
-                    onToggleSort = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        sortMode = if (sortMode == CommentSortMode.HOT) CommentSortMode.LATEST else CommentSortMode.HOT
-                    },
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(22.dp),
+                ) {
+                    val commentsSelected = selectedSheetTab == 0
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .clickable(
+                                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                indication = null,
+                            ) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                selectedSheetTab = 0
+                            }
+                            .padding(vertical = 4.dp),
+                    ) {
+                        val countSuffix = if (totalCount > 0L) " ${Formatters.formatPlayCount(totalCount)}" else ""
+                        Text(
+                            text = "评论$countSuffix",
+                            fontSize = 15.sp,
+                            fontWeight = if (commentsSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (commentsSelected) palette.textPrimary else palette.textMuted,
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        Box(
+                            modifier = Modifier
+                                .width(if (commentsSelected) 40.dp else 0.dp)
+                                .height(2.6.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(if (commentsSelected) Color(0xFF8B5CF6) else Color.Transparent),
+                        )
+                    }
+
+                    if (aiMusicService != null) {
+                        val aiSelected = selectedSheetTab == 1
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                                    indication = null,
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedSheetTab = 1
+                                }
+                                .padding(vertical = 4.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = if (aiSelected) Color(0xFFA855F7) else Color(0xCC8B5CF6),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Text(
+                                    text = "AI 解析",
+                                    fontSize = 15.sp,
+                                    fontWeight = if (aiSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (aiSelected) palette.textPrimary else palette.textMuted,
+                                )
+                            }
+                            Spacer(Modifier.height(5.dp))
+                            Box(
+                                modifier = Modifier
+                                    .width(if (aiSelected) 46.dp else 0.dp)
+                                    .height(2.6.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (aiSelected) Color(0xFF8B5CF6) else Color.Transparent),
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (selectedSheetTab == 0) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0xFF1A1A22))
+                                .border(0.6.dp, Color(0x22FFFFFF), RoundedCornerShape(50))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    sortMode = if (sortMode == CommentSortMode.HOT) CommentSortMode.LATEST else CommentSortMode.HOT
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SwapVert,
+                                contentDescription = null,
+                                tint = palette.textSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = if (sortMode == CommentSortMode.HOT) "按热度" else "按时间",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSecondary,
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(palette.bgElevated)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    runAiVideoAnalysis(force = true)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "重新解析",
+                                tint = Color(0xFFA855F7),
+                                modifier = Modifier.size(14.dp),
+                            )
+                            Text(
+                                text = "重新解析",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSecondary,
+                            )
+                        }
+                    }
+
+                    if (embeddedInSidePanel) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x26FFFFFF))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onDismiss()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭",
+                                tint = Color.White,
+                                modifier = Modifier.size(17.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(
@@ -319,6 +728,301 @@ fun VideoCommentsSheet(
                 thickness = 0.8.dp,
             )
 
+            val commentsReducedMotion = com.bilipure.music.ui.theme.LocalReducedMotion.current
+            AnimatedContent(
+                targetState = if (selectedSheetTab == 1 && aiMusicService != null) 1 else 0,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                transitionSpec = {
+                    if (commentsReducedMotion) {
+                        fadeIn(tween(com.bilipure.music.ui.theme.BiliPureMotion.REDUCED_FADE_MS)) togetherWith
+                            fadeOut(tween(com.bilipure.music.ui.theme.BiliPureMotion.REDUCED_FADE_MS))
+                    } else {
+                        val toAi = targetState > initialState
+                        (slideInHorizontally(
+                            animationSpec = tween(durationMillis = 260, easing = com.bilipure.music.ui.theme.BiliPureMotion.PageEasing),
+                            initialOffsetX = { fullW -> if (toAi) (fullW * 0.40f).toInt() else -(fullW * 0.40f).toInt() },
+                        ) + fadeIn(animationSpec = tween(durationMillis = 220, easing = com.bilipure.music.ui.theme.BiliPureMotion.PageEasing))) togetherWith
+                            (slideOutHorizontally(
+                                animationSpec = tween(durationMillis = 220, easing = com.bilipure.music.ui.theme.BiliPureMotion.PageEasing),
+                                targetOffsetX = { fullW -> if (toAi) -(fullW * 0.30f).toInt() else (fullW * 0.30f).toInt() },
+                            ) + fadeOut(animationSpec = tween(durationMillis = 160)))
+                    }
+                },
+                label = "commentsAiTabTransition",
+            ) { tabState ->
+            if (tabState == 1 && aiMusicService != null) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                // Douyin-style AI Analysis Pane + Top-2 Quoted High-Like Comments
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    if (isAiAnalyzing) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 36.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                WhiteCardRefreshLoader(badgeSize = 38.dp, iconSize = 20.dp, tint = Color(0xFFA855F7))
+                                Text(
+                                    text = "AI 正在解析视频内容与高赞评论…",
+                                    fontSize = 12.5.sp,
+                                    color = palette.textSecondary,
+                                )
+                            }
+                        }
+                    } else {
+                        if (aiSummaryParagraph.isNotBlank()) {
+                            Text(
+                                text = aiSummaryParagraph,
+                                fontSize = 14.5.sp,
+                                lineHeight = 23.sp,
+                                color = palette.textPrimary,
+                            )
+                        }
+
+                        if (aiHighlightQuote.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(2.5.dp)
+                                        .height(54.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color(0xFFA855F7)),
+                                )
+                                Text(
+                                    text = aiHighlightQuote,
+                                    fontSize = 13.8.sp,
+                                    lineHeight = 22.sp,
+                                    color = palette.textSecondary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+
+                        if (aiCommentPulse.isNotBlank()) {
+                            Text(
+                                text = aiCommentPulse,
+                                fontSize = 14.sp,
+                                lineHeight = 22.sp,
+                                color = palette.textPrimary.copy(alpha = 0.92f),
+                            )
+                        }
+
+                        // Top-2 High-Like Quoted Comments (Douyin vertical-line avatar + quote style!)
+                        if (topQuotedComments.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(2.dp)
+                                        .height((topQuotedComments.size * 34).dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(palette.divider.copy(alpha = 0.9f)),
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    topQuotedComments.forEach { hot ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    selectedSheetTab = 0
+                                                }
+                                                .padding(vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            AsyncImage(
+                                                model = hot.userAvatar,
+                                                contentDescription = hot.userName,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(palette.bgElevated),
+                                            )
+                                            Text(
+                                                text = "${hot.message.replace("\n", " ").trim()} ”",
+                                                fontSize = 13.sp,
+                                                lineHeight = 19.sp,
+                                                color = palette.textSecondary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (hot.likeCount > 0L) {
+                                                Text(
+                                                    text = "赞 ${Formatters.formatPlayCount(hot.likeCount)}",
+                                                    fontSize = 10.5.sp,
+                                                    color = Color(0xFFA855F7),
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!isDeepSeekConfigured && onOpenDeepSeekConfig != null) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xFF8B5CF6))
+                                    .clickable { onOpenDeepSeekConfig() }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                            ) {
+                                Text(
+                                    text = "配置 DeepSeek 开启完整 AI 解析",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+
+                        // Follow-up AI Q&A messages
+                        aiFollowUpMessages.forEach { (q, a) ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(palette.bgElevated)
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "问：$q",
+                                    fontSize = 12.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFC084FC),
+                                )
+                                Text(
+                                    text = a,
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 21.sp,
+                                    color = palette.textPrimary,
+                                )
+                            }
+                        }
+                        if (isAiFollowUpLoading) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                WhiteCardRefreshLoader(badgeSize = 24.dp, iconSize = 13.dp, tint = Color(0xFFA855F7))
+                                Text("AI 思考中…", fontSize = 12.sp, color = palette.textMuted)
+                            }
+                        }
+                    }
+                }
+
+                // Bottom Douyin-style Floating "问 AI" Capsule Bar
+                HorizontalDivider(color = if (palette.isDark) palette.divider else Color(0xFFF0F2F5), thickness = 0.7.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(sheetBg)
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(palette.bgElevated)
+                            .border(0.8.dp, Color(0x3DA855F7), RoundedCornerShape(50))
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = null,
+                            tint = Color(0xFFA855F7),
+                            modifier = Modifier.size(17.dp),
+                        )
+                        BasicTextField(
+                            value = aiFollowUpInput,
+                            onValueChange = { aiFollowUpInput = it },
+                            singleLine = true,
+                            textStyle = TextStyle(
+                                color = palette.textPrimary,
+                                fontSize = 13.sp,
+                            ),
+                            cursorBrush = SolidColor(Color(0xFFA855F7)),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                            keyboardActions = KeyboardActions(onSend = { sendAiFollowUp() }),
+                            decorationBox = { inner ->
+                                Box(contentAlignment = Alignment.CenterStart) {
+                                    if (aiFollowUpInput.isEmpty()) {
+                                        Text(
+                                            text = "问 AI 关于这个视频的问题…",
+                                            fontSize = 13.sp,
+                                            color = palette.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    inner()
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(if (aiFollowUpInput.isNotBlank()) Color(0xFF8B5CF6) else palette.bgElevated)
+                            .clickable(enabled = aiFollowUpInput.isNotBlank() && !isAiFollowUpLoading) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                sendAiFollowUp()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "发送",
+                            tint = if (aiFollowUpInput.isNotBlank()) Color.White else palette.textMuted,
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
             when {
                 isLoading -> {
                     Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
@@ -473,29 +1177,70 @@ fun VideoCommentsSheet(
                     .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
+                Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.bgElevated)
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xFF1A1A22))
+                        .border(0.7.dp, Color(0x26FFFFFF), RoundedCornerShape(50))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             replyTarget = null
                             showComposer = true
                         }
-                        .padding(horizontal = 13.dp),
-                    contentAlignment = Alignment.CenterStart,
+                        .padding(start = 15.dp, end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
                         text = if (commentDraft.isNotBlank()) commentDraft else "来说点什么吧!",
-                        fontSize = 12.5.sp,
+                        fontSize = 13.sp,
                         color = if (commentDraft.isNotBlank()) palette.textPrimary else palette.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.SentimentSatisfied,
+                            contentDescription = "表情",
+                            tint = Color(0xFFB5B5BD),
+                            modifier = Modifier.size(19.dp),
+                        )
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            contentDescription = "发送",
+                            tint = Color(0xFF8B5CF6),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
+            }
+            }
+            }
+        }
+        }
+    }
+
+    if (embeddedInSidePanel) {
+        CommentsPanelBody(modifier = Modifier.fillMaxSize())
+    } else {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            containerColor = sheetBg,
+            contentColor = palette.textPrimary,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            CommentsPanelBody(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.86f),
+            )
         }
     }
 
@@ -784,34 +1529,173 @@ private suspend fun saveImageUrlToGallery(
 }
 
 /**
- * Official Bilibili user level badge (LV0–LV6) with authentic official Bilibili color calibration:
- * LV0/1 gray (#BFBFBF), LV2 mint green (#95DDB2), LV3 sky blue (#92D1E5),
- * LV4 apricot orange (#FFB37C), LV5 vivid orange (#FF6C00), LV6 classic red (#FF0000).
+ * Official Bilibili user level badge (LV0–LV6) with authentic official Bilibili color calibration
+ * and tiered translucent flowing light effects:
+ * - LV6: translucent rainbow flowing sheen & border glow
+ * - LV5: translucent golden flowing sheen & border glow
+ * - LV4/LV3/LV2/LV0-1: level-tinted translucent flowing shimmer
  */
 @Composable
 fun BiliLevelBadge(
     level: Int,
     modifier: Modifier = Modifier,
 ) {
+    val clamped = level.coerceIn(0, 6)
     val bgColor = when {
-        level >= 6 -> Color(0xFFFF0000)
-        level == 5 -> Color(0xFFFF6C00)
-        level == 4 -> Color(0xFFFFB37C)
-        level == 3 -> Color(0xFF92D1E5)
-        level == 2 -> Color(0xFF95DDB2)
+        clamped >= 6 -> Color(0xFFFF0000)
+        clamped == 5 -> Color(0xFFFF6C00)
+        clamped == 4 -> Color(0xFFFFB37C)
+        clamped == 3 -> Color(0xFF92D1E5)
+        clamped == 2 -> Color(0xFF95DDB2)
         else -> Color(0xFFBFBFBF)
     }
+    val sheenColors = remember(clamped) {
+        when {
+            // LV6: 七彩透明流光
+            clamped >= 6 -> listOf(
+                Color.Transparent,
+                Color(0x88FF4D8D),
+                Color(0x90FFA726),
+                Color(0x8CFFEB3B),
+                Color(0x844ADE80),
+                Color(0x8C38BDF8),
+                Color(0x8CA855F7),
+                Color.Transparent,
+            )
+            // LV5: 金色透明流光
+            clamped == 5 -> listOf(
+                Color.Transparent,
+                Color(0x70FFD54F),
+                Color(0xB8FFF8D6),
+                Color(0x88FFCA28),
+                Color(0x55FFB300),
+                Color.Transparent,
+            )
+            // LV4: 暖杏琥珀透明流光
+            clamped == 4 -> listOf(
+                Color.Transparent,
+                Color(0x58FFE0B2),
+                Color(0x80FFFFFF),
+                Color(0x50FFD180),
+                Color.Transparent,
+            )
+            // LV3: 冰蓝透明流光
+            clamped == 3 -> listOf(
+                Color.Transparent,
+                Color(0x58B3E5FC),
+                Color(0x80FFFFFF),
+                Color(0x5081D4FA),
+                Color.Transparent,
+            )
+            // LV2: 薄荷翡翠透明流光
+            clamped == 2 -> listOf(
+                Color.Transparent,
+                Color(0x55C8F7DC),
+                Color(0x78FFFFFF),
+                Color(0x4CA7F3D0),
+                Color.Transparent,
+            )
+            // LV0/1: 淡银白透明扫光
+            else -> listOf(
+                Color.Transparent,
+                Color(0x48FFFFFF),
+                Color.Transparent,
+            )
+        }
+    }
+    val borderColors = remember(clamped) {
+        when {
+            clamped >= 6 -> listOf(
+                Color(0xAAFF4D8D),
+                Color(0xAAFFEB3B),
+                Color(0xAA38BDF8),
+                Color(0xAAA855F7),
+                Color(0xAAFF4D8D),
+            )
+            clamped == 5 -> listOf(
+                Color(0x77FFD54F),
+                Color(0xCCFFF8D6),
+                Color(0x88FFB300),
+                Color(0x77FFD54F),
+            )
+            else -> null
+        }
+    }
+    val durationMs = when {
+        clamped >= 6 -> 2200
+        clamped == 5 -> 2500
+        clamped == 4 -> 2900
+        clamped == 3 -> 3100
+        clamped == 2 -> 3300
+        else -> 3800
+    }
+    val transition = rememberInfiniteTransition(label = "biliLevelShimmer")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = durationMs, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "biliLevelShimmerProgress",
+    )
     Box(
         modifier = modifier
             .height(14.5.dp)
             .widthIn(min = 27.dp)
             .clip(RoundedCornerShape(3.5.dp))
-            .background(bgColor)
+            .drawBehind {
+                drawRect(color = bgColor)
+                val w = size.width
+                val h = size.height
+                val bandWidth = if (clamped >= 6) w * 1.45f else w * 1.05f
+                val travel = w + bandWidth * 2f
+                val startX = -bandWidth + travel * progress
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = sheenColors,
+                        start = Offset(startX, 0f),
+                        end = Offset(startX + bandWidth, h),
+                    ),
+                )
+            }
+            .drawWithContent {
+                drawContent()
+                val w = size.width
+                val h = size.height
+                val bandWidth = if (clamped >= 6) w * 1.15f else w * 0.85f
+                val travel = w + bandWidth * 2f
+                val startX = -bandWidth + travel * progress
+                val topGlassAlpha = if (clamped >= 5) 0.24f else 0.14f
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = topGlassAlpha),
+                            Color.Transparent,
+                        ),
+                        start = Offset(startX, 0f),
+                        end = Offset(startX + bandWidth, h),
+                    ),
+                )
+                if (borderColors != null) {
+                    val borderOffset = w * 2f * progress
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colors = borderColors,
+                            start = Offset(borderOffset - w, 0f),
+                            end = Offset(borderOffset + w, h),
+                        ),
+                        cornerRadius = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx()),
+                        style = Stroke(width = 0.85.dp.toPx()),
+                    )
+                }
+            }
             .padding(horizontal = 5.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = "Lv.${level.coerceIn(0, 6)}",
+            text = "Lv.$clamped",
             style = TextStyle(
                 fontFamily = FontFamily.SansSerif,
                 fontSize = 9.sp,
@@ -1395,25 +2279,51 @@ internal fun CommentCard(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         if (comment.userLevel > 0) {
-                            BiliLevelBadge(level = comment.userLevel)
+                            if (palette.isDark) {
+                                val isLv6 = comment.userLevel >= 6
+                                Box(
+                                    modifier = Modifier
+                                        .height(16.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (isLv6) Color(0x2B8B5CF6) else Color(0xFF23232D))
+                                        .padding(horizontal = 6.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "LV${comment.userLevel}",
+                                        style = TextStyle(
+                                            fontFamily = FontFamily.SansSerif,
+                                            fontSize = 9.sp,
+                                            lineHeight = 9.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (isLv6) Color(0xFFC084FC) else Color(0xFFB5B5BD),
+                                            platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            } else {
+                                BiliLevelBadge(level = comment.userLevel)
+                            }
                         }
                         if (comment.isUpAuthor) {
                             Box(
                                 modifier = Modifier
-                                    .height(14.5.dp)
-                                    .clip(RoundedCornerShape(3.5.dp))
-                                    .background(palette.accentFill)
-                                    .padding(horizontal = 3.5.dp),
+                                    .height(16.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (palette.isDark) Color(0xFF8B5CF6) else palette.accentFill)
+                                    .padding(horizontal = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = "UP",
+                                    text = "UP主",
                                     style = TextStyle(
                                         fontFamily = FontFamily.SansSerif,
-                                        fontSize = 8.5.sp,
-                                        lineHeight = 8.5.sp,
+                                        fontSize = 9.sp,
+                                        lineHeight = 9.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = palette.onAccentFill,
+                                        color = Color.White,
                                         platformStyle = PlatformTextStyle(includeFontPadding = false),
                                     ),
                                     maxLines = 1,
@@ -1424,19 +2334,19 @@ internal fun CommentCard(
                         if (comment.isPinned) {
                             Box(
                                 modifier = Modifier
-                                    .height(14.5.dp)
-                                    .clip(RoundedCornerShape(3.5.dp))
-                                    .background(palette.accentSoft)
-                                    .padding(horizontal = 4.dp),
+                                    .height(16.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (palette.isDark) Color(0xFF24242E) else palette.accentSoft)
+                                    .padding(horizontal = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     text = "置顶",
                                     style = TextStyle(
-                                        fontSize = 8.5.sp,
-                                        lineHeight = 8.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = palette.accent,
+                                        fontSize = 9.sp,
+                                        lineHeight = 9.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (palette.isDark) Color(0xFFB5B5BD) else palette.accent,
                                         platformStyle = PlatformTextStyle(includeFontPadding = false),
                                     ),
                                     maxLines = 1,
@@ -1628,9 +2538,14 @@ internal fun CommentCard(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(palette.bgElevated.copy(alpha = if (palette.isDark) 0.7f else 0.78f))
-                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (palette.isDark) Color(0xFF181820) else palette.bgElevated.copy(alpha = 0.78f))
+                        .border(
+                            width = 0.6.dp,
+                            color = if (palette.isDark) Color(0x1EFFFFFF) else Color.Transparent,
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     subsToShow.forEach { sub ->

@@ -53,6 +53,56 @@ enum class NovelStatus(val labelZh: String) {
 }
 
 @Serializable
+data class NovelWebSite(
+    val id: String,
+    val name: String,
+    val url: String,
+    val note: String = "",
+    val isBuiltIn: Boolean = false,
+) {
+    val hostLabel: String
+        get() = runCatching { java.net.URI(url).host.orEmpty().removePrefix("www.") }
+            .getOrDefault("")
+            .ifBlank { url.removePrefix("https://").removePrefix("http://").substringBefore('/') }
+
+    companion object {
+        fun normalizeUrl(raw: String): String {
+            val trimmed = raw.trim()
+            if (trimmed.isBlank()) return ""
+            return if (trimmed.startsWith("https://", ignoreCase = true) || trimmed.startsWith("http://", ignoreCase = true)) {
+                trimmed
+            } else {
+                "https://$trimmed"
+            }
+        }
+
+        fun defaultSites(): List<NovelWebSite> = listOf(
+            NovelWebSite(
+                id = "builtin_shu9999",
+                name = "笔趣阁02",
+                url = "https://shu9999.com/%E7%AC%94%E8%B6%A3%E9%98%8102/",
+                note = "内置浏览器直达 · 支持阅读模式与广告拦截",
+                isBuiltIn = true,
+            ),
+            NovelWebSite(
+                id = "builtin_66lai",
+                name = "66lai 小说",
+                url = "https://www.66lai.com",
+                note = "内置浏览器直达 · 支持阅读模式与广告拦截",
+                isBuiltIn = true,
+            ),
+            NovelWebSite(
+                id = "builtin_ncjjjz",
+                name = "ncjjjz",
+                url = "https://www.ncjjjz.com",
+                note = "内置浏览器直达 · 支持阅读模式与广告拦截",
+                isBuiltIn = true,
+            ),
+        )
+    }
+}
+
+@Serializable
 enum class NovelSourceType(val labelZh: String) {
     WIKISOURCE_API("公版维基文库"),
     GUTENDEX_API("古登堡公版书库"),

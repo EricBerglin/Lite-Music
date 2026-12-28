@@ -3,6 +3,7 @@ package com.bilipure.music.ui.screens
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -35,7 +36,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
@@ -49,7 +54,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -95,6 +103,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -179,6 +188,7 @@ fun BiliArticleColumnScreen(
     onSelectTopic: (ArticleTopicTab) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
+    onOpenDynamicVideo: (BiliArticleItem) -> Unit,
     onOpenBiliArticle: (BiliArticleItem) -> Unit,
     onOpenBiliComments: (BiliArticleItem) -> Unit,
     onToggleBiliLike: (BiliArticleItem) -> Unit,
@@ -223,8 +233,15 @@ fun BiliArticleColumnScreen(
     ) -> Unit = { _, _, _, _ -> },
     onClearFeedbackProfile: () -> Unit = {},
     onScrollTopChanged: (Boolean) -> Unit = {},
+    onOpenReddit: () -> Unit = {},
+    onOpenPinterest: () -> Unit = {},
+    onOpenPixiv: () -> Unit = {},
     onOpenDeepSeekConfig: () -> Unit,
     onSwipeBackToHome: () -> Unit,
+    embeddedInVideoPager: Boolean = false,
+    topContentPadding: Dp = 0.dp,
+    initialHeaderClearance: Dp = 0.dp,
+    onTopHeaderVisibilityChange: (Boolean) -> Unit = {},
 ) {
     val palette = LocalBiliPurePalette.current
     val context = LocalContext.current
@@ -232,7 +249,7 @@ fun BiliArticleColumnScreen(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val pullState = rememberPullToRefreshState()
-    val isOtherChannel = selectedTopic == ArticleTopicTab.OTHER
+    val isOtherChannel = false
     val channelListStates = remember { mutableMapOf<String, LazyListState>() }
     val activeChannelKey = remember(selectedTopic, selectedOtherPlatforms) {
         if (selectedTopic == ArticleTopicTab.OTHER) {
@@ -346,36 +363,390 @@ fun BiliArticleColumnScreen(
 
     val targetSpaceDp = when {
         isScrolledDown -> 0.dp
-        isPullRefreshing -> 58.dp
+        isPullRefreshing -> 52.dp
         pullFraction > 0.01f -> {
             val raw = if (pullFraction <= 1f) {
-                pullFraction * 66f
+                pullFraction * 56f
             } else {
-                66f + (pullFraction - 1f) * 26f
+                56f + (pullFraction - 1f) * 18f
             }
-            raw.coerceAtMost(84f).dp
+            raw.coerceAtMost(70f).dp
         }
         else -> 0.dp
     }
     val pullSpaceDp by animateDpAsState(
         targetValue = targetSpaceDp,
         animationSpec = if (!isPullRefreshing && pullFraction > 0.01f && !isScrolledDown) {
-            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessHigh)
+            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 700f)
         } else {
-            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+            spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 420f)
         },
         label = "colPullSpaceDp",
     )
 
-    Column(
+    var isTopHeaderVisible by remember { mutableStateOf(true) }
+    val curIsScrolledDown by rememberUpdatedState(isScrolledDown)
+    LaunchedEffect(isScrolledDown) {
+        if (!isScrolledDown) isTopHeaderVisible = true
+    }
+    LaunchedEffect(isTopHeaderVisible) {
+        onTopHeaderVisibilityChange(isTopHeaderVisible)
+    }
+    val topHeaderNestedScroll = remember {
+        object : NestedScrollConnection {
+            private var accumulatedDelta = 0f
+
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source != NestedScrollSource.UserInput) return Offset.Zero
+                val dy = available.y
+                if (dy < 0f) {
+                    accumulatedDelta = if (accumulatedDelta > 0f) dy else accumulatedDelta + dy
+                    if (accumulatedDelta < -28f) {
+                        isTopHeaderVisible = false
+                        accumulatedDelta = 0f
+                    }
+                } else if (dy > 0f) {
+                    accumulatedDelta = if (accumulatedDelta < 0f) dy else accumulatedDelta + dy
+                    if (accumulatedDelta > 18f || !curIsScrolledDown) {
+                        isTopHeaderVisible = true
+                        accumulatedDelta = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    val categoryBarContent: @Composable () -> Unit = {
+        // 1.5 Pinned Category Channel Bar (精选推荐 | 用户日常 | ... stays visible while scrolling!)
+        Column(modifier = Modifier.fillMaxWidth()) {
+            val visibleRowTabs = ArticleTopicTab.biliPrimaryTabs
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    items(visibleRowTabs, key = { it.id }) { tab ->
+                        val selected = activeSearchQuery.isBlank() && tab == selectedTopic
+                        Box(
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = null,
+                                    indication = null,
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    focusManager.clearFocus()
+                                    showMoreTopics = false
+                                    onSelectTopic(tab)
+                                }
+                                .padding(vertical = 3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Text(
+                                    text = tab.label,
+                                    fontSize = if (selected) 14.5.sp else 13.5.sp,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (selected) {
+                                        if (embeddedInVideoPager) palette.accent
+                                        else if (palette.isDark) palette.textPrimary
+                                        else Color(0xFF14161A)
+                                    } else {
+                                        palette.textSecondary
+                                    },
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                                if (embeddedInVideoPager && selected) {
+                                    Spacer(Modifier.height(2.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .width(16.dp)
+                                            .height(2.2.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(palette.accent),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    item(key = "external_reddit") {
+                        Box(
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = null,
+                                    indication = null,
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    focusManager.clearFocus()
+                                    showMoreTopics = false
+                                    onOpenReddit()
+                                }
+                                .padding(vertical = 3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Reddit",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                    item(key = "external_pinterest") {
+                        Box(
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = null,
+                                    indication = null,
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    focusManager.clearFocus()
+                                    showMoreTopics = false
+                                    onOpenPinterest()
+                                }
+                                .padding(vertical = 3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Pinterest",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                    item(key = "external_pixiv") {
+                        Box(
+                            modifier = Modifier
+                                .clickable(
+                                    interactionSource = null,
+                                    indication = null,
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    focusManager.clearFocus()
+                                    showMoreTopics = false
+                                    onOpenPixiv()
+                                }
+                                .padding(vertical = 3.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Pixiv",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .padding(end = 10.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(if (showMoreTopics) palette.accentSoft else Color.Transparent)
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            focusManager.clearFocus()
+                            showMoreTopics = !showMoreTopics
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (showMoreTopics) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "展开全部频道",
+                        tint = if (showMoreTopics) palette.accent else palette.textSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            AnimatedVisibility(
+                visible = showMoreTopics,
+                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.bgElevated.copy(alpha = if (palette.isDark) 0.90f else 0.76f))
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "全部频道",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.textMuted,
+                        modifier = Modifier.padding(horizontal = 2.dp),
+                    )
+                    ArticleTopicTab.biliAllTabs.chunked(3).forEach { rowTabs ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            rowTabs.forEach { tab ->
+                                val selected = activeSearchQuery.isBlank() && tab == selectedTopic
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .pressableScale()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) palette.accentFill else palette.bgSurface)
+                                        .border(
+                                            width = 0.6.dp,
+                                            color = if (selected) Color.Transparent else palette.divider,
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showMoreTopics = false
+                                            onSelectTopic(tab)
+                                        }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = tab.label,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) palette.onAccentFill else palette.textPrimary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            repeat(3 - rowTabs.size) {
+                                Spacer(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressableScale()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.bgSurface)
+                                .border(
+                                    width = 0.6.dp,
+                                    color = palette.divider,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showMoreTopics = false
+                                    onOpenReddit()
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Reddit",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressableScale()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.bgSurface)
+                                .border(
+                                    width = 0.6.dp,
+                                    color = palette.divider,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showMoreTopics = false
+                                    onOpenPinterest()
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Pinterest",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .pressableScale()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.bgSurface)
+                                .border(
+                                    width = 0.6.dp,
+                                    color = palette.divider,
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showMoreTopics = false
+                                    onOpenPixiv()
+                                }
+                                .padding(vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Pixiv",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(feedBg)
             .comicPaperBackground(palette)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+            .then(
+                if (embeddedInVideoPager) Modifier else Modifier.statusBarsPadding(),
+            )
+            .navigationBarsPadding()
+            .nestedScroll(topHeaderNestedScroll),
     ) {
-        // 1. Pinned Minimal Header Row: Left Pink 「帖子专栏」 pill + Center Clean Search Capsule + Right 「首页」 pill
+    Column(modifier = Modifier.fillMaxSize()) {
+        if (!embeddedInVideoPager) {
+        // 1. Collapsible Header Row: Left 「帖子专栏」 + Center Search Capsule + Right 「首页」 (collapses on scroll down)
+        AnimatedVisibility(
+            visible = isTopHeaderVisible,
+            enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(130)),
+        ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -500,8 +871,13 @@ fun BiliArticleColumnScreen(
                 )
             }
         }
+        }
 
-        // 2. Scrollable Feed with Unified Rotating Sakura-Pink Arrow Pull-To-Refresh
+        // 1.5 Pinned Category Channel Bar (inline when not embedded; floating translucent glass when embedded)
+        categoryBarContent()
+        }
+
+        // 2. Scrollable Feed with Pure-GPU Pull-To-Refresh (zero double-header gap & zero LazyColumn re-layout!)
         PullToRefreshBox(
             isRefreshing = isPullRefreshing,
             onRefresh = onRefresh,
@@ -511,202 +887,24 @@ fun BiliArticleColumnScreen(
                 .fillMaxWidth()
                 .weight(1f),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Unified stationary white badge + real-time rotating pink arrow inside smooth spring whitespace
-                if (pullSpaceDp > 0.5.dp) {
-                    val reveal = (pullSpaceDp.value / 48f).coerceIn(0f, 1f)
-                    val badgeScale = 0.72f + 0.28f * reveal
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(pullSpaceDp)
-                            .clipToBounds(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .graphicsLayer {
-                                    alpha = reveal
-                                    scaleX = badgeScale
-                                    scaleY = badgeScale
-                                }
-                                .size(36.dp)
-                                .shadow(
-                                    elevation = if (palette.isDark) 0.dp else 3.dp,
-                                    shape = CircleShape,
-                                    ambientColor = Color(0x14111216),
-                                    spotColor = Color(0x0E111216),
-                                )
-                                .clip(CircleShape)
-                                .background(palette.bgSurface)
-                                .border(
-                                    0.6.dp,
-                                    if (palette.isDark) palette.glassBorder else Color(0x10111216),
-                                    CircleShape,
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "下拉刷新",
-                                tint = palette.accent,
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .graphicsLayer {
-                                        rotationZ = iconRotation.value
-                                    },
-                            )
-                        }
-                    }
-                }
-
-                // Single LazyColumn where Search Bar + Recommendation Pills live strictly at the page top!
+            val headerOffsetDp = if (embeddedInVideoPager) initialHeaderClearance + 38.dp else 0.dp
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Single LazyColumn shifted via pure GPU graphicsLayer translationY (locked 120Hz, no re-measure!)
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentPadding = PaddingValues(bottom = bottomBarClearance + 24.dp),
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            translationY = pullSpaceDp.toPx()
+                        },
+                    contentPadding = PaddingValues(
+                        top = headerOffsetDp,
+                        bottom = bottomBarClearance + 24.dp,
+                    ),
                 ) {
                     // Page-Top-Only Topic Recommendation Pills (scrolls cleanly out of view, never pops out mid-scroll!)
                     item(key = "column_top_controls") {
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            // Compact Horizontal Category Bar (Bilibili channels + 「其他」 at the end!) + Right Expand Icon
-                            val visibleRowTabs = remember(selectedTopic) {
-                                val biliBase = ArticleTopicTab.biliPrimaryTabs
-                                val withExtended = if (selectedTopic.isMoreCategory) biliBase + selectedTopic else biliBase
-                                withExtended + ArticleTopicTab.OTHER
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                LazyRow(
-                                    modifier = Modifier.weight(1f),
-                                    contentPadding = PaddingValues(start = 16.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    items(visibleRowTabs, key = { it.id }) { tab ->
-                                        val selected = activeSearchQuery.isBlank() && tab == selectedTopic
-                                        Box(
-                                            modifier = Modifier
-                                                .clickable(
-                                                    interactionSource = null,
-                                                    indication = null,
-                                                ) {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    focusManager.clearFocus()
-                                                    showMoreTopics = false
-                                                    onSelectTopic(tab)
-                                                }
-                                                .padding(vertical = 3.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Text(
-                                                text = tab.label,
-                                                fontSize = if (selected) 14.5.sp else 13.5.sp,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                                color = if (selected) {
-                                                    if (palette.isDark) palette.textPrimary else Color(0xFF14161A)
-                                                } else {
-                                                    palette.textSecondary
-                                                },
-                                                maxLines = 1,
-                                                softWrap = false,
-                                            )
-                                        }
-                                    }
-                                }
-
-                                // Fixed minimal right expand icon for the 3-column full channel drawer
-                                Box(
-                                    modifier = Modifier
-                                        .padding(end = 10.dp)
-                                        .size(28.dp)
-                                        .clip(CircleShape)
-                                        .background(if (showMoreTopics) palette.accentSoft else Color.Transparent)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            focusManager.clearFocus()
-                                            showMoreTopics = !showMoreTopics
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = if (showMoreTopics) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
-                                        contentDescription = "展开全部频道",
-                                        tint = if (showMoreTopics) palette.accent else palette.textSecondary,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-
-                            // Expandable 3-Column All-Channels Panel
-                            AnimatedVisibility(
-                                visible = showMoreTopics,
-                                enter = expandVertically(tween(220)) + fadeIn(tween(180)),
-                                exit = shrinkVertically(tween(180)) + fadeOut(tween(140)),
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(start = 16.dp, end = 16.dp, bottom = 10.dp)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .background(palette.bgElevated.copy(alpha = if (palette.isDark) 0.78f else 0.76f))
-                                        .padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Text(
-                                        text = "全部频道",
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.textMuted,
-                                        modifier = Modifier.padding(horizontal = 2.dp),
-                                    )
-                                    ArticleTopicTab.entries.chunked(3).forEach { rowTabs ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            rowTabs.forEach { tab ->
-                                                val selected = activeSearchQuery.isBlank() && tab == selectedTopic
-                                                Box(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .pressableScale()
-                                                        .clip(RoundedCornerShape(10.dp))
-                                                        .background(if (selected) palette.accentFill else palette.bgSurface)
-                                                        .border(
-                                                            width = 0.6.dp,
-                                                            color = if (selected) Color.Transparent else palette.divider,
-                                                            shape = RoundedCornerShape(10.dp),
-                                                        )
-                                                        .clickable {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            showMoreTopics = false
-                                                            onSelectTopic(tab)
-                                                        }
-                                                        .padding(vertical = 8.dp),
-                                                    contentAlignment = Alignment.Center,
-                                                ) {
-                                                    Text(
-                                                        text = tab.label,
-                                                        fontSize = 12.5.sp,
-                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                                        color = if (selected) palette.onAccentFill else palette.textPrimary,
-                                                        maxLines = 1,
-                                                    )
-                                                }
-                                            }
-                                            repeat(3 - rowTabs.size) {
-                                                Spacer(Modifier.weight(1f))
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
                             // Minimal Single-Row 「全部来源 ⌄」 Trigger — SHOWN STRICTLY ONLY inside 「其他」 channel!
                             if (isOtherChannel) {
                                 val filterLabel = remember(selectedOtherPlatforms) {
@@ -942,7 +1140,15 @@ fun BiliArticleColumnScreen(
                                 key = { "bili_${it.canonicalRecId}" },
                                 contentType = { "bili_img_${it.imageUrls.size.coerceAtMost(3)}" },
                             ) { article ->
-                                HeyboxStyleArticleCard(
+                                val isDynamicsFeed = selectedTopic == ArticleTopicTab.DYNAMICS
+                                if (isDynamicsFeed) {
+                                    FollowingPost(article,
+                                        open = { if (article.dynamicBvid.isNotBlank()) onOpenDynamicVideo(article) else onOpenBiliArticle(article) },
+                                        author = { if (article.authorMid > 0) onOpenAuthorProfile(article.authorMid) },
+                                        comments = { onOpenBiliComments(article) },
+                                        like = { onToggleBiliLike(article) },
+                                        more = { feedbackTargetBili = article })
+                                } else HeyboxStyleArticleCard(
                                     article = article,
                                     usedAi = usedAi,
                                     onClick = { onOpenBiliArticle(article) },
@@ -954,8 +1160,8 @@ fun BiliArticleColumnScreen(
                                     onMoreClick = { feedbackTargetBili = article },
                                 )
                                 HorizontalDivider(
-                                    color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark) palette.divider else Color(0xFFF5F7FA),
-                                    thickness = if (palette.isComicCard) 1.6.dp else 3.5.dp,
+                                    color = if (palette.isComicCard) palette.comicBorder else if (palette.isDark) palette.divider else Color(0xFFF2F4F8),
+                                    thickness = if (palette.isComicCard) 1.6.dp else if (isDynamicsFeed) 6.dp else 3.5.dp,
                                 )
                             }
                         }
@@ -1005,8 +1211,67 @@ fun BiliArticleColumnScreen(
                         }
                     }
                 }
+
+                // Compact GPU-composited floating refresh indicator directly below the category bar (zero jump!)
+                if (pullSpaceDp > 0.5.dp) {
+                    val reveal = (pullSpaceDp.value / 44f).coerceIn(0f, 1f)
+                    val badgeScale = 0.72f + 0.28f * reveal
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = headerOffsetDp + 6.dp)
+                            .graphicsLayer {
+                                alpha = reveal
+                                scaleX = badgeScale
+                                scaleY = badgeScale
+                                translationY = ((pullSpaceDp.toPx() - 42.dp.toPx()) * 0.5f).coerceAtLeast(0f)
+                            }
+                            .size(34.dp)
+                            .shadow(
+                                elevation = if (palette.isDark) 0.dp else 3.dp,
+                                shape = CircleShape,
+                                ambientColor = Color(0x14111216),
+                                spotColor = Color(0x0E111216),
+                            )
+                            .clip(CircleShape)
+                            .background(palette.bgSurface)
+                            .border(
+                                0.6.dp,
+                                if (palette.isDark) palette.glassBorder else Color(0x10111216),
+                                CircleShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = "下拉刷新",
+                            tint = palette.accent,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .graphicsLayer {
+                                    rotationZ = iconRotation.value
+                                },
+                        )
+                    }
+                }
             }
         }
+    }
+
+    if (embeddedInVideoPager) {
+        // Floating translucent 2nd bar matching the Video Recommend header glass (`Color(0x88000000)`),
+        // gliding up seamlessly when the upper nav bar hides on scroll down!
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = topContentPadding)
+                .fillMaxWidth()
+                .background(Color(0x88000000)),
+        ) {
+            categoryBarContent()
+            HorizontalDivider(color = Color(0x1CFFFFFF), thickness = 0.5.dp)
+        }
+    }
     }
 
     // Bottom Half-Sheet for 「其他」 Channel Source Filtering (All / Single / Multi-Select / Enable-Disable)
@@ -1273,7 +1538,9 @@ internal fun HeyboxStyleArticleCard(
     val palette = LocalBiliPurePalette.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val displayImages = rememberCleanArticleImages(article)
+    val face = postFace(article)
+    var hiddenCover by remember(article.id, article.coverUrl, article.imageUrls) { mutableStateOf(false) }
+    val displayImages = if (hiddenCover) emptyList() else rememberCleanArticleImages(article)
     val relTime = remember(article.publishTimeSec) { formatRelativeFeedTime(article.publishTimeSec) }
 
     Column(
@@ -1299,7 +1566,7 @@ internal fun HeyboxStyleArticleCard(
                     },
             ) {
                 BiliAuthorAvatarWithFrame(
-                    avatarUrl = article.authorAvatar,
+                    avatarUrl = face,
                     pendantUrl = article.authorPendantUrl,
                     officialType = article.authorOfficialType,
                     fallbackInitial = article.authorName.take(1).ifBlank { "B" },
@@ -1355,7 +1622,22 @@ internal fun HeyboxStyleArticleCard(
             overflow = TextOverflow.Ellipsis,
         )
 
-        // Row 3: Heybox-Style Image Grid (slightly enlarged for cleaner title-and-media cards)
+        val preview = remember(article.title, article.summary, article.fullBodyText) {
+            article.fullBodyText.ifBlank { article.summary }.take(1200).replace("[图片]", "").trim().removePrefix(article.title.trim()).trimStart()
+                .replace(Regex("\\s+"), " ")
+        }
+        if (preview.isNotBlank()) {
+            Spacer(Modifier.height(3.dp))
+            Text(
+                text = preview,
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = palette.textSecondary,
+                maxLines = if (displayImages.isEmpty()) 3 else 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
         if (displayImages.isNotEmpty()) {
             Spacer(Modifier.height(7.dp))
             when (displayImages.size) {
@@ -1363,6 +1645,7 @@ internal fun HeyboxStyleArticleCard(
                     val req = remember(displayImages[0]) {
                         ImageRequest.Builder(context)
                             .data(displayImages[0])
+                            .allowHardware(false)
                             .size(480, 480)
                             .crossfade(false)
                             .build()
@@ -1370,9 +1653,12 @@ internal fun HeyboxStyleArticleCard(
                     AsyncImage(
                         model = req,
                         contentDescription = article.title,
+                        onSuccess = { state ->
+                            if (!article.isDynamic && isTextBanner(state.result.drawable)) hiddenCover = true
+                        },
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
-                            .size(width = 142.dp, height = 142.dp)
+                            .size(width = 124.dp, height = 124.dp)
                             .clip(RoundedCornerShape(8.dp))
                             .background(palette.bgElevated),
                     )
@@ -1394,7 +1680,7 @@ internal fun HeyboxStyleArticleCard(
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier
-                                    .size(width = 124.dp, height = 124.dp)
+                                    .size(width = 110.dp, height = 110.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(palette.bgElevated),
                             )
@@ -1417,7 +1703,7 @@ internal fun HeyboxStyleArticleCard(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(108.dp)
+                                    .height(96.dp)
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(palette.bgElevated),
                             ) {
@@ -2034,7 +2320,7 @@ private fun FeedbackOptionTile(
     val palette = LocalBiliPurePalette.current
     val bg = when {
         selected && isPositive -> palette.accentSoft
-        selected -> if (palette.isDark) Color(0xFF3A2930) else Color(0xFF1F222A)
+        selected -> if (palette.isDark) Color(0xFF2B1D3D) else Color(0xFF1F222A)
         else -> palette.bgElevated
     }
     val fg = when {
@@ -2139,21 +2425,30 @@ internal fun BiliAuthorAvatarWithFrame(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBiliPurePalette.current
+    val context = LocalContext.current
     val hasPendant = pendantUrl.isNotBlank()
     val hasBadge = officialType == 0 || officialType == 1
     // Authentic Bilibili pendant frame ratio (~1.62x of inner circular avatar)
     val frameSize = if (hasPendant) avatarSize * 1.62f else avatarSize
     val badgeSize = (avatarSize * 0.44f).coerceIn(10.dp, 15.dp)
 
+    var loadFailed by remember(avatarUrl) { mutableStateOf(false) }
     Box(
         modifier = modifier.size(frameSize),
         contentAlignment = Alignment.Center,
     ) {
-        if (avatarUrl.isNotBlank()) {
+        if (avatarUrl.isNotBlank() && !loadFailed) {
             AsyncImage(
-                model = avatarUrl,
+                model = remember(avatarUrl, avatarSize) {
+                    ImageRequest.Builder(context)
+                        .data(avatarUrl)
+                        .size((avatarSize.value * context.resources.displayMetrics.density).toInt().coerceAtLeast(1))
+                        .crossfade(false)
+                        .build()
+                },
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                onError = { loadFailed = true },
                 modifier = Modifier
                     .size(avatarSize)
                     .clip(CircleShape)
@@ -2215,6 +2510,300 @@ internal fun BiliAuthorAvatarWithFrame(
                         close()
                     }
                     drawPath(path = bolt, color = Color.White)
+                }
+            }
+        }
+    }
+}
+
+// Bilibili's pale blue lined-paper summary card. Sample only the left text area.
+internal fun isTextBanner(drawable: android.graphics.drawable.Drawable): Boolean {
+    val bmp = (drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap ?: return false
+    if (bmp.isRecycled || bmp.config == android.graphics.Bitmap.Config.HARDWARE ||
+        bmp.width.toFloat() / bmp.height !in 2.60f..2.75f) return false
+    var paper = 0
+    var inkRows = 0
+    for (y in 1..36) {
+        var ink = 0
+        for (x in 1..32) {
+            val pixel = bmp.getPixel(x * bmp.width / 46, y * bmp.height / 37)
+            val red = android.graphics.Color.red(pixel)
+            val green = android.graphics.Color.green(pixel)
+            val blue = android.graphics.Color.blue(pixel)
+            if (red in 188..232 && green in 218..249 && blue >= 243 &&
+                green - red in 15..42 && blue - green in 6..28) paper++
+            if (red < 177 && blue - red > 30 && green > red) ink++
+        }
+        if (ink >= 2) inkRows++
+    }
+    return paper >= 740 && inkRows >= 3
+}
+
+@Composable
+internal fun postFace(article: BiliArticleItem): String {
+    val app = LocalContext.current.applicationContext as? com.bilipure.music.BiliPureApp
+    val initialFace = article.authorAvatar.ifBlank {
+        app?.biliApi?.cachedAuthorFace(article.id, article.authorMid).orEmpty()
+    }
+    var face by remember(article.id, article.authorMid, initialFace) { mutableStateOf(initialFace) }
+    if (face.isBlank() && app != null) {
+        LaunchedEffect(article.id, article.authorMid) {
+            try {
+                val resolved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    app.biliApi.resolveArticleFace(article)
+                }
+                if (resolved.isNotBlank()) face = resolved
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { /* Keep the initial on network errors. */ }
+        }
+    }
+    return face
+}
+
+@Composable
+private fun FollowingPost(post: BiliArticleItem, open: () -> Unit, author: () -> Unit,
+                          comments: () -> Unit, like: () -> Unit, more: () -> Unit) {
+    val p = LocalBiliPurePalette.current
+    val context = LocalContext.current
+    val video = post.dynamicBvid.isNotBlank()
+    val body = post.fullBodyText.ifBlank { post.summary }.ifBlank { if (video) "" else post.title }
+    val relTime = remember(post.publishTimeSec) { formatRelativeFeedTime(post.publishTimeSec) }
+    val actionLabel = post.pubActionText.ifBlank {
+        when {
+            video -> "投稿了视频"
+            post.isDynamic -> "发布了动态"
+            else -> "投稿了专栏"
+        }
+    }
+    val subtitleText = buildString {
+        if (relTime.isNotBlank()) append(relTime)
+        if (actionLabel.isNotBlank()) {
+            if (isNotEmpty()) append(" · ")
+            append(actionLabel)
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(p.bgSurface)
+            .clickable(onClick = open),
+    ) {
+        // Row 1: Author avatar + pink/accent name + relative time & action + optional supplemental badge + More
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BiliAuthorAvatarWithFrame(
+                avatarUrl = postFace(post),
+                pendantUrl = post.authorPendantUrl,
+                officialType = post.authorOfficialType,
+                fallbackInitial = post.authorName.take(1).ifBlank { "B" },
+                avatarSize = 40.dp,
+                modifier = Modifier.clickable(enabled = post.authorMid > 0L, onClick = author),
+            )
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable(enabled = post.authorMid > 0L, onClick = author)
+                    .padding(horizontal = 10.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = post.authorName.ifBlank { "B站用户" },
+                        color = p.accent,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (post.isSupplementalDynamic) {
+                        Text(
+                            text = "往期推荐",
+                            color = p.textSecondary,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(p.bgElevated)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+                if (subtitleText.isNotBlank()) {
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = subtitleText,
+                        color = p.textSecondary,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = "更多",
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .clickable(onClick = more)
+                    .padding(8.dp),
+                tint = p.textSecondary,
+            )
+        }
+
+        // Row 2: Dynamic text above media (and distinct title for non-video posts)
+        if (!video && post.title.isNotBlank() && !body.startsWith(post.title.removeSuffix("…"))) {
+            Text(
+                text = post.title,
+                modifier = Modifier.padding(horizontal = 14.dp).padding(bottom = 4.dp),
+                color = p.textPrimary,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Bold,
+                lineHeight = 22.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (body.isNotBlank() && (!video || body != post.title)) {
+            Text(
+                text = body,
+                modifier = Modifier.padding(horizontal = 14.dp).padding(bottom = 8.dp),
+                color = p.textPrimary,
+                fontSize = 15.sp,
+                lineHeight = 22.sp,
+                maxLines = 5,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+
+        // Row 3: Media (Bilibili full-width 16:9 video card with bottom stats, or 1/2/3-col image grid)
+        if (video) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .background(Color.Black),
+            ) {
+                AsyncImage(
+                    model = post.coverUrl,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+                Icon(
+                    imageVector = Icons.Rounded.PlayArrow,
+                    contentDescription = "播放视频",
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(46.dp)
+                        .background(Color.Black.copy(alpha = 0.45f), CircleShape)
+                        .padding(7.dp),
+                    tint = Color.White,
+                )
+                val metaParts = buildList {
+                    if (post.videoDurationText.isNotBlank()) add(post.videoDurationText)
+                    if (post.viewCount > 0L) add("${Formatters.formatPlayCount(post.viewCount)}播放")
+                    if (post.danmakuCount > 0L) add("${Formatters.formatPlayCount(post.danmakuCount)}弹幕")
+                }
+                if (metaParts.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.BottomStart)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f)),
+                                ),
+                            )
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            metaParts.forEach { part ->
+                                Text(
+                                    text = part,
+                                    color = Color.White.copy(alpha = 0.94f),
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Text(
+                text = post.title,
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = p.textPrimary,
+                lineHeight = 21.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        } else {
+            val photos = post.imageUrls.take(9)
+            if (photos.isNotEmpty()) {
+                val cols = when (photos.size) { 1 -> 1; 2, 4 -> 2; else -> 3 }
+                photos.chunked(cols).forEach { row ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                            .padding(bottom = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        row.forEach { url ->
+                            AsyncImage(
+                                model = url,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .aspectRatio(if (cols == 1) 1.6f else 1f)
+                                    .clip(RoundedCornerShape(if (cols == 1) 10.dp else 8.dp))
+                                    .background(p.bgElevated),
+                            )
+                        }
+                        repeat(cols - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+            }
+        }
+
+        // Row 4: Bilibili-style bottom action bar (转发 / 评论 / 点赞)
+        Row(Modifier.fillMaxWidth().padding(top = 2.dp)) {
+            val share = {
+                val shareUrl = if (post.isDynamic) "https://t.bilibili.com/${post.dynamicId}" else "https://www.bilibili.com/read/cv${post.id}"
+                val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(android.content.Intent.EXTRA_TEXT, shareUrl)
+                }
+                context.startActivity(android.content.Intent.createChooser(intent, "转发动态"))
+            }
+            val commentLabel = if (post.replyCount > 0L) Formatters.formatPlayCount(post.replyCount) else "评论"
+            val likeLabel = if (post.likeCount > 0L) Formatters.formatPlayCount(post.likeCount) else "点赞"
+            listOf(
+                Triple(Icons.Rounded.Share, "转发", share),
+                Triple(Icons.Outlined.ChatBubbleOutline, commentLabel, comments),
+                Triple(if (post.isLiked) Icons.Rounded.ThumbUp else Icons.Outlined.ThumbUp, likeLabel, like),
+            ).forEachIndexed { index, (icon, label, action) ->
+                val color = if (index == 2 && post.isLiked) p.accent else p.textSecondary
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clickable(onClick = action),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(icon, listOf("转发", "评论", "点赞")[index], Modifier.size(18.dp), tint = color)
+                    Text(label, Modifier.padding(start = 5.dp), color = color, fontSize = 13.sp)
                 }
             }
         }

@@ -419,12 +419,12 @@ fun PureWhiteHomeScreen(
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                        contentDescription = tr("小说", "Novel"),
+                        contentDescription = tr("阅读", "Reading"),
                         tint = if (palette.isComicCard) palette.onAccentFill else palette.accent,
                         modifier = Modifier.size(17.dp),
                     )
                     Text(
-                        text = tr("小说", "Novel"),
+                        text = tr("阅读", "Reading"),
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Bold,
@@ -463,20 +463,13 @@ fun PureWhiteHomeScreen(
                     .clickable(onClick = onOpenSearch)
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.Center,
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = tr("搜索", "Search"),
                     tint = palette.textSecondary,
-                    modifier = Modifier.size(16.dp),
-                )
-                Text(
-                    text = tr("搜索歌曲", "Search"),
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                    color = palette.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.size(19.dp),
                 )
             }
         }
@@ -537,7 +530,7 @@ fun PureWhiteHomeScreen(
                                     )
                                 }
                                 Text(
-                                    text = "主页 · 二次元 · 学习 · 初音未来",
+                                    text = "主页 · 全区排行榜 · 学习 · 初音未来",
                                     fontSize = 11.sp,
                                     color = palette.textMuted,
                                 )

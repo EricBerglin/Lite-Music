@@ -194,15 +194,10 @@ class BrowserDownloadManager(
                     reqBuilder.header("Range", "bytes=$existingBytes-")
                 }
 
-                // Strictly scoped same-origin cookies from isolated browser profile (never cross-domain!)
-                val targetHost = BrowserUrlHandler.extractRawHost(initial.url)
-                if (!isIncognito && targetHost.isNotBlank()) {
-                    val sameOriginCookie = runCatching {
-                        privacyManager.getCookieManagerFor(isIncognito = false).getCookie(initial.url)
-                    }.getOrNull()
-                    if (!sameOriginCookie.isNullOrBlank()) {
-                        reqBuilder.header("Cookie", sameOriginCookie)
-                    }
+                // Isolated download request: GeckoView session cookies remain inside GeckoRuntime;
+                // never touch Android WebView CookieManager or leak Bilibili/app cookies!
+                if (initial.sourceHost.isNotBlank() && !isIncognito) {
+                    reqBuilder.header("Referer", "https://${initial.sourceHost}/")
                 }
 
                 httpClient.newCall(reqBuilder.build()).execute().use { resp ->

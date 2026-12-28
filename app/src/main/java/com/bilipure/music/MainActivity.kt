@@ -20,7 +20,17 @@ import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import com.bilipure.music.ui.theme.LocalReducedMotion
+import com.bilipure.music.ui.theme.NavMotionResolver
+import com.bilipure.music.ui.theme.NavRouteRole
+import com.bilipure.music.ui.theme.rememberEffectiveReducedMotion
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -60,6 +70,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -116,7 +127,6 @@ import com.bilipure.music.ui.components.LocalFeedBookmarksSheet
 import com.bilipure.music.ui.components.openExternalUrlInCustomTab
 import com.bilipure.music.ui.components.openZhihuUrlPreferringApp
 import com.bilipure.music.ui.screens.ZhihuReaderScreen
-import com.bilipure.music.ui.screens.ZhihuWebReaderScreen
 import com.bilipure.music.ui.components.MajorSplashOverlay
 import com.bilipure.music.ui.components.SPLASH_MODE_ROTATE
 import com.bilipure.music.ui.components.resolveBuiltInSplashPreset
@@ -235,18 +245,54 @@ private sealed class SubPage {
         val returnTo: SubPage? = null,
     ) : SubPage()
     data object LittleTv : SubPage()
+    data object AlgorithmCard : SubPage()
+    data class VerticalVideoFeed(val anchorVideo: BiliVideoItem? = null) : SubPage()
+    data object YouTubeWebChannel : SubPage()
+    data object TwitchWebChannel : SubPage()
     data object LittleTvSearch : SubPage()
     data object LiveSearch : SubPage()
     data object Novel : SubPage()
     data object MyBiliProfile : SubPage()
-    data class LittleTvPlayer(val video: BiliVideoItem) : SubPage()
+    data class LittleTvPlayer(val video: BiliVideoItem, val startInLandscape: Boolean = false) : SubPage()
     data class LivePlayer(val room: LiveRoom) : SubPage()
+}
+
+private fun mapNavTargetToRole(target: Any): NavRouteRole = when (target) {
+    MainTab.HOME -> NavRouteRole.MUSIC_ROOT_HOME
+    MainTab.MINE, MainTab.SETTINGS -> NavRouteRole.MUSIC_ROOT_MINE
+    SubPage.LittleTv -> NavRouteRole.VIDEO_FLOOR_HOME
+    is SubPage.VerticalVideoFeed -> NavRouteRole.VERTICAL_VIDEO_FEED
+    is SubPage.LittleTvPlayer, is SubPage.LivePlayer -> NavRouteRole.MEDIA_PLAYER
+    SubPage.Search,
+    is SubPage.ArticleSearch,
+    SubPage.LittleTvSearch,
+    SubPage.LiveSearch,
+    SubPage.AlgorithmCard,
+    SubPage.Settings,
+    SubPage.AiMatch,
+    -> NavRouteRole.MODAL_TASK
+    else -> NavRouteRole.STANDARD_DETAIL
+}
+
+private fun isDarkMediaRoute(target: Any): Boolean = when (target) {
+    SubPage.LittleTv,
+    SubPage.AlgorithmCard,
+    SubPage.LittleTvSearch,
+    SubPage.LiveSearch,
+    SubPage.YouTubeWebChannel,
+    SubPage.TwitchWebChannel,
+    is SubPage.VerticalVideoFeed,
+    is SubPage.LittleTvPlayer,
+    is SubPage.LivePlayer,
+    -> true
+    else -> false
 }
 
 class MainActivity : ComponentActivity() {
 
     private val incomingSharedText = MutableStateFlow<String?>(null)
     private val incomingEbookUri = MutableStateFlow<android.net.Uri?>(null)
+    private val incomingTwitchOAuthUri = MutableStateFlow<android.net.Uri?>(null)
 
     private val kazumiPackageReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -327,6 +373,7 @@ class MainActivity : ComponentActivity() {
                         app = app,
                         incomingSharedText = incomingSharedText,
                         incomingEbookUri = incomingEbookUri,
+                        incomingTwitchOAuthUri = incomingTwitchOAuthUri,
                         showSplash = showSplash,
                         activeBuiltInSplashPreset = activeBuiltInSplashPreset,
                         onRequestPreviewSplash = {
@@ -366,6 +413,11 @@ class MainActivity : ComponentActivity() {
         val app = application as? BiliPureApp
         app?.appUpdateManager?.onHostActivityResumed(this)
         app?.kazumiCompanionManager?.onHostActivityResumed(this)
+        if (com.eric.changheng.sidebar.QuickNotesSidebarService.isSidebarEnabled(this) &&
+            android.provider.Settings.canDrawOverlays(this)
+        ) {
+            com.eric.changheng.sidebar.QuickNotesSidebarService.start(this)
+        }
     }
 
     override fun onStop() {
@@ -391,7 +443,14 @@ class MainActivity : ComponentActivity() {
         when (intent.action) {
             Intent.ACTION_VIEW -> {
                 intent.data?.let { uri ->
-                    incomingEbookUri.value = uri
+                    if (uri.scheme.equals(com.bilipure.music.core.live.twitch.TwitchAuthManager.DEEP_LINK_SCHEME, ignoreCase = true) &&
+                        uri.host.equals(com.bilipure.music.core.live.twitch.TwitchAuthManager.DEEP_LINK_HOST, ignoreCase = true) &&
+                        uri.path.orEmpty().startsWith(com.bilipure.music.core.live.twitch.TwitchAuthManager.DEEP_LINK_PATH)
+                    ) {
+                        incomingTwitchOAuthUri.value = uri
+                    } else {
+                        incomingEbookUri.value = uri
+                    }
                 }
             }
             Intent.ACTION_SEND -> {
@@ -494,6 +553,7 @@ private fun BoundSettingsScreen(
     onRefreshReserveStats: () -> Unit,
     onRefreshFeedSourceStatuses: () -> Unit,
     onReloadUnifiedFeed: () -> Unit,
+    onOpenBuiltInBrowser: () -> Unit = {},
     onBack: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -508,6 +568,7 @@ private fun BoundSettingsScreen(
     val seekHapticEnabled by app.preferences.seekHapticEnabled.collectAsState()
     val ambientBgEnabled by app.preferences.ambientBgEnabled.collectAsState()
     val glassEffectEnabled by app.preferences.glassEffectEnabled.collectAsState()
+    val reducedMotionEnabled by app.preferences.reducedMotionEnabled.collectAsState()
     val splashDurationMs by app.preferences.splashDurationMs.collectAsState()
     val splashBuiltInMode by app.preferences.splashBuiltInMode.collectAsState()
     val splashRotationIndex by app.preferences.splashRotationIndex.collectAsState()
@@ -552,6 +613,7 @@ private fun BoundSettingsScreen(
         seekHapticEnabled = seekHapticEnabled,
         ambientBgEnabled = ambientBgEnabled,
         glassEffectEnabled = glassEffectEnabled,
+        reducedMotionEnabled = reducedMotionEnabled,
         splashDurationMs = splashDurationMs,
         splashBuiltInMode = splashBuiltInMode,
         splashRotationIndex = splashRotationIndex,
@@ -587,6 +649,7 @@ private fun BoundSettingsScreen(
         onToggleSeekHaptic = { app.preferences.setSeekHapticEnabled(it) },
         onToggleAmbientBg = { app.preferences.setAmbientBgEnabled(it) },
         onToggleGlassEffect = { app.preferences.setGlassEffectEnabled(it) },
+        onToggleReducedMotion = { app.preferences.setReducedMotionEnabled(it) },
         onUpdateSplashDuration = { app.preferences.setSplashDurationMs(it) },
         onUpdateSplashBuiltInMode = { app.preferences.setSplashBuiltInMode(it) },
         onUpdateSplashImagePath = { app.preferences.setSplashCustomImagePath(it) },
@@ -743,6 +806,7 @@ private fun BoundSettingsScreen(
         onClearIgnoredUpdateVersion = { app.appUpdateManager.clearIgnoredVersion() },
         onOpenGitHubReleasesPage = { app.appUpdateManager.openReleasesPage(context) },
         onCheckForUpdate = { app.appUpdateManager.checkForUpdateManually() },
+        onOpenBuiltInBrowser = onOpenBuiltInBrowser,
         onBack = onBack,
     )
 }
@@ -752,6 +816,7 @@ private fun BiliPureRootShell(
     app: BiliPureApp,
     incomingSharedText: MutableStateFlow<String?>,
     incomingEbookUri: MutableStateFlow<android.net.Uri?>,
+    incomingTwitchOAuthUri: MutableStateFlow<android.net.Uri?>,
     showSplash: Boolean,
     activeBuiltInSplashPreset: BuiltInSplashPreset,
     onRequestPreviewSplash: () -> Unit,
@@ -765,6 +830,7 @@ private fun BiliPureRootShell(
     val themeId by app.preferences.themeId.collectAsState()
     val language by app.preferences.language.collectAsState()
     val playerStyle by app.preferences.playerStyle.collectAsState()
+    val sakuraEnabled by app.preferences.sakuraEnabled.collectAsState()
     val preferredQuality by app.preferences.audioQuality.collectAsState()
     val autoPlayNext by app.preferences.autoPlayNext.collectAsState()
     val cleanTitleEnabled by app.preferences.cleanTitleEnabled.collectAsState()
@@ -772,6 +838,8 @@ private fun BiliPureRootShell(
     val seekHapticEnabled by app.preferences.seekHapticEnabled.collectAsState()
     val ambientBgEnabled by app.preferences.ambientBgEnabled.collectAsState()
     val glassEffectEnabled by app.preferences.glassEffectEnabled.collectAsState()
+    val reducedMotionPref by app.preferences.reducedMotionEnabled.collectAsState()
+    val effectiveReducedMotion = rememberEffectiveReducedMotion(reducedMotionPref)
     val splashDurationMs by app.preferences.splashDurationMs.collectAsState()
     val splashBuiltInMode by app.preferences.splashBuiltInMode.collectAsState()
     val splashRotationIndex by app.preferences.splashRotationIndex.collectAsState()
@@ -904,7 +972,7 @@ private fun BiliPureRootShell(
     val pendingEbookUri by incomingEbookUri.collectAsState()
 
     var selectedTab by remember { mutableStateOf(MainTab.HOME) }
-    var subPage by remember { mutableStateOf<SubPage?>(null) }
+    var subPage by remember { mutableStateOf<SubPage?>(SubPage.LittleTv) }
 
     LaunchedEffect(pendingEbookUri) {
         if (pendingEbookUri != null) {
@@ -916,6 +984,7 @@ private fun BiliPureRootShell(
     var returnSubPageAfterVideoPlayer by remember { mutableStateOf<SubPage?>(null) }
     var returnSubPageAfterLivePlayer by remember { mutableStateOf<SubPage?>(null) }
     var returnSubPageAfterMyProfile by remember { mutableStateOf<SubPage?>(null) }
+    var returnSubPageAfterAiMatch by remember { mutableStateOf<SubPage?>(null) }
     var returnSubPageAfterRelations by remember { mutableStateOf<SubPage?>(null) }
     var myBiliProfileTab by remember { mutableStateOf(MyBiliProfileTab.HISTORY) }
     var littleTvSelectedTab by remember { mutableStateOf(LittleTvTab.HOME) }
@@ -925,6 +994,23 @@ private fun BiliPureRootShell(
     val liveHomeUiCache = remember { LiveHomeUiCache() }
     val twitchHomeUiCache = remember { TwitchHomeUiCache() }
     var selectedLivePlatform by remember { mutableStateOf(LivePlatform.BILIBILI) }
+
+    LaunchedEffect(incomingTwitchOAuthUri) {
+        incomingTwitchOAuthUri.collect { oauthUri ->
+            if (oauthUri == null) return@collect
+            incomingTwitchOAuthUri.value = null
+            selectedLivePlatform = LivePlatform.TWITCH
+            littleTvPagerPage = 1
+            subPage = SubPage.LittleTv
+            app.twitchAuthManager.handleOAuthCallbackUri(oauthUri)
+                .onSuccess { profile ->
+                    Toast.makeText(context, "已登录 Twitch：${profile.displayName}", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(context, err.message ?: "Twitch 登录未完成", Toast.LENGTH_LONG).show()
+                }
+        }
+    }
     var musicWasPlayingBeforeLive by remember { mutableStateOf(false) }
     var showNowPlaying by remember { mutableStateOf(false) }
 
@@ -1504,25 +1590,130 @@ private fun BiliPureRootShell(
         )
     }
 
-    fun resolveActiveFeedPlatforms(topic: ArticleTopicTab): Set<FeedPlatform> {
-        // Strict isolation: ALL Bilibili channels strictly use Bilibili ONLY!
-        if (topic != ArticleTopicTab.OTHER) return setOf(FeedPlatform.BILIBILI)
-        val enabledThirdParty = app.preferences.enabledFeedPlatforms.value
-            .mapNotNull { FeedPlatform.fromId(it) }
-            .filter { it != FeedPlatform.BILIBILI }
-            .toSet()
-        val chosen = app.preferences.otherChannelSelectedPlatforms.value
-            .mapNotNull { FeedPlatform.fromId(it) }
-            .filter { it != FeedPlatform.BILIBILI && it in enabledThirdParty }
-            .toSet()
-        return if (chosen.isNotEmpty()) chosen else enabledThirdParty.ifEmpty { FeedPlatform.thirdPartyPlatforms.toSet() }
-    }
+    fun resolveActiveFeedPlatforms(topic: ArticleTopicTab): Set<FeedPlatform> = setOf(FeedPlatform.BILIBILI)
 
-    fun isMultiPlatformFeedActive(topic: ArticleTopicTab): Boolean = topic == ArticleTopicTab.OTHER
+    fun isMultiPlatformFeedActive(topic: ArticleTopicTab): Boolean = false
 
     LaunchedEffect(articleItems, articleTopic) {
         if (articleTopic != ArticleTopicTab.OTHER && articleItems.isNotEmpty()) {
             biliTopicMemoryCache[articleTopic] = articleItems
+        }
+    }
+
+    var followingOwner by remember { mutableStateOf(0L) }
+    var followingSupplementPage by remember { mutableStateOf(0) }
+    fun loadFollowing(request: Int, append: Boolean) {
+        val owner = app.cookieJar.dedeUserId()
+        val loggedIn = owner > 0 && app.cookieJar.isLoggedIn()
+        if (followingOwner != owner) {
+            articleItems = emptyList()
+            articleDynamicOffset = ""
+            followingSupplementPage = 0
+        }
+        if (!append) {
+            followingSupplementPage = 0
+        }
+        followingOwner = owner
+        articleUsedAi = false
+        isArticlesLoading = !append
+        isArticlesLoadingMore = append
+        val existingList = if (append) articleItems else emptyList()
+        val existingIds = existingList.map { it.id }.toHashSet()
+        val feedback = app.preferences.articleFeedback.value
+        val seedMids = (
+            followings.map { it.mid } +
+                favorites.map { it.artistMid } +
+                history.map { it.artistMid }
+            ).filter { it > 0L }.distinct().take(16)
+
+        fun passesFollowingFilter(post: BiliArticleItem): Boolean {
+            if (post.id in feedback.hiddenArticleIds) return false
+            if (post.authorName in feedback.dislikedAuthors) return false
+            if (feedback.mutedKeywords.any { it.isNotBlank() && (post.title + post.fullBodyText).contains(it, true) }) return false
+            return true
+        }
+
+        scope.launch {
+            var cursor = if (append) articleDynamicOffset else ""
+            val latestBatch = linkedMapOf<Long, BiliArticleItem>()
+            var supplementalBatch = emptyList<BiliArticleItem>()
+            var failed = false
+            try {
+                if (loggedIn && (!append || cursor.isNotBlank())) {
+                    for (wave in 0..2) {
+                        if (request != articleRequestSeq || owner != app.cookieJar.dedeUserId()) return@launch
+                        val (items, next) = app.biliApi.followingPage(cursor)
+                        for (post in items) {
+                            if (!passesFollowingFilter(post)) continue
+                            latestBatch[post.id] = post
+                        }
+                        cursor = next
+                        if (cursor.isBlank() || latestBatch.keys.count { it !in existingIds } >= 6) break
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failed = true
+            }
+
+            val needSupplement = !loggedIn ||
+                (!append && latestBatch.size < 6) ||
+                (append && cursor.isBlank() && latestBatch.keys.none { it !in existingIds }) ||
+                (loggedIn && failed && existingList.isEmpty())
+
+            if (needSupplement) {
+                if (request != articleRequestSeq) return@launch
+                val nextSupPage = followingSupplementPage + 1
+                val supRaw = runCatching {
+                    app.biliApi.getSupplementalSpaceDynamics(
+                        seedMids = seedMids,
+                        page = nextSupPage,
+                        excludeIds = existingIds + latestBatch.keys,
+                    )
+                }.getOrDefault(emptyList())
+                supplementalBatch = supRaw.filter { passesFollowingFilter(it) }
+                if (supplementalBatch.isNotEmpty()) {
+                    followingSupplementPage = nextSupPage
+                }
+            }
+
+            if (request == articleRequestSeq) {
+                isArticlesLoading = false
+                isArticlesLoadingMore = false
+                if (loggedIn && (owner != app.cookieJar.dedeUserId() || !app.cookieJar.isLoggedIn())) {
+                    articleItems = emptyList()
+                    articleSummaryHint = "账号已变化，请刷新关注动态"
+                    hasMoreArticles = false
+                } else {
+                    val existingPrimary = existingList.filterNot { it.isSupplementalDynamic }
+                    val existingSup = existingList.filter { it.isSupplementalDynamic }
+                    val mergedPrimary = (latestBatch.values + existingPrimary)
+                        .distinctBy { it.id }
+                        .sortedByDescending { it.publishTimeSec }
+                    val primaryIds = mergedPrimary.map { it.id }.toHashSet()
+                    val mergedSup = (existingSup + supplementalBatch)
+                        .filterNot { it.id in primaryIds }
+                        .distinctBy { it.id }
+                    val combined = mergedPrimary + mergedSup
+                    if (combined.isNotEmpty() || !failed) {
+                        articleItems = combined
+                        articleDynamicOffset = cursor
+                        hasMoreArticles = cursor.isNotBlank() || supplementalBatch.isNotEmpty() || (!append && combined.isNotEmpty())
+                    } else {
+                        hasMoreArticles = false
+                    }
+                    articleSummaryHint = when {
+                        !loggedIn && combined.isNotEmpty() -> "登录 B 站后优先展示关注 UP 主最新图文与视频，当前为你推荐往期动态"
+                        !loggedIn -> "登录 B 站后查看关注 UP 主的图文与视频"
+                        failed && combined.isEmpty() -> "关注动态加载失败，请下拉重试"
+                        mergedPrimary.isEmpty() && mergedSup.isNotEmpty() -> "关注的 UP 主暂无最新动态，已为你推荐往期动态作为补充"
+                        mergedPrimary.isNotEmpty() && mergedSup.isNotEmpty() -> "已展示关注 UP 主最新图文与视频，下方补充往期动态"
+                        combined.isEmpty() -> "关注的 UP 主暂时没有可展示的动态"
+                        else -> ""
+                    }
+                }
+            }
         }
     }
 
@@ -1551,6 +1742,12 @@ private fun BiliPureRootShell(
         activeArticleSearch = ""
         hasMoreArticles = true
         isArticlesLoadingMore = false
+
+        if (topic == ArticleTopicTab.DYNAMICS) {
+            if (!sameFeed) articleItems = emptyList()
+            loadFollowing(reqId, false)
+            return
+        }
 
         scope.launch(kotlinx.coroutines.Dispatchers.IO) {
             app.contentReserveManager.recordPoolVisit(com.bilipure.music.core.preload.ContentReserveConfig.articlePoolKey(topic))
@@ -1621,7 +1818,7 @@ private fun BiliPureRootShell(
         isArticlesLoading = true
         scope.launch {
             // Layer 1 & 2: Instant persistent SQLite reserve pop (<100ms target, works offline & post-process-death!)
-            val reserveHit = if (topic != ArticleTopicTab.DYNAMICS) {
+            val reserveHit = if (topic != ArticleTopicTab.DYNAMICS && topic != ArticleTopicTab.ACG) {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     app.recommendationEngine.ensureInitialized()
                     app.contentReserveManager.popArticleBatch(
@@ -1669,10 +1866,12 @@ private fun BiliPureRootShell(
                 return@launch
             }
 
-            if (articleItems.isEmpty() && topic != ArticleTopicTab.DYNAMICS) {
+            if (articleItems.isEmpty() && topic != ArticleTopicTab.DYNAMICS && topic != ArticleTopicTab.ACG) {
                 val cached = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     app.recommendationEngine.ensureInitialized()
-                    articleCache.load(topic, account, app.preferences.articleFeedback.value).filterNot {
+                    articleCache.load(topic, account, app.preferences.articleFeedback.value).filter {
+                        com.bilipure.music.core.ai.ArticleRelevance.accepts(topic, it)
+                    }.filterNot {
                         app.recommendationEngine.isPermanentlyDisliked(RecContentType.ARTICLE, it.canonicalRecId, it.secondaryRecId)
                     }
                 }
@@ -1680,12 +1879,14 @@ private fun BiliPureRootShell(
                 if (cached.isNotEmpty()) articleItems = cached
             }
             // If splash/background refiller is mid-flight finishing Batch #1, reuse it instead of duplicating calls!
-            val awaited = app.aiMusicService.popOrAwaitReservoirBatch(
-                topic = topic,
-                count = com.bilipure.music.core.ai.BiliAiMusicService.COLUMN_PAGE_SIZE,
-                feedbackProfile = app.preferences.articleFeedback.value,
-                activeFeedIds = activeIdsBeforeRefresh,
-            )
+            val awaited = if (topic != ArticleTopicTab.ACG) {
+                app.aiMusicService.popOrAwaitReservoirBatch(
+                    topic = topic,
+                    count = com.bilipure.music.core.ai.BiliAiMusicService.COLUMN_PAGE_SIZE,
+                    feedbackProfile = app.preferences.articleFeedback.value,
+                    activeFeedIds = activeIdsBeforeRefresh,
+                )
+            } else null
             if (reqId != articleRequestSeq) return@launch
             if (awaited != null) {
                 val (awaitedPage, res) = awaited
@@ -1779,7 +1980,7 @@ private fun BiliPureRootShell(
                     isArticlesLoading = false
                     articleSummaryHint = "暂未获取到新内容，已保留上次的帖子"
                     return@launch
-                } else if (topic != ArticleTopicTab.DYNAMICS) {
+                } else if (topic != ArticleTopicTab.DYNAMICS && topic != ArticleTopicTab.ACG) {
                     // Layer 2 secondary reserve safeguard if screen was completely blank during offline/rate-limit
                     val fallbackReserve = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         app.contentReserveManager.popArticleBatch(
@@ -1822,6 +2023,10 @@ private fun BiliPureRootShell(
         if (isArticlesLoading || isArticlesLoadingMore || !hasMoreArticles) return
         val reqId = articleRequestSeq
         isArticlesLoadingMore = true
+        if (articleTopic == ArticleTopicTab.DYNAMICS && activeArticleSearch.isBlank()) {
+            loadFollowing(reqId, true)
+            return
+        }
         val currentIds = articleItems.map { it.id }.toSet()
 
         if (activeArticleSearch.isNotBlank()) {
@@ -1896,7 +2101,7 @@ private fun BiliPureRootShell(
         }
 
         scope.launch {
-            if (topic != ArticleTopicTab.DYNAMICS) {
+            if (topic != ArticleTopicTab.DYNAMICS && topic != ArticleTopicTab.ACG) {
                 val reserveMore = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                     app.contentReserveManager.popArticleBatch(
                         topic = topic,
@@ -2131,6 +2336,12 @@ private fun BiliPureRootShell(
             }
         }
     }
+    LaunchedEffect(currentUser?.mid) {
+        if (articleTopic == ArticleTopicTab.DYNAMICS && followingOwner != app.cookieJar.dedeUserId()) {
+            loadArticleColumn(ArticleTopicTab.DYNAMICS)
+        }
+    }
+
 
     fun loadMoreUnifiedFeed() {
         val activePlatforms = resolveActiveFeedPlatforms(articleTopic)
@@ -2321,18 +2532,7 @@ private fun BiliPureRootShell(
         dedicatedArticleSearchError = null
         dedicatedArticleSearchLoading = true
         app.preferences.addArticleSearchQuery(clean)
-        val searchPlatforms = if (platformFilter != null) {
-            setOf(platformFilter)
-        } else if (articleTopic == ArticleTopicTab.OTHER) {
-            app.preferences.enabledFeedPlatforms.value
-                .mapNotNull { FeedPlatform.fromId(it) }
-                .filter { it != FeedPlatform.BILIBILI }
-                .toSet()
-                .ifEmpty { FeedPlatform.thirdPartyPlatforms.toSet() }
-        } else {
-            app.preferences.enabledFeedPlatforms.value.mapNotNull { FeedPlatform.fromId(it) }.toSet()
-                .ifEmpty { setOf(FeedPlatform.BILIBILI) }
-        }
+        val searchPlatforms = setOf(FeedPlatform.BILIBILI)
         scope.launch {
             runCatching {
                 app.feedAggregator.searchUnified(
@@ -2550,11 +2750,13 @@ private fun BiliPureRootShell(
         }
     }
 
-    // Trigger Graphic Post Column loading the instant the user swipes right toward Page 0
+    // Trigger Graphic Post Column loading the instant the user swipes right toward Page 0 or opens 2nd-floor 「帖子」 tab
     // (Loads ONLY Bilibili on default channels; third-party sources load ONLY when entering 「其他」!)
-    LaunchedEffect(homePagerState.targetPage, selectedTab) {
+    LaunchedEffect(homePagerState.targetPage, selectedTab, subPage, littleTvPagerPage) {
         val activeListEmpty = if (articleTopic == ArticleTopicTab.OTHER) unifiedFeedItems.isEmpty() else articleItems.isEmpty()
-        if (selectedTab == MainTab.HOME && homePagerState.targetPage == 0 && activeListEmpty && !isArticlesLoading) {
+        val isHomeArticleVisible = selectedTab == MainTab.HOME && homePagerState.targetPage == 0
+        val isVideoArticleVisible = subPage == SubPage.LittleTv && littleTvPagerPage == 2
+        if ((isHomeArticleVisible || isVideoArticleVisible) && activeListEmpty && !isArticlesLoading) {
             loadUnifiedFeed(topic = articleTopic, forceRefresh = false, clearCurrent = false)
         }
     }
@@ -2644,7 +2846,13 @@ private fun BiliPureRootShell(
         }
     }
 
-    BackHandler(enabled = showNowPlaying || subPage != null || (selectedTab == MainTab.HOME && homePagerState.currentPage == 0)) {
+    // Track explicit back-navigation intent & Android 15 Predictive Back gesture progress (GPU-only!)
+    var lastNavWasBack by remember { mutableStateOf(false) }
+    val predictiveBackProgress = remember { Animatable(0f) }
+    var predictiveBackEdge by remember { mutableIntStateOf(0) } // 0 = left edge, 1 = right edge
+
+    fun performBackNavigation() {
+        lastNavWasBack = true
         when {
             showNowPlaying -> {
                 val act = context as? Activity
@@ -2693,9 +2901,14 @@ private fun BiliPureRootShell(
                     clearDedicatedVideoSearch()
                     returnSubPageAfterVideoPlayer = null
                     subPage = SubPage.LittleTv
+                } else if (subPage == SubPage.YouTubeWebChannel || subPage == SubPage.TwitchWebChannel || subPage is SubPage.VerticalVideoFeed || subPage == SubPage.AlgorithmCard) {
+                    subPage = SubPage.LittleTv
                 } else if (subPage == SubPage.MyBiliProfile) {
                     subPage = returnSubPageAfterMyProfile
                     returnSubPageAfterMyProfile = null
+                } else if (subPage == SubPage.AiMatch) {
+                    subPage = returnSubPageAfterAiMatch
+                    returnSubPageAfterAiMatch = null
                 } else if ((subPage == SubPage.Followings || subPage == SubPage.Followers) && returnSubPageAfterRelations != null) {
                     subPage = returnSubPageAfterRelations
                     returnSubPageAfterRelations = null
@@ -2709,6 +2922,29 @@ private fun BiliPureRootShell(
             }
             selectedTab == MainTab.HOME && homePagerState.currentPage == 0 -> {
                 scope.launch { homePagerState.animateScrollToPage(1) }
+            }
+            subPage == null -> {
+                // Video Home is now the primary entry screen; pressing Back from Music returns to Video Home
+                subPage = SubPage.LittleTv
+            }
+        }
+    }
+
+    PredictiveBackHandler(enabled = showNowPlaying || subPage != SubPage.LittleTv) { backEvents ->
+        try {
+            backEvents.collect { event ->
+                if (!effectiveReducedMotion && !showNowPlaying) {
+                    predictiveBackEdge = event.swipeEdge
+                    predictiveBackProgress.snapTo(event.progress.coerceIn(0f, 1f))
+                }
+            }
+            // Gesture committed: perform actual back navigation & reset gesture layer cleanly
+            performBackNavigation()
+            predictiveBackProgress.snapTo(0f)
+        } catch (_: CancellationException) {
+            // User cancelled edge swipe mid-gesture: smoothly spring back to original position
+            if (predictiveBackProgress.value > 0f) {
+                predictiveBackProgress.animateTo(0f, BiliPureMotion.pageSpring())
             }
         }
     }
@@ -2731,30 +2967,59 @@ private fun BiliPureRootShell(
     // Physics-driven interactive NowPlaying sheet (0f = collapsed, 1f = full screen)
     var rootHeightPx by remember { mutableFloatStateOf(2200f) }
     val sheetProgress = remember { Animatable(0f) }
-    LaunchedEffect(showNowPlaying, playbackState.currentTrack != null) {
+    var sheetAnimJob by remember { mutableStateOf<Job?>(null) }
+    LaunchedEffect(showNowPlaying, playbackState.currentTrack != null, effectiveReducedMotion) {
         val target = if (showNowPlaying && playbackState.currentTrack != null) 1f else 0f
-        sheetProgress.animateTo(target, animationSpec = BiliPureMotion.sheetSpring())
+        sheetAnimJob?.cancel()
+        if (effectiveReducedMotion) {
+            sheetProgress.animateTo(target, animationSpec = tween(BiliPureMotion.REDUCED_FADE_MS))
+        } else {
+            sheetProgress.animateTo(target, animationSpec = BiliPureMotion.sheetSpring())
+        }
     }
 
-    val pullToDismissModifier = Modifier.pointerInput(rootHeightPx) {
+    val pullToDismissModifier = Modifier.pointerInput(rootHeightPx, effectiveReducedMotion) {
+        val velocityTracker = VelocityTracker()
+        var dragStartProgress = 1f
         var accumulatedDragY = 0f
         detectVerticalDragGestures(
-            onDragStart = { accumulatedDragY = 0f },
-            onVerticalDrag = { _, dragAmount ->
-                accumulatedDragY = (accumulatedDragY + dragAmount).coerceAtLeast(0f)
-                val nextProgress = (1f - (accumulatedDragY / rootHeightPx.coerceAtLeast(1f))).coerceIn(0f, 1f)
-                scope.launch { sheetProgress.snapTo(nextProgress) }
+            onDragStart = {
+                sheetAnimJob?.cancel()
+                velocityTracker.resetTracking()
+                dragStartProgress = sheetProgress.value.coerceIn(0f, 1f)
+                accumulatedDragY = 0f
+            },
+            onVerticalDrag = { change, dragAmount ->
+                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                accumulatedDragY += dragAmount
+                val deltaProgress = accumulatedDragY / rootHeightPx.coerceAtLeast(1f)
+                val nextProgress = (dragStartProgress - deltaProgress).coerceIn(0f, 1f)
+                sheetAnimJob?.cancel()
+                sheetAnimJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                    sheetProgress.snapTo(nextProgress)
+                }
             },
             onDragEnd = {
-                val shouldClose = sheetProgress.value < 0.78f
+                val velocityY = velocityTracker.calculateVelocity().y
+                val shouldClose = velocityY > 1050f || sheetProgress.value < 0.78f
                 if (shouldClose) {
                     showNowPlaying = false
                 } else {
-                    scope.launch { sheetProgress.animateTo(1f, animationSpec = BiliPureMotion.sheetSpring()) }
+                    sheetAnimJob?.cancel()
+                    sheetAnimJob = scope.launch {
+                        if (effectiveReducedMotion) {
+                            sheetProgress.animateTo(1f, animationSpec = tween(BiliPureMotion.REDUCED_FADE_MS))
+                        } else {
+                            sheetProgress.animateTo(1f, animationSpec = BiliPureMotion.sheetSpring())
+                        }
+                    }
                 }
             },
             onDragCancel = {
-                scope.launch { sheetProgress.animateTo(1f, animationSpec = BiliPureMotion.sheetSpring()) }
+                sheetAnimJob?.cancel()
+                sheetAnimJob = scope.launch {
+                    sheetProgress.animateTo(1f, animationSpec = BiliPureMotion.sheetSpring())
+                }
             },
         )
     }
@@ -2795,29 +3060,33 @@ private fun BiliPureRootShell(
         }
     }
 
+    val isNowPlayingLayerVisible by remember { derivedStateOf { sheetProgress.value > 0.005f } }
+
+    CompositionLocalProvider(LocalReducedMotion provides effectiveReducedMotion) {
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { if (it.height > 0) rootHeightPx = it.height.toFloat() }
             .background(Color.Black),
     ) {
-        // Main app layer scales down gently (1.0f -> 0.94f) when NowPlaying sheet expands (iOS Apple Music depth!)
-        val clampedSheet = sheetProgress.value.coerceIn(0f, 1f)
-        val bgScale = 1f - 0.055f * clampedSheet
-        val bgCorner = (24f * clampedSheet).dp
-
+        // Main app layer scales down gently (1.0f -> 0.945f) in pure GPU graphicsLayer — zero per-frame root recomposition!
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = bgScale
-                    scaleY = bgScale
+                    val p = sheetProgress.value.coerceIn(0f, 1f)
+                    val s = if (effectiveReducedMotion) 1f else (1f - 0.055f * p)
+                    scaleX = s
+                    scaleY = s
+                    if (p > 0.002f && !effectiveReducedMotion) {
+                        clip = true
+                        shape = RoundedCornerShape((24f * p).dp)
+                    }
                 }
-                .clip(RoundedCornerShape(bgCorner))
                 .background(
                     if (ambientBgEnabled && !palette.isComicCard) {
                         Brush.verticalGradient(
-                            0.0f to palette.ambientTop.copy(alpha = if (palette.isDark) 0.72f else 0.72f),
+                            0.0f to palette.ambientTop.copy(alpha = 0.72f),
                             0.36f to palette.bgCanvas,
                             1.0f to palette.bgCanvas,
                         )
@@ -2827,14 +3096,38 @@ private fun BiliPureRootShell(
                 )
                 .comicPaperBackground(palette),
         ) {
-            // Smooth GPU-composited transitions between Tabs and SubPages
+            // Semantic directional GPU-composited transitions between Tabs, Floors, and SubPages
             val navTarget: Any = subPage ?: selectedTab
             AnimatedContent(
                 targetState = navTarget,
+                modifier = Modifier
+                    .fillMaxSize()
+                    // Keep pure black canvas under dark video/live routes so white theme bgCanvas NEVER flashes through!
+                    .background(if (isDarkMediaRoute(navTarget)) Color.Black else Color.Transparent)
+                    .graphicsLayer {
+                        val backP = predictiveBackProgress.value.coerceIn(0f, 1f)
+                        if (backP > 0.001f && !effectiveReducedMotion) {
+                            val dir = if (predictiveBackEdge == 1) -1f else 1f
+                            translationX = dir * size.width * 0.14f * backP
+                            val scale = 1f - 0.055f * backP
+                            scaleX = scale
+                            scaleY = scale
+                            clip = true
+                            shape = RoundedCornerShape((22f * backP).dp)
+                        }
+                    },
                 transitionSpec = {
-                    (fadeIn(tween(210, easing = BiliPureMotion.PageEasing)) +
-                        scaleIn(initialScale = 0.985f, animationSpec = tween(210, easing = BiliPureMotion.PageEasing)))
-                        .togetherWith(fadeOut(tween(130)))
+                    val wasBack = lastNavWasBack
+                    lastNavWasBack = false
+                    val fromRole = mapNavTargetToRole(initialState)
+                    val toRole = mapNavTargetToRole(targetState)
+                    val kind = NavMotionResolver.resolve(
+                        fromRole = fromRole,
+                        toRole = toRole,
+                        isBackNavigation = wasBack,
+                        sameRouteKey = initialState == targetState,
+                    )
+                    BiliPureMotion.pageTransitionSpec(kind, effectiveReducedMotion)
                 },
                 label = "mainNav",
             ) { target ->
@@ -2891,15 +3184,24 @@ private fun BiliPureRootShell(
                                     .firstOrNull { it.id == plId }
                                     ?.let { pl -> subPage = SubPage.LocalPlaylist(pl) }
                             },
-                            onBack = { subPage = null },
+                            onBack = {
+                                subPage = returnSubPageAfterAiMatch
+                                returnSubPageAfterAiMatch = null
+                            },
                         )
 
                         SubPage.LittleTv -> VideoLivePagerScreen(
                             biliApi = app.biliApi,
                             aiMusicService = app.aiMusicService,
                             liveRepository = app.liveRepository,
+                            douyinRepository = app.douyinLiveRepository,
+                            huyaRepository = app.huyaLiveRepository,
+                            douyuRepository = app.douyuLiveRepository,
+                            acFunRepository = app.acFunLiveRepository,
+                            youTubeRepository = app.youTubeLiveRepository,
                             twitchRepository = app.twitchLiveRepository,
                             twitchProvider = app.twitchProvider,
+                            twitchAuthManager = app.twitchAuthManager,
                             preferences = app.preferences,
                             reserveManager = app.contentReserveManager,
                             initialPage = littleTvPagerPage,
@@ -2923,6 +3225,304 @@ private fun BiliPureRootShell(
                                 returnSubPageAfterLivePlayer = null
                                 subPage = SubPage.LiveSearch
                             },
+                            onOpenArticleSearch = {
+                                littleTvPagerPage = 2
+                                clearDedicatedArticleSearch()
+                                dedicatedFeedSearchPlatform = FeedPlatform.BILIBILI
+                                returnSubPageAfterArticleReader = SubPage.LittleTv
+                                subPage = SubPage.ArticleSearch()
+                            },
+                            articleColumnContent = { topPad, fullClearance, onHeaderVis ->
+                                BiliArticleColumnScreen(
+                                    selectedTopic = articleTopic,
+                                    biliArticles = articleItems,
+                                    otherFeedItems = unifiedFeedItems,
+                                    selectedOtherPlatforms = selectedOtherPlatforms,
+                                    enabledPlatformIds = enabledFeedPlatforms,
+                                    sourceStatuses = feedSourceStatuses,
+                                    summaryHint = articleSummaryHint,
+                                    usedAi = articleUsedAi,
+                                    isLoading = isArticlesLoading,
+                                    isLoadingMore = isArticlesLoadingMore,
+                                    hasMoreArticles = hasMoreArticles,
+                                    hasDeepSeekKey = isDeepSeekConfigured,
+                                    searchQuery = articleSearchInput,
+                                    activeSearchQuery = activeArticleSearch,
+                                    bottomBarClearance = 20.dp,
+                                    feedbackProfile = articleFeedback,
+                                    embeddedInVideoPager = true,
+                                    topContentPadding = topPad,
+                                    initialHeaderClearance = fullClearance,
+                                    onTopHeaderVisibilityChange = onHeaderVis,
+                                    onSearchQueryChange = { articleSearchInput = it },
+                                    onSubmitSearch = { q -> searchArticleColumn(q) },
+                                    onClearSearch = {
+                                        articleSearchInput = ""
+                                        if (activeArticleSearch.isNotBlank()) {
+                                            loadUnifiedFeed(topic = articleTopic, forceRefresh = false, clearCurrent = false)
+                                        }
+                                    },
+                                    onOpenSearch = {
+                                        littleTvPagerPage = 2
+                                        clearDedicatedArticleSearch()
+                                        dedicatedFeedSearchPlatform = FeedPlatform.BILIBILI
+                                        returnSubPageAfterArticleReader = SubPage.LittleTv
+                                        subPage = SubPage.ArticleSearch()
+                                    },
+                                    onOpenMyProfile = {
+                                        littleTvPagerPage = 2
+                                        returnSubPageAfterMyProfile = SubPage.LittleTv
+                                        subPage = SubPage.MyBiliProfile
+                                    },
+                                    onOpenAuthorProfile = { mid ->
+                                        if (mid > 0L) {
+                                            littleTvPagerPage = 2
+                                            returnSubPageAfterArtist = SubPage.LittleTv
+                                            subPage = SubPage.Artist(mid)
+                                        }
+                                    },
+                                    onOpenSourceManager = {
+                                        openFeedSourceManagerOnSettings = true
+                                        refreshFeedSourceStatuses()
+                                        subPage = SubPage.Settings
+                                    },
+                                    onOpenLocalBookmarks = {
+                                        showLocalFeedBookmarksSheet = true
+                                    },
+                                    onUpdateOtherPlatforms = { plats ->
+                                        app.preferences.setOtherChannelSelectedPlatforms(plats.map { it.id }.toSet())
+                                        loadUnifiedFeed(topic = ArticleTopicTab.OTHER, forceRefresh = false, clearCurrent = false)
+                                    },
+                                    onToggleThirdPartyPlatformEnabled = { plat, enabled ->
+                                        app.preferences.setFeedPlatformEnabled(plat.id, enabled)
+                                        loadUnifiedFeed(topic = ArticleTopicTab.OTHER, forceRefresh = false, clearCurrent = false)
+                                    },
+                                    onSelectTopic = { tab ->
+                                        articleSearchInput = ""
+                                        loadUnifiedFeed(topic = tab, forceRefresh = false, clearCurrent = false)
+                                    },
+                                    onRefresh = {
+                                        if (activeArticleSearch.isNotBlank()) {
+                                            searchArticleColumn(activeArticleSearch)
+                                        } else {
+                                            loadUnifiedFeed(
+                                                topic = articleTopic,
+                                                forceRefresh = true,
+                                                clearCurrent = false,
+                                            )
+                                        }
+                                    },
+                                    onLoadMore = { loadMoreUnifiedFeed() },
+                                    onOpenDynamicVideo = { post ->
+                                        littleTvPagerPage = 2
+                                        returnSubPageAfterVideoPlayer = SubPage.LittleTv
+                                        subPage = SubPage.LittleTvPlayer(
+                                            BiliVideoItem(
+                                                bvid = post.dynamicBvid,
+                                                title = post.title,
+                                                coverUrl = post.coverUrl,
+                                                authorName = post.authorName,
+                                                authorMid = post.authorMid,
+                                                authorAvatar = post.authorAvatar,
+                                                desc = post.fullBodyText,
+                                                publishTimeSec = post.publishTimeSec,
+                                            ),
+                                        )
+                                    },
+                                    onOpenBiliArticle = { bili ->
+                                        littleTvPagerPage = 2
+                                        returnSubPageAfterArticleReader = SubPage.LittleTv
+                                        app.recommendationEngine.recordBehavior(
+                                            type = RecContentType.ARTICLE,
+                                            contentId = bili.canonicalRecId,
+                                            behavior = RecBehaviorType.CLICK,
+                                            title = bili.title,
+                                            authorMid = bili.authorMid,
+                                            category = articleTopic.id,
+                                            secondaryId = bili.secondaryRecId,
+                                            coverUrl = bili.coverUrl,
+                                        )
+                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            app.contentReserveManager.onArticleOpened(articleTopic, bili)
+                                        }
+                                        subPage = SubPage.ArticleReader(bili, scrollToComments = false)
+                                    },
+                                    onOpenBiliComments = { bili ->
+                                        littleTvPagerPage = 2
+                                        returnSubPageAfterArticleReader = SubPage.LittleTv
+                                        app.recommendationEngine.recordBehavior(
+                                            type = RecContentType.ARTICLE,
+                                            contentId = bili.canonicalRecId,
+                                            behavior = RecBehaviorType.OPEN_COMMENTS,
+                                            title = bili.title,
+                                            authorMid = bili.authorMid,
+                                            category = articleTopic.id,
+                                            secondaryId = bili.secondaryRecId,
+                                            coverUrl = bili.coverUrl,
+                                        )
+                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            app.contentReserveManager.onArticleOpened(articleTopic, bili)
+                                        }
+                                        subPage = SubPage.ArticleReader(bili, scrollToComments = true)
+                                    },
+                                    onToggleBiliLike = { bili -> toggleFeedArticleLike(bili) },
+                                    onBiliGenuineExposure = { bili ->
+                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            app.contentReserveManager.onArticleGenuineExposure(articleTopic, bili)
+                                        }
+                                    },
+                                    onBiliDwell3s = { bili ->
+                                        app.recommendationEngine.recordBehavior(
+                                            type = RecContentType.ARTICLE,
+                                            contentId = bili.canonicalRecId,
+                                            behavior = RecBehaviorType.DWELL_3S,
+                                            title = bili.title,
+                                            authorMid = bili.authorMid,
+                                            category = articleTopic.id,
+                                            dwellMs = RecommendationConfig.DWELL_POSITIVE_DURATION_MS,
+                                        )
+                                    },
+                                    onBiliFastSwipe = { bili ->
+                                        app.recommendationEngine.recordBehavior(
+                                            type = RecContentType.ARTICLE,
+                                            contentId = bili.canonicalRecId,
+                                            behavior = RecBehaviorType.FAST_SWIPE,
+                                            title = bili.title,
+                                            authorMid = bili.authorMid,
+                                            category = articleTopic.id,
+                                        )
+                                    },
+                                    onSubmitBiliFeedback = { bili, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw ->
+                                        val asFeed = FeedItem.fromBilibiliArticle(bili, defaultTopic = articleTopic)
+                                        applyUnifiedFeedFeedback(
+                                            item = asFeed,
+                                            hideCard = hideCard,
+                                            likedTags = likedTags,
+                                            likedAuthors = likedAuthors,
+                                            dislikedTags = dislikedTags,
+                                            dislikedAuthors = dislikedAuthors,
+                                            reasons = reasons,
+                                            mutedKw = mutedKw,
+                                            reducePlatform = null,
+                                            disablePlatform = null,
+                                        )
+                                        if (hideCard) {
+                                            biliTopicMemoryCache[articleTopic] = articleItems
+                                        }
+                                    },
+                                    onOpenFeedItem = { feedItem ->
+                                        littleTvPagerPage = 2
+                                        returnSubPageAfterArticleReader = SubPage.LittleTv
+                                        app.feedAggregator.recordBehavior(feedItem, RecBehaviorType.CLICK)
+                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            app.feedAggregator.recordGenuineExposure(feedItem, viewed = true)
+                                        }
+                                        if (feedItem.platform == FeedPlatform.ZHIHU && feedItem.originalUrl.isNotBlank()) {
+                                            when (zhihuReadingMode) {
+                                                com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.NATIVE_FIRST ->
+                                                    subPage = SubPage.ExternalFeedReader(feedItem)
+                                                com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.IN_APP_WEB_FIRST ->
+                                                    subPage = SubPage.Browser(
+                                                        request = BrowserLaunchRequest(
+                                                            initialUrl = feedItem.originalUrl,
+                                                            titleHint = feedItem.title,
+                                                            openDirectlyWithoutHome = true,
+                                                            sourceTag = "zhihu",
+                                                        ),
+                                                        returnTo = SubPage.LittleTv,
+                                                    )
+                                                com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.EXTERNAL_BROWSER ->
+                                                    openExternalUrlInCustomTab(context, feedItem.originalUrl)
+                                                com.bilipure.music.core.feed.zhihu.ZhihuReadingMode.ZHIHU_APP ->
+                                                    openZhihuUrlPreferringApp(context, feedItem.originalUrl)
+                                            }
+                                        } else {
+                                            subPage = SubPage.ExternalFeedReader(feedItem)
+                                        }
+                                    },
+                                    onOpenFeedComments = { feedItem ->
+                                        littleTvPagerPage = 2
+                                        returnSubPageAfterArticleReader = SubPage.LittleTv
+                                        app.feedAggregator.recordBehavior(feedItem, RecBehaviorType.OPEN_COMMENTS)
+                                        subPage = SubPage.ExternalFeedReader(feedItem)
+                                    },
+                                    onToggleFeedLike = { feedItem ->
+                                        feedItem.biliExtra?.let { toggleFeedArticleLike(it) }
+                                    },
+                                    onToggleFeedBookmark = { feedItem -> toggleUnifiedFeedBookmark(feedItem) },
+                                    onOpenAnimeHub = { app.kazumiCompanionManager.onAnimeEntryClicked(context) },
+                                    onFeedGenuineExposure = { feedItem ->
+                                        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                            app.feedAggregator.recordGenuineExposure(feedItem, viewed = false)
+                                        }
+                                    },
+                                    onFeedDwell3s = { feedItem ->
+                                        app.feedAggregator.recordBehavior(feedItem, RecBehaviorType.DWELL_3S, RecommendationConfig.DWELL_POSITIVE_DURATION_MS)
+                                    },
+                                    onFeedFastSwipe = { feedItem ->
+                                        app.feedAggregator.recordBehavior(feedItem, RecBehaviorType.FAST_SWIPE)
+                                    },
+                                    onSubmitFeedFeedback = { item, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw, reducePlat, disablePlat ->
+                                        applyUnifiedFeedFeedback(item, hideCard, likedTags, likedAuthors, dislikedTags, dislikedAuthors, reasons, mutedKw, reducePlat, disablePlat)
+                                    },
+                                    onRemoveFeedbackItem = { likedTag, dislikedTag, dislikedAuthor, mutedKw ->
+                                        app.aiMusicService.invalidateColumnPrefetch()
+                                        app.preferences.removeArticleFeedbackItem(
+                                            likedTag = likedTag,
+                                            dislikedTag = dislikedTag,
+                                            dislikedAuthor = dislikedAuthor,
+                                            mutedKeyword = mutedKw,
+                                        )
+                                    },
+                                    onClearFeedbackProfile = {
+                                        app.aiMusicService.invalidateColumnPrefetch()
+                                        app.preferences.clearArticleFeedback()
+                                    },
+                                    onOpenReddit = {
+                                        littleTvPagerPage = 2
+                                        subPage = SubPage.Browser(
+                                            request = BrowserLaunchRequest(
+                                                initialUrl = "https://www.reddit.com/",
+                                                titleHint = "Reddit",
+                                                openDirectlyWithoutHome = true,
+                                                sourceTag = "article_reddit",
+                                                immersiveMode = true,
+                                            ),
+                                            returnTo = SubPage.LittleTv,
+                                        )
+                                    },
+                                    onOpenPinterest = {
+                                        littleTvPagerPage = 2
+                                        subPage = SubPage.Browser(
+                                            request = BrowserLaunchRequest(
+                                                initialUrl = "https://www.pinterest.com/",
+                                                titleHint = "Pinterest",
+                                                openDirectlyWithoutHome = true,
+                                                sourceTag = "article_pinterest",
+                                                immersiveMode = true,
+                                            ),
+                                            returnTo = SubPage.LittleTv,
+                                        )
+                                    },
+                                    onOpenPixiv = {
+                                        littleTvPagerPage = 2
+                                        subPage = SubPage.Browser(
+                                            request = BrowserLaunchRequest(
+                                                initialUrl = "https://www.pixiv.net/",
+                                                titleHint = "Pixiv",
+                                                openDirectlyWithoutHome = true,
+                                                sourceTag = "article_pixiv",
+                                                immersiveMode = true,
+                                            ),
+                                            returnTo = SubPage.LittleTv,
+                                        )
+                                    },
+                                    onOpenDeepSeekConfig = { showDeepSeekConfig = true },
+                                    onSwipeBackToHome = {
+                                        littleTvPagerPage = 0
+                                    },
+                                )
+                            },
                             onOpenMyProfile = {
                                 returnSubPageAfterMyProfile = SubPage.LittleTv
                                 subPage = SubPage.MyBiliProfile
@@ -2932,8 +3532,24 @@ private fun BiliPureRootShell(
                             },
                             onOpenQrLogin = { showQrLogin = true },
                             onOpenVideo = { video ->
-                                returnSubPageAfterVideoPlayer = null
-                                subPage = SubPage.LittleTvPlayer(video)
+                                if (video.isPortrait && !video.isYouTube) {
+                                    subPage = SubPage.VerticalVideoFeed(anchorVideo = video)
+                                } else {
+                                    returnSubPageAfterVideoPlayer = null
+                                    subPage = SubPage.LittleTvPlayer(video, startInLandscape = true)
+                                }
+                            },
+                            onOpenVerticalFeed = {
+                                subPage = SubPage.VerticalVideoFeed()
+                            },
+                            onOpenYouTubeChannel = {
+                                subPage = SubPage.YouTubeWebChannel
+                            },
+                            onOpenTwitchChannel = {
+                                subPage = SubPage.TwitchWebChannel
+                            },
+                            onOpenAlgorithmCard = {
+                                subPage = SubPage.AlgorithmCard
                             },
                             onOpenLiveRoom = { room ->
                                 littleTvPagerPage = 1
@@ -2945,14 +3561,182 @@ private fun BiliPureRootShell(
                                 subPage = null
                                 showNowPlaying = true
                             },
+                            onOpenArticleColumn = {
+                                littleTvPagerPage = 0
+                                subPage = null
+                                selectedTab = MainTab.HOME
+                                scope.launch { homePagerState.animateScrollToPage(0) }
+                            },
+                            onOpenNovel = {
+                                subPage = SubPage.Novel
+                            },
+                            onOpenAiMatch = {
+                                returnSubPageAfterAiMatch = SubPage.LittleTv
+                                subPage = SubPage.AiMatch
+                            },
+                            onOpenNovelRouteOne = {
+                                subPage = SubPage.Browser(
+                                    request = BrowserLaunchRequest(
+                                        initialUrl = "https://shu9999.com/%E7%AC%94%E8%B6%A3%E9%98%8102/",
+                                        titleHint = "小说 · 线路一",
+                                        openDirectlyWithoutHome = true,
+                                        sourceTag = "novel_route_1",
+                                        immersiveMode = true,
+                                    ),
+                                    returnTo = SubPage.LittleTv,
+                                )
+                            },
+                            onOpenZLibrary = {
+                                val zlibUrl = app.ebookSourceManager.sources.value
+                                    .firstOrNull { it.id == com.bilipure.music.core.ebook.EbookSourceManager.SOURCE_ZLIB_OFFICIAL }
+                                    ?.baseUrl?.takeIf { it.isNotBlank() } ?: "https://z-lib.by/"
+                                subPage = SubPage.Browser(
+                                    request = BrowserLaunchRequest(
+                                        initialUrl = zlibUrl,
+                                        titleHint = "Z-Library",
+                                        openDirectlyWithoutHome = true,
+                                        sourceTag = "zlibrary",
+                                        immersiveMode = true,
+                                    ),
+                                    returnTo = SubPage.LittleTv,
+                                )
+                            },
+                            onOpenBrowser = {
+                                subPage = SubPage.Browser(returnTo = SubPage.LittleTv)
+                            },
+                            onOpenLifeGuide = {
+                                subPage = SubPage.Browser(
+                                    request = BrowserLaunchRequest(
+                                        initialUrl = "https://eternity4719.github.io/HowToLiveBetter/",
+                                        titleHint = "高性价比人生指南",
+                                        sourceTag = "life_guide",
+                                    ),
+                                    returnTo = SubPage.LittleTv,
+                                )
+                            },
+                            onOpenKomiStore = {
+                                val launched = launchCompanionAppOrNull(
+                                    context = context,
+                                    candidates = listOf(
+                                        "zed.rainxch.githubstore" to "zed.rainxch.githubstore.MainActivity",
+                                    ),
+                                )
+                                if (!launched) {
+                                    Toast.makeText(context, "未检测到 Komi Store，已为你打开官方下载页", Toast.LENGTH_SHORT).show()
+                                    subPage = SubPage.Browser(
+                                        request = BrowserLaunchRequest(
+                                            initialUrl = "https://github.com/komi-store/komi-store/releases/latest",
+                                            titleHint = "Komi Store 官方下载",
+                                            sourceTag = "komi_store",
+                                        ),
+                                        returnTo = SubPage.LittleTv,
+                                    )
+                                }
+                            },
+                            onOpenZhihuPlus = {
+                                val launched = launchCompanionAppOrNull(
+                                    context = context,
+                                    candidates = listOf(
+                                        "com.github.zly2006.zhplus" to "com.github.zly2006.zhihu.MainActivity",
+                                        "com.github.zly2006.zhplus.lite" to "com.github.zly2006.zhihu.MainActivity",
+                                    ),
+                                )
+                                if (!launched) {
+                                    Toast.makeText(context, "未检测到知乎++，已为你打开官方下载页", Toast.LENGTH_SHORT).show()
+                                    subPage = SubPage.Browser(
+                                        request = BrowserLaunchRequest(
+                                            initialUrl = "https://github.com/zly2006/zhihu-plus-plus/releases/latest",
+                                            titleHint = "知乎++ 官方下载",
+                                            sourceTag = "zhihu_plus",
+                                        ),
+                                        returnTo = SubPage.LittleTv,
+                                    )
+                                }
+                            },
+                            onOpenChangheng = {
+                                context.startActivity(
+                                    Intent(context, com.eric.changheng.ChanghengHostActivity::class.java),
+                                )
+                            },
                             onExitToMusic = {
                                 littleTvPagerPage = 0
                                 subPage = null
                             },
                         )
 
+                        is SubPage.VerticalVideoFeed -> com.bilipure.music.ui.screens.VerticalVideoFeedScreen(
+                            biliHttp = app.httpClient,
+                            biliApi = app.biliApi,
+                            aiMusicService = app.aiMusicService,
+                            liveRepositories = mapOf(
+                                com.bilipure.music.core.live.LivePlatform.BILIBILI to app.liveRepository,
+                                com.bilipure.music.core.live.LivePlatform.HUYA to app.huyaLiveRepository,
+                                com.bilipure.music.core.live.LivePlatform.DOUYU to app.douyuLiveRepository,
+                            ),
+                            anchorVideo = target.anchorVideo,
+                            initialVideos = littleTvTabCache[LittleTvTab.HOME].orEmpty(),
+                            onOpenVideoDetail = { video ->
+                                returnSubPageAfterVideoPlayer = target
+                                subPage = SubPage.LittleTvPlayer(video, startInLandscape = false)
+                            },
+                            onOpenFullscreenVideo = { video ->
+                                returnSubPageAfterVideoPlayer = target
+                                subPage = SubPage.LittleTvPlayer(video, startInLandscape = true)
+                            },
+                            onOpenAuthorProfile = { mid ->
+                                if (mid > 0L) {
+                                    returnSubPageAfterArtist = target
+                                    subPage = SubPage.Artist(mid)
+                                }
+                            },
+                            onOpenLiveRoom = { room ->
+                                returnSubPageAfterLivePlayer = target
+                                subPage = SubPage.LivePlayer(room)
+                            },
+                            onOpenVideoSearch = {
+                                clearDedicatedVideoSearch()
+                                returnSubPageAfterVideoPlayer = null
+                                subPage = SubPage.LittleTvSearch
+                            },
+                            onPlayAudioOnly = { track ->
+                                app.playerController.playTrack(track, listOf(track))
+                                subPage = null
+                                showNowPlaying = true
+                            },
+                            onPauseBackgroundMusic = {
+                                if (app.playerController.state.value.isPlaying) {
+                                    app.playerController.pause()
+                                }
+                            },
+                            onBack = { subPage = SubPage.LittleTv },
+                        )
+
+                        SubPage.YouTubeWebChannel -> com.bilipure.music.ui.screens.YouTubeWebChannelScreen(
+                            onPauseBackgroundMusic = {
+                                if (app.playerController.state.value.isPlaying) {
+                                    app.playerController.pause()
+                                }
+                            },
+                            onBack = { subPage = SubPage.LittleTv },
+                        )
+
+                        SubPage.AlgorithmCard -> com.bilipure.music.ui.screens.AlgorithmCardScreen(
+                            isInternationalAvailable = com.bilipure.music.core.network.NetworkRegionDetector.isInternationalAvailable.collectAsState().value,
+                            aiMusicService = app.aiMusicService,
+                            onBack = { subPage = SubPage.LittleTv },
+                        )
+
+                        SubPage.TwitchWebChannel -> com.bilipure.music.ui.screens.TwitchWebChannelScreen(
+                            onPauseBackgroundMusic = {
+                                if (app.playerController.state.value.isPlaying) {
+                                    app.playerController.pause()
+                                }
+                            },
+                            onBack = { subPage = SubPage.LittleTv },
+                        )
+
                         SubPage.LiveSearch -> LiveSearchScreen(
-                            liveRepository = if (selectedLivePlatform == LivePlatform.TWITCH) app.twitchLiveRepository else app.liveRepository,
+                            liveRepository = app.liveRepositoryFor(selectedLivePlatform),
                             searchHistory = liveSearchHistory,
                             onSaveHistory = { app.preferences.addLiveSearchQuery(it) },
                             onRemoveHistory = { app.preferences.removeLiveSearchQuery(it) },
@@ -2986,12 +3770,32 @@ private fun BiliPureRootShell(
                                 subPage = returnSubPageAfterLivePlayer ?: SubPage.LittleTv
                                 returnSubPageAfterLivePlayer = null
                             }
-                            if (target.room.platform == LivePlatform.TWITCH) {
+                            if (target.room.platform == LivePlatform.YOUTUBE) {
+                                com.bilipure.music.ui.screens.YouTubeLivePlayerScreen(
+                                    initialRoom = target.room,
+                                    youTubeLiveRepository = app.youTubeLiveRepository,
+                                    onOpenInAppBrowser = { url, title ->
+                                        subPage = SubPage.Browser(
+                                            request = BrowserLaunchRequest(
+                                                initialUrl = url,
+                                                titleHint = title,
+                                                openDirectlyWithoutHome = true,
+                                                sourceTag = "youtube_live",
+                                            ),
+                                            returnTo = target,
+                                        )
+                                    },
+                                    onEnterLivePlayback = enterLiveAudioHandoff,
+                                    onExitLivePlayback = exitLiveAudioHandoff,
+                                    onBack = backFromLive,
+                                )
+                            } else if (target.room.platform == LivePlatform.TWITCH) {
                                 TwitchPlayerScreen(
                                     initialRoom = target.room,
                                     twitchProvider = app.twitchProvider,
                                     twitchRepository = app.twitchLiveRepository,
                                     preferences = app.preferences,
+                                    twitchAuthManager = app.twitchAuthManager,
                                     onOpenInAppBrowser = { url, title ->
                                         subPage = SubPage.Browser(
                                             request = BrowserLaunchRequest(
@@ -3011,9 +3815,9 @@ private fun BiliPureRootShell(
                                 LivePlayerScreen(
                                     initialRoom = target.room,
                                     biliHttp = app.httpClient,
-                                    liveRepository = app.liveRepository,
+                                    liveRepository = app.liveRepositoryFor(target.room.platform),
                                     preferences = app.preferences,
-                                    isBiliLoggedIn = currentUser != null,
+                                    isBiliLoggedIn = target.room.platform == LivePlatform.BILIBILI && currentUser != null,
                                     onEnterLivePlayback = enterLiveAudioHandoff,
                                     onExitLivePlayback = exitLiveAudioHandoff,
                                     onBack = backFromLive,
@@ -3052,13 +3856,14 @@ private fun BiliPureRootShell(
                                         initialUrl = url,
                                         titleHint = title,
                                         openDirectlyWithoutHome = true,
-                                        sourceTag = "ebook_zlib",
+                                        sourceTag = "novel_site",
                                     ),
                                     returnTo = SubPage.Novel,
                                 )
                             },
                             onExitToMusicHome = { subPage = null },
                         )
+
 
                         is SubPage.Browser -> BrowserScreen(
                             browserManager = app.browserManager,
@@ -3153,34 +3958,63 @@ private fun BiliPureRootShell(
                             },
                         )
 
-                        is SubPage.LittleTvPlayer -> LittleTvPlayerScreen(
-                            initialVideo = target.video,
-                            biliHttp = app.httpClient,
-                            biliApi = app.biliApi,
-                            aiMusicService = app.aiMusicService,
-                            preferences = app.preferences,
-                            reserveManager = app.contentReserveManager,
-                            isDeepSeekConfigured = isDeepSeekConfigured,
-                            onOpenDeepSeekConfig = { showDeepSeekConfig = true },
-                            onPauseBackgroundMusic = { app.playerController.pause() },
-                            onPlayAudioOnly = { track ->
-                                app.playerController.playTrack(track, listOf(track))
-                                subPage = null
-                                showNowPlaying = true
-                            },
-                            onOpenAuthorProfile = { mid ->
-                                returnSubPageAfterArtist = target
-                                subPage = SubPage.Artist(mid)
-                            },
-                            onBack = {
-                                if (returnSubPageAfterVideoPlayer != null) {
-                                    subPage = returnSubPageAfterVideoPlayer
-                                    returnSubPageAfterVideoPlayer = null
-                                } else {
-                                    subPage = SubPage.LittleTv
-                                }
-                            },
-                        )
+                        is SubPage.LittleTvPlayer -> {
+                            val outerPlayerPalette = LocalBiliPurePalette.current
+                            val playerDarkPurplePalette = remember(outerPlayerPalette) {
+                                outerPlayerPalette.copy(
+                                    isDark = true,
+                                    bgCanvas = Color(0xFF060608),
+                                    bgSurface = Color(0xFF131318),
+                                    bgElevated = Color(0xFF1C1C23),
+                                    glassSurface = Color(0xFF121216),
+                                    glassBorder = Color(0x2EA855F7),
+                                    accent = Color(0xFFA855F7),
+                                    accentSecondary = Color(0xFFC084FC),
+                                    accentSoft = Color(0x33A855F7),
+                                    roseChipText = Color(0xFFD8B4FE),
+                                    onAccent = Color.White,
+                                    onAccentPill = Color.White,
+                                    textPrimary = Color(0xFFF5F5F7),
+                                    textSecondary = Color(0xFFB5B5BD),
+                                    textMuted = Color(0xFF82828C),
+                                    divider = Color(0x24FFFFFF),
+                                    accentFill = Color(0xFF8B5CF6),
+                                    onAccentFill = Color.White,
+                                    brandAccentOverride = Color(0xFFA855F7),
+                                )
+                            }
+                            CompositionLocalProvider(LocalBiliPurePalette provides playerDarkPurplePalette) {
+                                LittleTvPlayerScreen(
+                                    initialVideo = target.video,
+                                    startInLandscape = target.startInLandscape,
+                                    biliHttp = app.httpClient,
+                                    biliApi = app.biliApi,
+                                    aiMusicService = app.aiMusicService,
+                                    preferences = app.preferences,
+                                    reserveManager = app.contentReserveManager,
+                                    isDeepSeekConfigured = isDeepSeekConfigured,
+                                    onOpenDeepSeekConfig = { showDeepSeekConfig = true },
+                                    onPauseBackgroundMusic = { app.playerController.pause() },
+                                    onPlayAudioOnly = { track ->
+                                        app.playerController.playTrack(track, listOf(track))
+                                        subPage = null
+                                        showNowPlaying = true
+                                    },
+                                    onOpenAuthorProfile = { mid ->
+                                        returnSubPageAfterArtist = target
+                                        subPage = SubPage.Artist(mid)
+                                    },
+                                    onBack = {
+                                        if (returnSubPageAfterVideoPlayer != null) {
+                                            subPage = returnSubPageAfterVideoPlayer
+                                            returnSubPageAfterVideoPlayer = null
+                                        } else {
+                                            subPage = SubPage.LittleTv
+                                        }
+                                    },
+                                )
+                            }
+                        }
 
                         SubPage.Settings -> BoundSettingsScreen(
                             app = app,
@@ -3216,6 +4050,12 @@ private fun BiliPureRootShell(
                             onRefreshReserveStats = { refreshReserveInventoryStats() },
                             onRefreshFeedSourceStatuses = { refreshFeedSourceStatuses() },
                             onReloadUnifiedFeed = { loadUnifiedFeed(topic = articleTopic, forceRefresh = false, clearCurrent = true) },
+                            onOpenBuiltInBrowser = {
+                                subPage = SubPage.Browser(
+                                    request = com.bilipure.music.core.browser.BrowserLaunchRequest(sourceTag = "settings"),
+                                    returnTo = SubPage.Settings,
+                                )
+                            },
                             onBack = {
                                 openFeedSourceManagerOnSettings = false
                                 subPage = null
@@ -3482,44 +4322,92 @@ private fun BiliPureRootShell(
                             onTrackMore = { actionSheetTrack = it },
                         )
 
-                        is SubPage.Artist -> ArtistDetailScreen(
-                            artist = artistProfile,
-                            targetMid = target.mid,
-                            isLoading = subPageLoading,
-                            playbackState = playbackState,
-                            cleanTitleEnabled = cleanTitleEnabled,
-                            offlineKeys = offlineMap.keys,
-                            bottomContentPadding = bottomBarClearance,
-                            onBack = {
-                                if (returnSubPageAfterArtist != null) {
-                                    subPage = returnSubPageAfterArtist
-                                    returnSubPageAfterArtist = null
-                                } else {
-                                    subPage = null
-                                }
-                            },
-                            onPlayTrack = { t, q -> app.playerController.playTrack(t, q) },
-                            onOpenVideo = { track ->
-                                val artist = artistProfile
-                                val videoItem = BiliVideoItem(
-                                    bvid = track.bvid,
-                                    aid = track.aid,
-                                    cid = track.cid,
-                                    title = track.title,
-                                    coverUrl = track.coverUrl,
-                                    authorName = track.artist.ifBlank { artist?.name.orEmpty() },
-                                    authorMid = track.artistMid.takeIf { it > 0L } ?: (artist?.mid ?: target.mid),
-                                    authorAvatar = artist?.avatarUrl.orEmpty(),
-                                    durationSec = track.durationSec,
-                                    viewCount = track.playCount,
-                                )
-                                returnSubPageAfterVideoPlayer = SubPage.Artist(target.mid)
-                                subPage = SubPage.LittleTvPlayer(videoItem)
-                            },
-                            onTrackMore = { actionSheetTrack = it },
-                        )
+                        is SubPage.Artist -> {
+                            var artistFollowBusy by remember(target.mid) { mutableStateOf(false) }
+                            val isArtistFollowed = (artistProfile?.mid == target.mid && artistProfile?.isFollowed == true) ||
+                                followings.any { it.mid == target.mid }
+                            ArtistDetailScreen(
+                                artist = artistProfile,
+                                targetMid = target.mid,
+                                isLoading = subPageLoading,
+                                isFollowed = isArtistFollowed,
+                                isFollowBusy = artistFollowBusy,
+                                playbackState = playbackState,
+                                cleanTitleEnabled = cleanTitleEnabled,
+                                offlineKeys = offlineMap.keys,
+                                bottomContentPadding = bottomBarClearance,
+                                onBack = {
+                                    if (returnSubPageAfterArtist != null) {
+                                        subPage = returnSubPageAfterArtist
+                                        returnSubPageAfterArtist = null
+                                    } else {
+                                        subPage = null
+                                    }
+                                },
+                                onToggleFollow = {
+                                    if (!artistFollowBusy) {
+                                        val mid = artistProfile?.mid?.takeIf { it > 0L } ?: target.mid
+                                        val nextFollow = !isArtistFollowed
+                                        artistFollowBusy = true
+                                        scope.launch {
+                                            val res = app.biliApi.toggleFollowUser(mid, nextFollow)
+                                            artistFollowBusy = false
+                                            res.onSuccess {
+                                                artistProfile = artistProfile?.let {
+                                                    if (it.mid == mid) it.copy(isFollowed = nextFollow) else it
+                                                }
+                                                followings = if (nextFollow) {
+                                                    if (followings.any { it.mid == mid }) followings
+                                                    else listOf(
+                                                        BiliFollowing(
+                                                            mid = mid,
+                                                            name = artistProfile?.name.orEmpty().ifBlank { "UP主" },
+                                                            avatarUrl = artistProfile?.avatarUrl.orEmpty(),
+                                                            sign = artistProfile?.sign.orEmpty(),
+                                                        )
+                                                    ) + followings
+                                                } else {
+                                                    followings.filterNot { it.mid == mid }
+                                                }
+                                                Toast.makeText(
+                                                    context,
+                                                    if (nextFollow) "已关注" else "已取消关注",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }.onFailure { err ->
+                                                Toast.makeText(
+                                                    context,
+                                                    err.message ?: "关注操作失败",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                        }
+                                    }
+                                },
+                                onPlayTrack = { t, q -> app.playerController.playTrack(t, q) },
+                                onOpenVideo = { track ->
+                                    val artist = artistProfile
+                                    val videoItem = BiliVideoItem(
+                                        bvid = track.bvid,
+                                        aid = track.aid,
+                                        cid = track.cid,
+                                        title = track.title,
+                                        coverUrl = track.coverUrl,
+                                        authorName = track.artist.ifBlank { artist?.name.orEmpty() },
+                                        authorMid = track.artistMid.takeIf { it > 0L } ?: (artist?.mid ?: target.mid),
+                                        authorAvatar = artist?.avatarUrl.orEmpty(),
+                                        durationSec = track.durationSec,
+                                        viewCount = track.playCount,
+                                    )
+                                    returnSubPageAfterVideoPlayer = SubPage.Artist(target.mid)
+                                    subPage = SubPage.LittleTvPlayer(videoItem)
+                                },
+                                onTrackMore = { actionSheetTrack = it },
+                            )
+                        }
 
-                        is SubPage.ArticleSearch -> ArticleSearchScreen(
+                        is SubPage.ArticleSearch -> com.bilipure.music.ui.screens.DarkPurpleThemeScope {
+                        ArticleSearchScreen(
                             api = app.biliApi,
                             query = dedicatedArticleSearchQuery,
                             activeQuery = dedicatedArticleActiveQuery,
@@ -3614,12 +4502,17 @@ private fun BiliPureRootShell(
                             },
                             onBack = {
                                 clearDedicatedArticleSearch()
-                                returnSubPageAfterArticleReader = null
-                                subPage = null
+                                if (returnSubPageAfterArticleReader != null) {
+                                    subPage = returnSubPageAfterArticleReader
+                                    returnSubPageAfterArticleReader = null
+                                } else {
+                                    subPage = SubPage.LittleTv
+                                }
                             },
                         )
+                        }
 
-                        is SubPage.ExternalFeedReader -> {
+                        is SubPage.ExternalFeedReader -> com.bilipure.music.ui.screens.DarkPurpleThemeScope {
                             if (target.item.platform == FeedPlatform.ZHIHU) {
                                 ZhihuReaderScreen(
                                     item = target.item,
@@ -3705,7 +4598,8 @@ private fun BiliPureRootShell(
                             },
                         )
 
-                        is SubPage.ArticleReader -> BiliArticleReaderScreen(
+                        is SubPage.ArticleReader -> com.bilipure.music.ui.screens.DarkPurpleThemeScope {
+                        BiliArticleReaderScreen(
                             article = target.article,
                             biliApi = app.biliApi,
                             aiMusicService = app.aiMusicService,
@@ -3738,10 +4632,11 @@ private fun BiliPureRootShell(
                                     subPage = returnSubPageAfterArticleReader
                                     returnSubPageAfterArticleReader = null
                                 } else {
-                                    subPage = null
+                                    subPage = SubPage.LittleTv
                                 }
                             },
                         )
+                        }
                     }
                 } else {
                     when (target as MainTab) {
@@ -3831,12 +4726,7 @@ private fun BiliPureRootShell(
                                         },
                                         onOpenSearch = {
                                             clearDedicatedArticleSearch()
-                                            // Context-aware search scope: Bilibili channels -> Bilibili only; 其他 -> single selected or all third-party!
-                                            dedicatedFeedSearchPlatform = if (articleTopic == ArticleTopicTab.OTHER) {
-                                                selectedOtherPlatforms.singleOrNull()
-                                            } else {
-                                                FeedPlatform.BILIBILI
-                                            }
+                                            dedicatedFeedSearchPlatform = FeedPlatform.BILIBILI
                                             returnSubPageAfterArticleReader = null
                                             subPage = SubPage.ArticleSearch()
                                         },
@@ -3882,6 +4772,14 @@ private fun BiliPureRootShell(
                                             }
                                         },
                                         onLoadMore = { loadMoreUnifiedFeed() },
+                                        onOpenDynamicVideo = { post ->
+                                            returnSubPageAfterVideoPlayer = null
+                                            subPage = SubPage.LittleTvPlayer(BiliVideoItem(
+                                                bvid = post.dynamicBvid, title = post.title, coverUrl = post.coverUrl,
+                                                authorName = post.authorName, authorMid = post.authorMid, authorAvatar = post.authorAvatar,
+                                                desc = post.fullBodyText, publishTimeSec = post.publishTimeSec,
+                                            ))
+                                        },
                                         onOpenBiliArticle = { bili ->
                                             app.recommendationEngine.recordBehavior(
                                                 type = RecContentType.ARTICLE,
@@ -4023,6 +4921,39 @@ private fun BiliPureRootShell(
                                             app.preferences.clearArticleFeedback()
                                         },
                                         onScrollTopChanged = { atTop -> articleFeedAtTop = atTop },
+                                        onOpenReddit = {
+                                            subPage = SubPage.Browser(
+                                                request = BrowserLaunchRequest(
+                                                    initialUrl = "https://www.reddit.com/",
+                                                    titleHint = "Reddit",
+                                                    openDirectlyWithoutHome = true,
+                                                    sourceTag = "article_reddit",
+                                                    immersiveMode = true,
+                                                ),
+                                            )
+                                        },
+                                        onOpenPinterest = {
+                                            subPage = SubPage.Browser(
+                                                request = BrowserLaunchRequest(
+                                                    initialUrl = "https://www.pinterest.com/",
+                                                    titleHint = "Pinterest",
+                                                    openDirectlyWithoutHome = true,
+                                                    sourceTag = "article_pinterest",
+                                                    immersiveMode = true,
+                                                ),
+                                            )
+                                        },
+                                        onOpenPixiv = {
+                                            subPage = SubPage.Browser(
+                                                request = BrowserLaunchRequest(
+                                                    initialUrl = "https://www.pixiv.net/",
+                                                    titleHint = "Pixiv",
+                                                    openDirectlyWithoutHome = true,
+                                                    sourceTag = "article_pixiv",
+                                                    immersiveMode = true,
+                                                ),
+                                            )
+                                        },
                                         onOpenDeepSeekConfig = { showDeepSeekConfig = true },
                                         onSwipeBackToHome = {
                                             scope.launch { homePagerState.animateScrollToPage(1) }
@@ -4148,13 +5079,9 @@ private fun BiliPureRootShell(
                             onOpenQrLogin = { showQrLogin = true },
                             onLogout = { performBiliLogout() },
                             onOpenDeepSeekConfig = { showDeepSeekConfig = true },
-                            onOpenBrowser = {
-                                subPage = SubPage.Browser(
-                                    request = BrowserLaunchRequest(
-                                        initialUrl = null,
-                                        openDirectlyWithoutHome = false,
-                                        sourceTag = "mine",
-                                    ),
+                            onOpenChangheng = {
+                                context.startActivity(
+                                    Intent(context, com.eric.changheng.ChanghengHostActivity::class.java),
                                 )
                             },
                             onOpenLiked = { subPage = SubPage.Liked },
@@ -4279,6 +5206,12 @@ private fun BiliPureRootShell(
                             onRefreshReserveStats = { refreshReserveInventoryStats() },
                             onRefreshFeedSourceStatuses = { refreshFeedSourceStatuses() },
                             onReloadUnifiedFeed = { loadUnifiedFeed(topic = articleTopic, forceRefresh = false, clearCurrent = true) },
+                            onOpenBuiltInBrowser = {
+                                subPage = SubPage.Browser(
+                                    request = com.bilipure.music.core.browser.BrowserLaunchRequest(sourceTag = "settings"),
+                                    returnTo = null,
+                                )
+                            },
                         )
                     }
                 }
@@ -4338,7 +5271,7 @@ private fun BiliPureRootShell(
                     )
                 }
             }
-            if (subPage != null && subPage != SubPage.Settings && subPage != SubPage.Search && subPage !is SubPage.ArticleSearch && subPage !is SubPage.ArticleReader && subPage != SubPage.LittleTv && subPage != SubPage.LittleTvSearch && subPage != SubPage.LiveSearch && subPage != SubPage.Novel && subPage != SubPage.MyBiliProfile && subPage !is SubPage.LittleTvPlayer && subPage !is SubPage.LivePlayer && subPage !is SubPage.Browser && subPage !is SubPage.ZhihuWebReader && playbackState.currentTrack != null) {
+            if (subPage != null && subPage != SubPage.Settings && subPage != SubPage.Search && subPage !is SubPage.ArticleSearch && subPage !is SubPage.ArticleReader && subPage != SubPage.LittleTv && subPage != SubPage.AlgorithmCard && subPage !is SubPage.VerticalVideoFeed && subPage != SubPage.YouTubeWebChannel && subPage != SubPage.TwitchWebChannel && subPage != SubPage.LittleTvSearch && subPage != SubPage.LiveSearch && subPage != SubPage.Novel && subPage != SubPage.MyBiliProfile && subPage !is SubPage.LittleTvPlayer && subPage !is SubPage.LivePlayer && subPage !is SubPage.Browser && subPage !is SubPage.ZhihuWebReader && playbackState.currentTrack != null) {
                 // Subpages (AI Match, Collections): centered compact pure-white Mini Player pill only (hidden on Search & Settings!)
                 Box(
                     modifier = Modifier
@@ -4360,27 +5293,35 @@ private fun BiliPureRootShell(
             }
         }
 
-        // Scrim + Interactive Physics-Driven Full-Screen Now Playing Sheet
+        // Scrim + Interactive Physics-Driven Full-Screen Now Playing Sheet (GPU-only reads!)
         val curTrack = playbackState.currentTrack
-        if (sheetProgress.value > 0.005f && curTrack != null) {
+        if (isNowPlayingLayerVisible && curTrack != null) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.45f * clampedSheet)),
+                    .drawBehind {
+                        val p = sheetProgress.value.coerceIn(0f, 1f)
+                        drawRect(Color.Black.copy(alpha = 0.45f * p))
+                    },
             )
-            val sheetCorner = (28f * (1f - clampedSheet)).dp
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        translationY = (1f - sheetProgress.value).coerceAtLeast(0f) * rootHeightPx
-                    }
-                    .clip(RoundedCornerShape(topStart = sheetCorner, topEnd = sheetCorner)),
+                        val p = sheetProgress.value.coerceIn(0f, 1f)
+                        translationY = (1f - p) * rootHeightPx
+                        if (p < 0.995f && !effectiveReducedMotion) {
+                            clip = true
+                            val corner = (28f * (1f - p)).dp
+                            shape = RoundedCornerShape(topStart = corner, topEnd = corner)
+                        }
+                    },
             ) {
                 NowPlayingScreen(
                     state = playbackState,
                     positionFlow = app.playerController.playbackPositionMs,
                     playerStyle = playerStyle,
+                    sakuraEnabled = sakuraEnabled,
                     preferredQuality = preferredQuality,
                     cleanTitleEnabled = cleanTitleEnabled,
                     coverColors = coverColors,
@@ -4462,6 +5403,7 @@ private fun BiliPureRootShell(
             )
         }
     }
+    } // End LocalReducedMotion CompositionLocalProvider
 
     // --- Global Bottom Sheets & Dialogs ---
 
@@ -4474,6 +5416,8 @@ private fun BiliPureRootShell(
             isCached = track.uniqueKey in offlineMap,
             downloadProgress = downloadProgressMap[track.uniqueKey],
             sleepTimerRemainingSec = playbackState.sleepTimerRemainingSec,
+            sakuraEnabled = sakuraEnabled.takeIf { showNowPlaying && playerStyle == com.bilipure.music.domain.model.PlayerStyle.PURE_WHITE_CARD },
+            onToggleSakura = app.preferences::setSakuraEnabled,
             onDismiss = { actionSheetTrack = null },
             onPlayNext = {
                 app.playerController.addToPlayNext(track)
@@ -4973,4 +5917,32 @@ private fun BiliPureRootShell(
     KazumiCompanionSheet(
         manager = app.kazumiCompanionManager,
     )
+}
+
+/**
+ * HyperOS/Android-15 immune companion app launcher (identical to KazumiCompanionManager):
+ * - First attempts `getLaunchIntentForPackage(pkg)`
+ * - Falls back to direct explicit `ComponentName(pkg, activityClass)` launch so OEM package-query
+ *   restrictions never block launching an already-installed companion app.
+ */
+private fun launchCompanionAppOrNull(
+    context: Context,
+    candidates: List<Pair<String, String>>,
+): Boolean {
+    for ((pkg, activityClass) in candidates) {
+        val launchIntent = runCatching { context.packageManager.getLaunchIntentForPackage(pkg) }.getOrNull()
+        if (launchIntent != null) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val ok = runCatching { context.startActivity(launchIntent) }.isSuccess
+            if (ok) return true
+        }
+        val explicitIntent = Intent(Intent.ACTION_MAIN).apply {
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            component = android.content.ComponentName(pkg, activityClass)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val okExplicit = runCatching { context.startActivity(explicitIntent) }.isSuccess
+        if (okExplicit) return true
+    }
+    return false
 }

@@ -107,6 +107,7 @@ data class BiliPurePalette(
     val ambientBottom: Color,
     val accentFill: Color = accent,
     val onAccentFill: Color = onAccent,
+    val brandAccentOverride: Color? = null,
 ) {
     val isPureWhiteCard: Boolean get() = true
     val isPureBlack: Boolean get() = id == AppThemeId.PURE_BLACK
@@ -129,7 +130,7 @@ data class BiliPurePalette(
     val softPillBg: Color get() = if (isDark || isComicCard) bgElevated else Color(0xFFF3F4F7)
 
     /** Accent color for Little-TV / Danmaku / AI / Kazumi chrome matching each theme family. */
-    val brandAccent: Color get() = when (id) {
+    val brandAccent: Color get() = brandAccentOverride ?: when (id) {
         AppThemeId.MINT_TEAL -> accent
         AppThemeId.MINT_TEAL_DARK -> Color(0xFF22BFA9)
         AppThemeId.SKY_BLUE -> accent

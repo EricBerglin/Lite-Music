@@ -27,10 +27,10 @@ class BrowserModuleTest {
             "二次元",
             "游戏攻略",
             "科技数码",
-            "游戏专区",
+            "学习专区", "影视影评", "美食探店",
         )
         assertEquals(expectedBiliPrimary, ArticleTopicTab.biliPrimaryTabs.map { it.label })
-        assertEquals(expectedBiliPrimary + "其他", ArticleTopicTab.primaryTabs.map { it.label })
+        assertEquals(expectedBiliPrimary, ArticleTopicTab.primaryTabs.map { it.label })
 
         // Verify bloated third-party-era primary categories are completely gone
         val allIds = ArticleTopicTab.entries.map { it.id }.toSet()
@@ -215,5 +215,57 @@ class BrowserModuleTest {
 
         // Very short / empty non-article HTML returns null honestly
         assertNull(WebReaderExtractor.extractFromHtml("<html><body><div>Hi</div></body></html>", "https://example.com"))
+    }
+
+    @Test
+    fun test07_geckoViewExtensionsAndSettingsPerSiteIsolation() {
+        val defaults = BrowserSettingsState()
+        assertEquals(BrowserProtectionLevel.STANDARD, defaults.protectionLevel)
+        assertEquals(BrowserAddressBarPosition.TOP, defaults.addressBarPosition)
+        assertEquals(BrowserAutoplayPolicy.BLOCK_AUDIO, defaults.autoplayPolicy)
+        assertTrue(defaults.httpsOnlyMode)
+        assertEquals(6, BrowserExtensionId.entries.size)
+        assertTrue(defaults.isExtensionActiveForHost(BrowserExtensionId.READER_MODE, "www.zhihu.com"))
+        assertFalse(defaults.isExtensionActiveForHost(BrowserExtensionId.DARK_MODE, "www.zhihu.com"))
+
+        // Per-site disable overrides global enable cleanly
+        val perSiteDisabled = defaults.copy(
+            extensionDisabledHosts = mapOf(BrowserExtensionId.PAGE_CLEANER.id to setOf("zhihu.com")),
+        )
+        assertFalse(perSiteDisabled.isExtensionActiveForHost(BrowserExtensionId.PAGE_CLEANER, "www.zhihu.com"))
+        assertTrue(perSiteDisabled.isExtensionActiveForHost(BrowserExtensionId.PAGE_CLEANER, "www.gcores.com"))
+    }
+
+    @Test
+    fun test08_readerBlocksTtsAndBilingualParsing() {
+        val article = WebReaderArticle(
+            url = "https://www.zhihu.com/question/12345",
+            title = "测试知乎问答",
+            blocks = listOf(
+                ReaderBlock(kind = "heading", text = "核心观点"),
+                ReaderBlock(kind = "paragraph", text = "这是一段完整的正文回答内容。"),
+                ReaderBlock(kind = "image", text = "配图", url = "https://pic1.zhimg.com/test.jpg"),
+                ReaderBlock(kind = "quote", text = "引用的一段原文说明"),
+            ),
+        )
+        assertEquals(4, article.effectiveBlocks.size)
+        val tts = article.plainTextForTts()
+        assertTrue(tts.contains("测试知乎问答"))
+        assertTrue(tts.contains("这是一段完整的正文回答内容。"))
+        assertFalse(tts.contains("zhimg.com"))
+
+        val pairs = BrowserAiAssistant.parseBilingualPairs(
+            """
+            1.
+            原文：Hello GeckoView world
+            译文：你好 GeckoView 世界
+            2.
+            原文：Fast and private browsing
+            译文：快速且私密的浏览体验
+            """.trimIndent()
+        )
+        assertEquals(2, pairs.size)
+        assertEquals("Hello GeckoView world", pairs[0].first)
+        assertEquals("你好 GeckoView 世界", pairs[0].second)
     }
 }

@@ -150,6 +150,7 @@ internal fun PureWhiteNowPlayingContent(
     onToggleFavorite: () -> Unit,
     onVolumeChange: (Float) -> Unit,
     onOpenMore: () -> Unit,
+    sakuraEnabled: Boolean = true,
     onOpenArtist: () -> Unit,
     onOpenQuality: () -> Unit,
     onOpenQueue: () -> Unit,
@@ -660,6 +661,7 @@ internal fun PureWhiteNowPlayingContent(
                 )
             }
         }
+        if (sakuraEnabled) SakuraFallingPetals(Modifier.matchParentSize())
     }
 }
 

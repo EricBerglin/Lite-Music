@@ -147,6 +147,48 @@ class BiliPureApp : Application(), ImageLoaderFactory {
     val liveRepository: LiveRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         LiveRepository(liveProvider, SqliteLiveLocalStore(database))
     }
+    val douyinLiveProvider: com.bilipure.music.core.live.douyin.DouyinLiveProvider by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.live.douyin.DouyinLiveProvider()
+    }
+    val douyinLiveRepository: LiveRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        LiveRepository(douyinLiveProvider, SqliteLiveLocalStore(database))
+    }
+    val huyaLiveProvider: com.bilipure.music.core.live.huya.HuyaLiveProvider by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.live.huya.HuyaLiveProvider()
+    }
+    val huyaLiveRepository: LiveRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        LiveRepository(huyaLiveProvider, SqliteLiveLocalStore(database))
+    }
+    val douyuJsSigner: com.bilipure.music.core.live.douyu.DouyuJsSigner by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.live.douyu.DouyuJsSigner(this)
+    }
+    val douyuLiveProvider: com.bilipure.music.core.live.douyu.DouyuLiveProvider by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.live.douyu.DouyuLiveProvider(douyuJsSigner)
+    }
+    val douyuLiveRepository: LiveRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        LiveRepository(douyuLiveProvider, SqliteLiveLocalStore(database))
+    }
+    val acFunLiveProvider: com.bilipure.music.core.live.acfun.AcFunLiveProvider by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.live.acfun.AcFunLiveProvider()
+    }
+    val acFunLiveRepository: LiveRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        LiveRepository(acFunLiveProvider, SqliteLiveLocalStore(database))
+    }
+    val youTubeLiveProvider: com.bilipure.music.core.live.youtube.YouTubeLiveProvider by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.live.youtube.YouTubeLiveProvider()
+    }
+    val youTubeLiveRepository: LiveRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        LiveRepository(youTubeLiveProvider, SqliteLiveLocalStore(database))
+    }
+    fun liveRepositoryFor(platform: com.bilipure.music.core.live.LivePlatform): LiveRepository = when (platform) {
+        com.bilipure.music.core.live.LivePlatform.BILIBILI -> liveRepository
+        com.bilipure.music.core.live.LivePlatform.DOUYIN -> douyinLiveRepository
+        com.bilipure.music.core.live.LivePlatform.HUYA -> huyaLiveRepository
+        com.bilipure.music.core.live.LivePlatform.DOUYU -> douyuLiveRepository
+        com.bilipure.music.core.live.LivePlatform.ACFUN -> acFunLiveRepository
+        com.bilipure.music.core.live.LivePlatform.YOUTUBE -> youTubeLiveRepository
+        com.bilipure.music.core.live.LivePlatform.TWITCH -> twitchLiveRepository
+    }
     val twitchApiService: com.bilipure.music.core.live.twitch.TwitchApiService by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         com.bilipure.music.core.live.twitch.TwitchApiService(
             baseUrlProvider = { preferences.twitchWorkerBaseUrl.value },
@@ -160,6 +202,12 @@ class BiliPureApp : Application(), ImageLoaderFactory {
     }
     val twitchLiveRepository: LiveRepository by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         LiveRepository(twitchProvider, SqliteLiveLocalStore(database))
+    }
+    val twitchAuthManager: com.bilipure.music.core.live.twitch.TwitchAuthManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.live.twitch.TwitchAuthManager(
+            workerBaseUrlProvider = { preferences.twitchWorkerBaseUrl.value },
+            storage = com.bilipure.music.core.live.twitch.AndroidKeystoreTwitchSessionStorage(this),
+        ).also { it.ensureLoaded() }
     }
     val novelDatabase: NovelDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         NovelDatabase(this)
@@ -246,7 +294,11 @@ class BiliPureApp : Application(), ImageLoaderFactory {
         preferences = AppPreferences(this)
         cookieJar = BiliCookieJar(this)
         httpClient = BiliHttpClient(cookieJar)
-        networkMonitor = NetworkMonitor(this) { httpClient.onNetworkSwitch() }.also { it.start() }
+        networkMonitor = NetworkMonitor(
+            context = this,
+            onNetworkChanged = { httpClient.onNetworkSwitch() },
+            onVpnStateChanged = { httpClient.setVpnActive(it) },
+        ).also { it.start() }
         biliApi = BiliApiService(httpClient)
         passportService = BiliPassportService(httpClient)
         database = BiliPureDatabase(this)
@@ -392,24 +444,6 @@ class BiliPureApp : Application(), ImageLoaderFactory {
                         isAppend = false,
                         isBackgroundPrefetch = true,
                     )
-                    // Also silently warm enabled non-Bilibili platforms during background refill (strictly zero paid AI!)
-                    if (topic == ArticleTopicTab.ALL) {
-                        val enabledOthers = preferences.enabledFeedPlatforms.value
-                            .mapNotNull { FeedPlatform.fromId(it) }
-                            .filter { it != FeedPlatform.BILIBILI }
-                            .toSet()
-                        if (enabledOthers.isNotEmpty()) {
-                            runCatching {
-                                feedAggregator.loadFeed(
-                                    topic = topic,
-                                    activePlatforms = enabledOthers,
-                                    feedback = preferences.articleFeedback.value,
-                                    isBackground = true,
-                                    targetCount = 20,
-                                )
-                            }
-                        }
-                    }
                     return res.articles to res.nextDynamicOffset
                 }
 
@@ -536,6 +570,16 @@ class BiliPureApp : Application(), ImageLoaderFactory {
                 pauseOnLowBattery = preferences.preloadPauseOnLowBattery.value,
                 hasLowInventory = lowStock,
             )
+        }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (com.bilipure.music.core.browser.GeckoRuntimeHost.isInitialized) {
+            com.bilipure.music.core.browser.GeckoRuntimeHost.notifyMemoryPressure(level)
+            if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+                runCatching { browserManager.tabManager.hibernateBackgroundSessions() }
+            }
         }
     }
 

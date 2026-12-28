@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -69,6 +70,7 @@ import com.bilipure.music.domain.model.BiliFollowing
 import com.bilipure.music.domain.model.Playlist
 import com.bilipure.music.domain.model.Track
 import com.bilipure.music.player.PlaybackUiState
+import com.bilipure.music.ui.components.BiliLevelBadge
 import com.bilipure.music.ui.components.CoverArtwork
 import com.bilipure.music.ui.components.SpinningRefreshArrow
 import com.bilipure.music.ui.components.WhiteCardRefreshLoader
@@ -244,11 +246,14 @@ fun ArtistDetailScreen(
     artist: ArtistProfile?,
     targetMid: Long = 0L,
     isLoading: Boolean,
+    isFollowed: Boolean = false,
+    isFollowBusy: Boolean = false,
     playbackState: PlaybackUiState,
     cleanTitleEnabled: Boolean,
     offlineKeys: Set<String>,
     bottomContentPadding: PaddingValues,
     onBack: () -> Unit,
+    onToggleFollow: (() -> Unit)? = null,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onOpenVideo: ((Track) -> Unit)? = null,
     onTrackMore: (Track) -> Unit,
@@ -316,17 +321,32 @@ fun ArtistDetailScreen(
                             )
                         }
                     }
-                    CoverArtwork(
-                        url = artist?.avatarUrl.orEmpty(),
-                        cornerRadius = 44.dp,
-                        modifier = Modifier.size(88.dp).clip(CircleShape),
+                    val displayName = artist?.name ?: tr("UP 主主页", "Creator Profile")
+                    BiliAuthorAvatarWithFrame(
+                        avatarUrl = artist?.avatarUrl.orEmpty(),
+                        pendantUrl = artist?.pendantUrl.orEmpty(),
+                        officialType = artist?.officialType ?: -1,
+                        fallbackInitial = displayName.take(1).ifBlank { "B" },
+                        avatarSize = 84.dp,
                     )
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        text = artist?.name ?: tr("UP 主主页", "Creator Profile"),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = palette.textPrimary,
-                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = displayName,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = palette.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        val artistLevel = artist?.level ?: 0
+                        if (artistLevel > 0) {
+                            BiliLevelBadge(level = artistLevel)
+                        }
+                    }
                     if (!artist?.sign.isNullOrBlank()) {
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -338,15 +358,58 @@ fun ArtistDetailScreen(
                         )
                     }
                     Spacer(Modifier.height(14.dp))
-                    if (tracks.isNotEmpty()) {
-                        Button(
-                            onClick = { onPlayTrack(tracks.first(), tracks) },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.accentFill, contentColor = palette.onAccentFill),
+                    if (tracks.isNotEmpty() || (resolvedMid > 0L && onToggleFollow != null)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text(tr("播放全部投稿 (${tracks.size})", "Play All (${tracks.size})"))
+                            if (tracks.isNotEmpty()) {
+                                Button(
+                                    onClick = { onPlayTrack(tracks.first(), tracks) },
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accentFill, contentColor = palette.onAccentFill),
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(tr("播放全部投稿 (${tracks.size})", "Play All (${tracks.size})"))
+                                }
+                            }
+                            if (resolvedMid > 0L && onToggleFollow != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleFollow()
+                                    },
+                                    enabled = !isFollowBusy,
+                                    shape = RoundedCornerShape(16.dp),
+                                    border = BorderStroke(
+                                        width = 1.dp,
+                                        color = if (isFollowed) palette.divider else palette.accent.copy(alpha = 0.45f),
+                                    ),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = if (isFollowed) palette.bgElevated else palette.accentSoft,
+                                        contentColor = if (isFollowed) palette.textSecondary else palette.accent,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (isFollowed) Icons.Rounded.Check else Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = when {
+                                            isFollowBusy -> tr("处理中…", "...")
+                                            isFollowed -> tr("已关注", "Following")
+                                            else -> tr("关注", "Follow")
+                                        },
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

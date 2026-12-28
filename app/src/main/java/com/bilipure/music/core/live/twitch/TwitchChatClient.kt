@@ -55,6 +55,9 @@ class TwitchChatClient(
     private val _twitchMessages = MutableSharedFlow<TwitchChatMessage>(extraBufferCapacity = 128)
     val twitchMessages: Flow<TwitchChatMessage> = _twitchMessages.asSharedFlow()
 
+    private val _chatNotices = MutableSharedFlow<String>(extraBufferCapacity = 16)
+    val chatNotices: Flow<String> = _chatNotices.asSharedFlow()
+
     private val stopped = AtomicBoolean(true)
     private val seqId = AtomicLong(1L)
 
@@ -63,6 +66,16 @@ class TwitchChatClient(
 
     @Volatile
     private var currentChannel: String = ""
+
+    @Volatile
+    private var activeAuthLogin: String? = null
+
+    @Volatile
+    private var activeOAuthToken: String? = null
+
+    @Volatile
+    var isAuthenticated: Boolean = false
+        private set
 
     @Volatile
     private var reconnectAttempts: Int = 0
@@ -76,16 +89,51 @@ class TwitchChatClient(
     private var reconnectJob: Job? = null
 
     /**
-     * Connects anonymously to a public Twitch channel chat room (read-only).
+     * Connects to a Twitch channel chat room. Uses authenticated IRC when `authLogin` +
+     * `oauthAccessToken` (with `chat:edit` scope) are provided, otherwise falls back to
+     * anonymous read-only mode.
      */
-    fun startChannel(channelLogin: String) {
+    fun startChannel(
+        channelLogin: String,
+        authLogin: String? = null,
+        oauthAccessToken: String? = null,
+    ) {
         val clean = TwitchPlaybackAdapter.normalizeChannelLogin(channelLogin)
         if (!TwitchPlaybackAdapter.isValidChannelLogin(clean)) return
         stop()
         currentChannel = clean
+        activeAuthLogin = authLogin?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        activeOAuthToken = oauthAccessToken?.trim()?.removePrefix("oauth:")?.takeIf { it.isNotBlank() }
         stopped.set(false)
         reconnectAttempts = 0
         openSocket(clean)
+    }
+
+    fun sendMessage(text: String, displayName: String? = null): Result<Unit> {
+        val clean = text.replace('\r', ' ').replace('\n', ' ').trim().take(500)
+        if (clean.isEmpty()) return Result.failure(IllegalArgumentException("消息不能为空"))
+        val channel = currentChannel
+        val ws = activeWebSocket
+        if (channel.isBlank() || ws == null || _connectionState.value != LiveDanmakuConnectionState.CONNECTED) {
+            return Result.failure(IllegalStateException("聊天室尚未连接，请稍后重试"))
+        }
+        if (!isAuthenticated) {
+            return Result.failure(IllegalStateException("当前未获得聊天发言权限，请先重新授权"))
+        }
+        val sent = ws.send("PRIVMSG #$channel :$clean")
+        if (!sent) {
+            return Result.failure(IllegalStateException("消息发送失败，请重试"))
+        }
+        val senderName = displayName?.trim()?.takeIf { it.isNotBlank() } ?: activeAuthLogin ?: "我"
+        val localMsg = TwitchChatMessage(
+            id = "self_${seqId.getAndIncrement()}_${System.currentTimeMillis()}",
+            userName = senderName,
+            text = clean,
+            colorRgb = TWITCH_BRAND_COLOR_HEX.toInt(),
+            receivedAtMs = System.currentTimeMillis(),
+        )
+        emitMessage(localMsg)
+        return Result.success(Unit)
     }
 
     override fun start(auth: LiveDanmakuAuth) {
@@ -99,6 +147,7 @@ class TwitchChatClient(
         reconnectJob = null
         activeWebSocket?.close(1000, "closed")
         activeWebSocket = null
+        isAuthenticated = false
         _connectionState.value = LiveDanmakuConnectionState.STOPPED
     }
 
@@ -120,10 +169,19 @@ class TwitchChatClient(
                         return
                     }
                     reconnectAttempts = 0
-                    val guestNick = "justinfan${Random.nextInt(10_000, 999_999)}"
+                    val login = activeAuthLogin
+                    val token = activeOAuthToken
                     webSocket.send("CAP REQ :twitch.tv/tags twitch.tv/commands")
-                    webSocket.send("PASS SCHMOOPIIE")
-                    webSocket.send("NICK $guestNick")
+                    if (!login.isNullOrBlank() && !token.isNullOrBlank()) {
+                        webSocket.send("PASS oauth:$token")
+                        webSocket.send("NICK $login")
+                        isAuthenticated = true
+                    } else {
+                        val guestNick = "justinfan${Random.nextInt(10_000, 999_999)}"
+                        webSocket.send("PASS SCHMOOPIIE")
+                        webSocket.send("NICK $guestNick")
+                        isAuthenticated = false
+                    }
                     webSocket.send("JOIN #$channel")
                     _connectionState.value = LiveDanmakuConnectionState.CONNECTED
                 }
@@ -136,6 +194,18 @@ class TwitchChatClient(
                         if (line.startsWith("PING")) {
                             val token = line.substringAfter("PING", "").trim().ifBlank { ":tmi.twitch.tv" }
                             webSocket.send("PONG $token")
+                            return@forEach
+                        }
+                        if (line.contains(" NOTICE ")) {
+                            val notice = line.substringAfter(" NOTICE ", "").substringAfter(" :", "").trim()
+                            if (notice.isNotBlank()) {
+                                if (notice.contains("Login authentication failed", ignoreCase = true) ||
+                                    notice.contains("Improperly formatted auth", ignoreCase = true)
+                                ) {
+                                    isAuthenticated = false
+                                }
+                                _chatNotices.tryEmit(notice)
+                            }
                             return@forEach
                         }
                         val parsed = parsePrivMsgLine(line, seqId.getAndIncrement()) ?: return@forEach

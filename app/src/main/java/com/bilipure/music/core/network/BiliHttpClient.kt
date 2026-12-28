@@ -1,5 +1,6 @@
 package com.bilipure.music.core.network
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -23,6 +24,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class BiliApiException(
     val code: Int,
@@ -44,17 +46,17 @@ class BiliHttpClient(
     val smartDns = SmartDualStackDns()
     private val getCoalescer = RequestCoalescer<String, JsonObject>()
 
-    private val apiPool = ConnectionPool(8, 3, TimeUnit.MINUTES)
+    private val apiPool = ConnectionPool(12, 3, TimeUnit.MINUTES)
     private val mediaPool = ConnectionPool(10, 5, TimeUnit.MINUTES)
     private val livePool = ConnectionPool(6, 3, TimeUnit.MINUTES)
-    private val imagePool = ConnectionPool(8, 3, TimeUnit.MINUTES)
+    private val imagePool = ConnectionPool(12, 3, TimeUnit.MINUTES)
     private val externalPool = ConnectionPool(6, 2, TimeUnit.MINUTES)
 
     val apiClient: OkHttpClient = OkHttpClient.Builder()
         .cookieJar(cookieJar)
         .dns(smartDns)
         .connectionPool(apiPool)
-        .dispatcher(Dispatcher().apply { maxRequests = 24; maxRequestsPerHost = 6 })
+        .dispatcher(Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 12 })
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(18, TimeUnit.SECONDS)
@@ -92,19 +94,26 @@ class BiliHttpClient(
         .connectionPool(mediaPool)
         .dispatcher(Dispatcher().apply { maxRequests = 32; maxRequestsPerHost = 10 })
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
         .followSslRedirects(true)
         .addInterceptor { chain ->
-            val builder = chain.request().newBuilder()
+            val orig = chain.request()
+            val host = orig.url.host.lowercase()
+            val builder = orig.newBuilder()
                 .header("User-Agent", DESKTOP_UA)
                 .header("Referer", BILI_REFERER)
                 .header("Origin", BILI_ORIGIN)
-            val cookies = cookieJar.allCookieHeader()
-            if (cookies.isNotBlank()) {
-                builder.header("Cookie", cookies)
+            val isBiliApiHost = host.endsWith("bilibili.com") || host.endsWith("biliapi.net")
+            if (isBiliApiHost) {
+                val cookies = cookieJar.allCookieHeader()
+                if (cookies.isNotBlank()) {
+                    builder.header("Cookie", cookies)
+                }
+            } else {
+                builder.removeHeader("Cookie")
             }
             chain.proceed(builder.build())
         }
@@ -170,8 +179,21 @@ class BiliHttpClient(
         .followRedirects(true)
         .build()
 
+    @Volatile
+    var isVpnActive: Boolean = false
+        private set
+
+    fun setVpnActive(active: Boolean) {
+        val changed = isVpnActive != active
+        isVpnActive = active
+        smartDns.bypassCache = active
+        if (changed) {
+            onNetworkSwitch()
+        }
+    }
+
     /**
-     * Evicts stale idle sockets and DNS cache entries immediately on WiFi <-> Cellular handoff.
+     * Evicts stale idle sockets and DNS cache entries immediately on WiFi <-> Cellular / VPN handoff.
      */
     fun onNetworkSwitch() {
         smartDns.evictAll()
@@ -180,6 +202,117 @@ class BiliHttpClient(
         livePool.evictAll()
         imagePool.evictAll()
         externalPool.evictAll()
+    }
+
+    /** True when either an Android VPN transport is active OR international network (e.g. Clash/overseas) is detected. */
+    val isOverseasOrProxyActive: Boolean
+        get() = isVpnActive || NetworkRegionDetector.isInternationalAvailable.value
+
+    @Volatile
+    private var cachedFastestCdnHost: String? = null
+
+    @Volatile
+    private var cachedFastestCdnAtMs: Long = 0L
+
+    private val fastestCdnTtlMs = 10L * 60L * 1000L
+
+    fun preferredCachedCdnHost(): String? {
+        val host = cachedFastestCdnHost ?: return null
+        if (System.currentTimeMillis() - cachedFastestCdnAtMs > fastestCdnTtlMs) {
+            cachedFastestCdnHost = null
+            return null
+        }
+        return host
+    }
+
+    fun clearCachedFastestCdnHost() {
+        cachedFastestCdnHost = null
+        cachedFastestCdnAtMs = 0L
+    }
+
+    /**
+     * Under active VPN/proxy or overseas network:
+     * 1) If a fastest winning CDN host was cached within the last 10 minutes and appears in [urls],
+     *    promotes it to index 0 immediately (0ms startup, zero probe delay).
+     * 2) Otherwise concurrently probes up to the first 5 candidate CDN URLs with a real 64KB
+     *    `Range: bytes=0-65535` GET request to prove token validity AND real throughput, caches the
+     *    winning host, and promotes it to index 0.
+     */
+    suspend fun raceFastestMediaUrl(
+        urls: List<String>,
+        timeoutMs: Long = 2800L,
+    ): List<String> {
+        val clean = urls.filter { it.isNotBlank() }.distinct()
+        if (!isOverseasOrProxyActive || clean.size <= 1) return clean
+
+        val cachedHost = preferredCachedCdnHost()
+        if (cachedHost != null) {
+            val cachedMatch = clean.firstOrNull { u ->
+                runCatching { java.net.URI(u).host.orEmpty().equals(cachedHost, ignoreCase = true) }.getOrDefault(false)
+            }
+            if (cachedMatch != null) {
+                return if (cachedMatch == clean.first()) clean else listOf(cachedMatch) + clean.filter { it != cachedMatch }
+            }
+        }
+
+        val candidates = clean.take(5)
+        val winner = withContext(Dispatchers.IO) {
+            val probeClient = mediaClient.newBuilder()
+                .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+                .retryOnConnectionFailure(false)
+                .build()
+            val deferred = CompletableDeferred<String?>()
+            val remaining = AtomicInteger(candidates.size)
+            val calls = candidates.map { candidateUrl ->
+                val req = Request.Builder()
+                    .url(candidateUrl)
+                    .header("Range", "bytes=0-65535")
+                    .get()
+                    .build()
+                probeClient.newCall(req)
+            }
+            calls.forEachIndexed { idx, call ->
+                val candidateUrl = candidates[idx]
+                call.enqueue(object : okhttp3.Callback {
+                    override fun onFailure(call: okhttp3.Call, e: IOException) {
+                        if (remaining.decrementAndGet() == 0) {
+                            deferred.complete(null)
+                        }
+                    }
+
+                    override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                        val code = response.code
+                        val ok = code == 200 || code == 206
+                        val gotBytes = if (ok) {
+                            runCatching { response.body?.bytes()?.size ?: 0 }.getOrDefault(0)
+                        } else {
+                            0
+                        }
+                        response.close()
+                        if (ok && gotBytes >= 4096) {
+                            deferred.complete(candidateUrl)
+                        } else {
+                            if (remaining.decrementAndGet() == 0) {
+                                deferred.complete(null)
+                            }
+                        }
+                    }
+                })
+            }
+            try {
+                withTimeoutOrNull(timeoutMs) { deferred.await() }
+            } finally {
+                calls.forEach { runCatching { it.cancel() } }
+            }
+        } ?: return clean
+        runCatching { java.net.URI(winner).host }.getOrNull()?.takeIf { it.isNotBlank() }?.let { winHost ->
+            cachedFastestCdnHost = winHost.lowercase()
+            cachedFastestCdnAtMs = System.currentTimeMillis()
+        }
+        if (winner == clean.first()) return clean
+        return listOf(winner) + clean.filter { it != winner }
     }
 
     val wbiSigner = WbiSigner(
@@ -383,13 +516,17 @@ class BiliHttpClient(
             bootstrapDevice(forceRefresh = false)
         }
 
-        suspend fun executeOnce(useSigned: Boolean, forceRefreshKeys: Boolean): Triple<Int, JsonObject, Long?> {
+        suspend fun executeOnce(
+            targetBaseUrl: String,
+            useSigned: Boolean,
+            forceRefreshKeys: Boolean,
+        ): Triple<Int, JsonObject, Long?> {
             val query = when {
                 useSigned -> wbiSigner.signParams(params, forceRefresh = forceRefreshKeys)
                 params.isNotEmpty() -> WbiSigner.encodeUnsigned(params)
                 else -> ""
             }
-            val finalUrl = if (query.isNotEmpty()) "$baseUrl?$query" else baseUrl
+            val finalUrl = if (query.isNotEmpty()) "$targetBaseUrl?$query" else targetBaseUrl
             val reqBuilder = Request.Builder().url(finalUrl).get()
             if (!referer.isNullOrBlank()) reqBuilder.header("Referer", referer)
             if (!origin.isNullOrBlank()) reqBuilder.header("Origin", origin)
@@ -401,26 +538,39 @@ class BiliHttpClient(
                     return@use Triple(resp.code, JsonObject(emptyMap()), retryAfterMs)
                 }
                 if (!resp.isSuccessful) {
-                    throw IOException("HTTP ${resp.code} for $baseUrl")
+                    throw IOException("HTTP ${resp.code} for $targetBaseUrl")
                 }
                 val parsed = json.parseToJsonElement(raw).asObj() ?: JsonObject(emptyMap())
                 Triple(resp.code, parsed, retryAfterMs)
             }
         }
 
-        var (httpCode, obj, retryAfterMs) = executeOnce(useSigned = signed, forceRefreshKeys = false)
+        val alternateBaseUrl = if (baseUrl.startsWith("https://api.bilibili.com/")) {
+            baseUrl.replaceFirst("https://api.bilibili.com/", "https://api.biliapi.net/")
+        } else null
+
+        var (httpCode, obj, retryAfterMs) = try {
+            executeOnce(baseUrl, useSigned = signed, forceRefreshKeys = false)
+        } catch (ioe: IOException) {
+            if (alternateBaseUrl != null) {
+                executeOnce(alternateBaseUrl, useSigned = signed, forceRefreshKeys = false)
+            } else {
+                throw ioe
+            }
+        }
         val bizCode = obj.int("code", 0)
         if (httpCode == 412 || bizCode == -352 || bizCode == -412) {
             // Refresh authentic server-paired buvid3/b_nut + bili_ticket AND WBI keys before retrying
             bootstrapDevice(forceRefresh = true)
             wbiSigner.invalidate()
-            val retry = executeOnce(useSigned = signed, forceRefreshKeys = true)
+            val retryHost = alternateBaseUrl ?: baseUrl
+            val retry = executeOnce(retryHost, useSigned = signed, forceRefreshKeys = true)
             httpCode = retry.first
             obj = retry.second
             retryAfterMs = retry.third ?: retryAfterMs
             val retryBiz = obj.int("code", 0)
             if (!signed && (httpCode == 412 || retryBiz == -352 || retryBiz == -412)) {
-                val signedRetry = executeOnce(useSigned = true, forceRefreshKeys = false)
+                val signedRetry = executeOnce(retryHost, useSigned = true, forceRefreshKeys = false)
                 httpCode = signedRetry.first
                 obj = signedRetry.second
                 retryAfterMs = signedRetry.third ?: retryAfterMs

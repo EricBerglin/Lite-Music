@@ -19,25 +19,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
-import androidx.compose.material.icons.outlined.DeleteSweep
-import androidx.compose.material.icons.outlined.DownloadDone
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -57,21 +54,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bilipure.music.core.browser.BrowserAddressBarPosition
+import com.bilipure.music.core.browser.BrowserAutoplayPolicy
 import com.bilipure.music.core.browser.BrowserBookmark
 import com.bilipure.music.core.browser.BrowserDownloadItem
 import com.bilipure.music.core.browser.BrowserDownloadStatus
+import com.bilipure.music.core.browser.BrowserExtensionId
 import com.bilipure.music.core.browser.BrowserHistoryEntry
 import com.bilipure.music.core.browser.BrowserManager
+import com.bilipure.music.core.browser.BrowserProtectionLevel
+import com.bilipure.music.core.browser.BrowserReaderTheme
 import com.bilipure.music.core.browser.BrowserSearchEngine
-import com.bilipure.music.core.browser.BrowserSettingsState
 import com.bilipure.music.core.browser.BrowserSiteSetting
 import com.bilipure.music.core.browser.BrowserUrlHandler
+import com.bilipure.music.core.browser.GeckoRuntimeHost
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -196,10 +197,7 @@ fun BrowserHistoryScreen(
                             )
                         }
                         Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .clickable { onDeleteItem(entry.id) },
+                            modifier = Modifier.size(30.dp).clip(CircleShape).clickable { onDeleteItem(entry.id) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Outlined.Close, contentDescription = "删除", tint = palette.textMuted, modifier = Modifier.size(16.dp))
@@ -218,10 +216,9 @@ fun BrowserHistoryScreen(
             text = { Text("仅清除内置浏览器的访问历史，不会影响 B 站登录、歌单或音乐记录。", color = palette.textSecondary) },
             dismissButton = { TextButton(onClick = { showClearConfirm = false }) { Text("取消", color = palette.textSecondary) } },
             confirmButton = {
-                TextButton(onClick = {
-                    showClearConfirm = false
-                    onClearAll()
-                }) { Text("确认清空", color = palette.danger, fontWeight = FontWeight.Bold) }
+                TextButton(onClick = { showClearConfirm = false; onClearAll() }) {
+                    Text("确认清空", color = palette.danger, fontWeight = FontWeight.Bold)
+                }
             },
         )
     }
@@ -243,7 +240,7 @@ fun BrowserBookmarkScreen(
     val filtered = remember(bookmarks, query) {
         val q = query.trim().lowercase()
         if (q.isBlank()) bookmarks else bookmarks.filter {
-            it.title.lowercase().contains(q) || it.url.lowercase().contains(q)
+            it.title.lowercase().contains(q) || it.url.lowercase().contains(q) || it.folder.lowercase().contains(q)
         }
     }
 
@@ -259,10 +256,7 @@ fun BrowserBookmarkScreen(
             onBack = onBack,
             trailing = {
                 Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(CircleShape)
-                        .clickable { showAddDialog = true },
+                    modifier = Modifier.size(34.dp).clip(CircleShape).clickable { showAddDialog = true },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = "添加收藏", tint = palette.accent, modifier = Modifier.size(21.dp))
@@ -272,7 +266,7 @@ fun BrowserBookmarkScreen(
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("搜索收藏标题或网址", fontSize = 13.sp) },
+            placeholder = { Text("搜索收藏标题、文件夹或网址", fontSize = 13.sp) },
             leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
@@ -309,13 +303,10 @@ fun BrowserBookmarkScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(bm.title, fontSize = 13.5.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(bm.url, fontSize = 11.2.sp, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${bm.folder} · ${bm.url}", fontSize = 11.2.sp, color = palette.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                         Box(
-                            modifier = Modifier
-                                .size(30.dp)
-                                .clip(CircleShape)
-                                .clickable { onDeleteBookmark(bm.id) },
+                            modifier = Modifier.size(30.dp).clip(CircleShape).clickable { onDeleteBookmark(bm.id) },
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除收藏", tint = palette.textMuted, modifier = Modifier.size(17.dp))
@@ -374,10 +365,7 @@ fun BrowserDownloadScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        BrowserSubHeader(
-            title = "下载管理 (${downloads.size})",
-            onBack = onBack,
-        )
+        BrowserSubHeader(title = "下载管理 (${downloads.size})", onBack = onBack)
         Text(
             text = "独立保存目录：$downloadsDirPath",
             fontSize = 11.sp,
@@ -418,10 +406,7 @@ fun BrowserDownloadScreen(
                                 )
                             }
                             Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(CircleShape)
-                                    .clickable { deleteTarget = item },
+                                modifier = Modifier.size(30.dp).clip(CircleShape).clickable { deleteTarget = item },
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(Icons.Outlined.DeleteOutline, contentDescription = "删除", tint = palette.textMuted, modifier = Modifier.size(17.dp))
@@ -433,10 +418,7 @@ fun BrowserDownloadScreen(
                                 progress = { item.progressFraction },
                                 color = palette.accent,
                                 trackColor = palette.bgElevated,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(4.dp)
-                                    .clip(RoundedCornerShape(2.dp)),
+                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
                             )
                             val meta = when (item.status) {
                                 BrowserDownloadStatus.DOWNLOADING -> {
@@ -467,7 +449,11 @@ fun BrowserDownloadScreen(
                                     if (item.isSupportedEbook) {
                                         DownloadChip("加入书架", Icons.Outlined.MenuBook, true) { onImportEbook(item) }
                                     }
-                                    DownloadChip("打开文件", Icons.Outlined.FolderOpen, !item.isSupportedEbook) { onOpenFile(item) }
+                                    DownloadChip(
+                                        if (item.isApkFile) "手动安装 (谨慎)" else "打开文件",
+                                        Icons.Outlined.FolderOpen,
+                                        !item.isSupportedEbook,
+                                    ) { onOpenFile(item) }
                                 }
                             }
                         }
@@ -485,16 +471,12 @@ fun BrowserDownloadScreen(
             title = { Text("删除下载记录", fontWeight = FontWeight.Bold, color = palette.textPrimary) },
             text = { Text("是否同时删除本地已下载的文件「${del.fileName}」？", color = palette.textSecondary) },
             dismissButton = {
-                TextButton(onClick = {
-                    onDeleteRecord(del.id, false)
-                    deleteTarget = null
-                }) { Text("仅删记录", color = palette.textSecondary) }
+                TextButton(onClick = { onDeleteRecord(del.id, false); deleteTarget = null }) { Text("仅删记录", color = palette.textSecondary) }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    onDeleteRecord(del.id, true)
-                    deleteTarget = null
-                }) { Text("连同文件删除", color = palette.danger, fontWeight = FontWeight.Bold) }
+                TextButton(onClick = { onDeleteRecord(del.id, true); deleteTarget = null }) {
+                    Text("连同文件删除", color = palette.danger, fontWeight = FontWeight.Bold)
+                }
             },
         )
     }
@@ -522,9 +504,125 @@ private fun DownloadChip(
     }
 }
 
+/**
+ * Built-in WebExtension Management Center (6 controlled extensions, permissions disclosure,
+ * per-site toggle for current host, and 1-tap safe reset).
+ */
+@Composable
+fun BrowserExtensionsScreen(
+    browserManager: BrowserManager,
+    currentHost: String,
+    onBack: () -> Unit,
+) {
+    val palette = LocalBiliPurePalette.current
+    val context = LocalContext.current
+    val settings by browserManager.settings.state.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.bgCanvas)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        BrowserSubHeader(
+            title = "扩展中心 (${BrowserExtensionId.entries.size})",
+            onBack = onBack,
+            trailing = {
+                TextButton(onClick = {
+                    browserManager.resetAllExtensions(palette.isDark)
+                    Toast.makeText(context, "已恢复所有内置扩展默认状态", Toast.LENGTH_SHORT).show()
+                }) {
+                    Text("重置全部", color = palette.accent, fontSize = 12.5.sp)
+                }
+            },
+        )
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                Text(
+                    text = "基于 GeckoView 内置 WebExtension 安全沙箱运行，不开放未签名第三方扩展注入；单个扩展异常时可单独关闭或重置。",
+                    fontSize = 11.8.sp,
+                    lineHeight = 17.sp,
+                    color = palette.textMuted,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                )
+            }
+            items(BrowserExtensionId.entries, key = { it.id }) { ext ->
+                val globalOn = if (ext == BrowserExtensionId.DARK_MODE) {
+                    settings.forceWebDarkMode || (ext.id in settings.enabledExtensions)
+                } else {
+                    ext.id in settings.enabledExtensions
+                }
+                val activeForHost = settings.isExtensionActiveForHost(ext, currentHost)
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(palette.bgSurface)
+                        .border(0.6.dp, palette.divider, RoundedCornerShape(16.dp))
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(ext.nameZh, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                            Text(ext.descZh, fontSize = 11.8.sp, lineHeight = 16.sp, color = palette.textSecondary)
+                        }
+                        Switch(
+                            checked = globalOn,
+                            onCheckedChange = { on -> browserManager.toggleExtension(ext, on, palette.isDark) },
+                            colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccentFill, checkedTrackColor = palette.accentFill),
+                        )
+                    }
+                    Text("权限说明：${ext.permissionsZh}", fontSize = 11.sp, color = palette.textMuted)
+                    if (currentHost.isNotBlank() && globalOn) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.bgElevated.copy(alpha = 0.7f))
+                                .clickable {
+                                    val enabledNow = browserManager.toggleExtensionForHost(ext, currentHost, palette.isDark)
+                                    Toast.makeText(
+                                        context,
+                                        if (enabledNow) "已在 $currentHost 恢复「${ext.nameZh}」" else "已在 $currentHost 暂停「${ext.nameZh}」",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("当前站点 ($currentHost)", fontSize = 11.8.sp, color = palette.textPrimary)
+                            Text(
+                                text = if (activeForHost) "已启用 · 点击单独停用" else "已停用 · 点击恢复",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (activeForHost) palette.accent else palette.danger,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Complete 9-section Settings Center for MikuMiku GeckoView Browser.
+ * Zero empty shells — every toggle writes to `BrowserSettings` and syncs live to `GeckoRuntimeHost` + tabs.
+ */
 @Composable
 fun BrowserSettingsScreen(
     browserManager: BrowserManager,
+    onOpenDownloads: () -> Unit = {},
+    onOpenExtensions: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
@@ -534,9 +632,18 @@ fun BrowserSettingsScreen(
     var showEngineDialog by remember { mutableStateOf(false) }
     var showHomeUrlDialog by remember { mutableStateOf(false) }
     var showBgDialog by remember { mutableStateOf(false) }
+    var showProtectionDialog by remember { mutableStateOf(false) }
+    var showAutoplayDialog by remember { mutableStateOf(false) }
+    var showReaderThemeDialog by remember { mutableStateOf(false) }
     var showAdRulesDialog by remember { mutableStateOf(false) }
     var showClearDataDialog by remember { mutableStateOf(false) }
     var showSiteSettingsDialog by remember { mutableStateOf(false) }
+    var showLicenseDialog by remember { mutableStateOf(false) }
+
+    fun updateAndSync(transform: (com.bilipure.music.core.browser.BrowserSettingsState) -> com.bilipure.music.core.browser.BrowserSettingsState) {
+        browserManager.settings.update(transform)
+        browserManager.syncRuntimeSettings(palette.isDark)
+    }
 
     Column(
         modifier = Modifier
@@ -545,22 +652,45 @@ fun BrowserSettingsScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        BrowserSubHeader(title = "浏览器设置", onBack = onBack)
+        BrowserSubHeader(title = "浏览器设置中心", onBack = onBack)
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item { SettingSectionTitle("通用与主页") }
-            item {
-                SettingClickItem("搜索引擎", settings.searchEngine.labelZh) { showEngineDialog = true }
-            }
+            // 1. 基础设置
+            item { SettingSectionTitle("1. 基础设置") }
+            item { SettingClickItem("搜索引擎", settings.searchEngine.labelZh) { showEngineDialog = true } }
             item {
                 SettingClickItem(
                     "自定义主页网址",
                     settings.customHomeUrl.ifBlank { "默认使用 MikuMiku 极简起始页" },
                 ) { showHomeUrlDialog = true }
+            }
+            item {
+                SettingSwitchItem(
+                    "启动时恢复上次浏览会话",
+                    "重新进入浏览器时恢复上次未关闭的普通标签页（无痕页永不保存）",
+                    settings.restoreSessionOnStart,
+                ) { v -> updateAndSync { it.copy(restoreSessionOnStart = v) } }
+            }
+
+            // 2. 外观设置
+            item { SettingSectionTitle("2. 外观设置") }
+            item {
+                SettingClickItem(
+                    "地址栏位置",
+                    settings.addressBarPosition.labelZh,
+                ) {
+                    val next = if (settings.addressBarPosition == BrowserAddressBarPosition.TOP) {
+                        BrowserAddressBarPosition.BOTTOM
+                    } else {
+                        BrowserAddressBarPosition.TOP
+                    }
+                    updateAndSync { it.copy(addressBarPositionId = next.id) }
+                    Toast.makeText(context, "已切换为${next.labelZh}", Toast.LENGTH_SHORT).show()
+                }
             }
             item {
                 SettingClickItem(
@@ -570,20 +700,25 @@ fun BrowserSettingsScreen(
             }
             item {
                 SettingSwitchItem(
-                    "首页显示最近访问",
-                    "在极简起始页下方显示最近浏览的站点（无痕模式下自动隐藏）",
+                    "起始页显示最近访问",
+                    "在快捷网址下方展示最近访问站点（无痕模式下自动隐藏）",
                     settings.showRecentVisitsOnHome,
-                ) { v -> browserManager.settings.update { it.copy(showRecentVisitsOnHome = v) } }
+                ) { v -> updateAndSync { it.copy(showRecentVisitsOnHome = v) } }
             }
             item {
                 SettingSwitchItem(
-                    "启动时恢复上次会话",
-                    "重新进入浏览器时自动恢复上次未关闭的普通标签页",
-                    settings.restoreSessionOnStart,
-                ) { v -> browserManager.settings.update { it.copy(restoreSessionOnStart = v) } }
+                    "默认请求桌面版网站",
+                    "新标签页默认使用桌面版视口与 UA",
+                    settings.desktopModeDefault,
+                ) { v -> updateAndSync { it.copy(desktopModeDefault = v) } }
             }
-
-            item { SettingSectionTitle("排版与显示") }
+            item {
+                SettingSwitchItem(
+                    "网页暗黑模式",
+                    "自动通知 GeckoView 优先暗色并启用智能暗色保护滤镜",
+                    settings.forceWebDarkMode,
+                ) { v -> browserManager.toggleExtension(BrowserExtensionId.DARK_MODE, v, palette.isDark) }
+            }
             item {
                 Column(
                     modifier = Modifier
@@ -599,77 +734,104 @@ fun BrowserSettingsScreen(
                     Slider(
                         value = settings.fontSizePercent.toFloat(),
                         onValueChange = { pct ->
-                            browserManager.settings.update { it.copy(fontSizePercent = (pct.toInt() / 5) * 5) }
+                            updateAndSync { it.copy(fontSizePercent = (pct.toInt() / 5) * 5) }
                         },
-                        valueRange = 75f..150f,
+                        valueRange = 75f..160f,
+                    )
+                }
+            }
+
+            // 3. 阅读设置
+            item { SettingSectionTitle("3. 智能阅读模式设置") }
+            item {
+                SettingClickItem(
+                    "阅读模式默认背景",
+                    settings.readerTheme.labelZh,
+                ) { showReaderThemeDialog = true }
+            }
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(palette.bgSurface)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("阅读模式默认字号", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                        Text("${settings.readerFontSizeSp.toInt()}sp", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = palette.accent)
+                    }
+                    Slider(
+                        value = settings.readerFontSizeSp,
+                        onValueChange = { sz -> updateAndSync { it.copy(readerFontSizeSp = sz) } },
+                        valueRange = 13f..24f,
                     )
                 }
             }
             item {
                 SettingSwitchItem(
-                    "下滑自动隐藏工具栏",
-                    "向下滚动网页时平滑收起顶部地址栏与底部栏，上滑恢复",
-                    settings.autoHideToolbars,
-                ) { v -> browserManager.settings.update { it.copy(autoHideToolbars = v) } }
-            }
-            item {
-                SettingSwitchItem(
-                    "默认桌面版网站",
-                    "新标签页默认请求桌面端网页排版",
-                    settings.desktopModeDefault,
-                ) { v -> browserManager.settings.update { it.copy(desktopModeDefault = v) } }
-            }
-            item {
-                SettingSwitchItem(
-                    "网页深色模式",
-                    "在深色阅读环境下自动应用网页夜间渲染",
-                    settings.forceWebDarkMode,
-                ) { v -> browserManager.settings.update { it.copy(forceWebDarkMode = v) } }
+                    "识别长文后自动进入阅读模式",
+                    "当 Mozilla Readability 检测到长篇文章时自动切换纯净排版",
+                    settings.autoEnterReaderMode,
+                ) { v -> updateAndSync { it.copy(autoEnterReaderMode = v) } }
             }
 
-            item { SettingSectionTitle("隐私保护与广告过滤") }
+            // 4. 隐私与安全
+            item { SettingSectionTitle("4. 隐私与安全（GeckoView 增强保护）") }
             item {
-                SettingSwitchItem(
-                    "常见广告请求过滤",
-                    "拦截广告联盟与恶意弹窗脚本（内置 ${browserManager.adBlocker.ruleStats().first} 条广告域规则）",
-                    settings.adBlockEnabled,
-                ) { v -> browserManager.settings.update { it.copy(adBlockEnabled = v) } }
+                SettingClickItem(
+                    "增强追踪保护（ETP）级别",
+                    "${settings.protectionLevel.labelZh} · ${settings.protectionLevel.descZh}",
+                ) { showProtectionDialog = true }
             }
             item {
                 SettingSwitchItem(
-                    "跟踪器过滤",
-                    "拦截第三方统计埋点与跨站追踪脚本（内置 ${browserManager.adBlocker.ruleStats().second} 条规则）",
-                    settings.trackerBlockEnabled,
-                ) { v -> browserManager.settings.update { it.copy(trackerBlockEnabled = v) } }
+                    "HTTPS 优先 / 严格模式",
+                    "自动升级不安全 HTTP 请求为 HTTPS，且永不忽略 SSL 证书错误",
+                    settings.httpsOnlyMode,
+                ) { v -> updateAndSync { it.copy(httpsOnlyMode = v) } }
             }
             item {
                 SettingSwitchItem(
-                    "拦截第三方 Cookie",
-                    "限制跨站广告与追踪器写入 Cookie，并与 B 站账号完全隔离",
+                    "拦截第三方追踪 Cookie",
+                    "启用 GeckoView 全站点 Cookie 隔离，与 B 站账号完全独立",
                     settings.blockThirdPartyCookies,
-                ) { v -> browserManager.settings.update { it.copy(blockThirdPartyCookies = v) } }
+                ) { v -> updateAndSync { it.copy(blockThirdPartyCookies = v) } }
+            }
+            item {
+                SettingSwitchItem(
+                    "常见广告与恶意脚本过滤",
+                    "内置 ${browserManager.adBlocker.ruleStats().first} 条广告规则 + ${browserManager.adBlocker.ruleStats().second} 条追踪规则",
+                    settings.adBlockEnabled,
+                ) { v -> updateAndSync { it.copy(adBlockEnabled = v) } }
             }
             item {
                 SettingSwitchItem(
                     "拦截恶意弹窗",
-                    "阻止未经交互触发的广告新窗口",
+                    "阻止非用户主动触发的广告新窗口",
                     settings.blockPopups,
-                ) { v -> browserManager.settings.update { it.copy(blockPopups = v) } }
+                ) { v -> updateAndSync { it.copy(blockPopups = v) } }
             }
             item {
                 SettingSwitchItem(
-                    "外部应用跳转确认",
-                    "网页试图唤起外部 App 时先弹窗展示协议并征得同意",
+                    "外部应用跳转确认（拦截知乎/营销自动唤起）",
+                    "网页试图唤起 zhihu://、intent:// 等外部协议时先弹窗确认",
                     settings.blockExternalAppAutoJump,
-                ) { v -> browserManager.settings.update { it.copy(blockExternalAppAutoJump = v) } }
+                ) { v -> updateAndSync { it.copy(blockExternalAppAutoJump = v) } }
             }
             item {
-                SettingClickItem("导入自定义过滤规则", "支持 EasyList (||domain.com^) 或 Hosts 格式") {
+                SettingClickItem(
+                    "网页媒体自动播放策略",
+                    settings.autoplayPolicy.labelZh,
+                ) { showAutoplayDialog = true }
+            }
+            item {
+                SettingClickItem("导入自定义广告过滤规则", "支持 EasyList (||domain.com^) 或 Hosts 格式") {
                     showAdRulesDialog = true
                 }
             }
             item {
-                SettingClickItem("网站独立设置与权限管理", "已配置 ${siteSettings.size} 个站点（白名单、摄像头/麦克风/定位权限）") {
+                SettingClickItem("网站独立设置与权限管理", "已配置 ${siteSettings.size} 个站点（白名单、相机/麦克风/定位）") {
                     siteSettings = browserManager.permissionManager.listAllSiteSettings()
                     showSiteSettingsDialog = true
                 }
@@ -677,14 +839,187 @@ fun BrowserSettingsScreen(
             item {
                 SettingClickItem(
                     "清除浏览数据",
-                    if (browserManager.privacyManager.isMultiProfileSupported) {
-                        "已启用系统 WebView 独立 Profile 隔离，清理绝不影响 B 站登录与歌单"
-                    } else {
-                        "清理浏览器缓存、Cookie 与历史（绝不影响 B 站 OkHttp 登录与本地歌单）"
-                    },
+                    "仅清除 GeckoView 浏览器数据，绝不影响 B 站登录、音乐歌单、小说书架或 AI 密钥",
                 ) { showClearDataDialog = true }
             }
+
+            // 5. 手势设置
+            item { SettingSectionTitle("5. 手势设置") }
+            item {
+                SettingSwitchItem(
+                    "下滑自动隐藏地址栏与工具栏",
+                    "向下滚动阅读时自动隐藏工具栏，上滑立即恢复",
+                    settings.autoHideToolbars,
+                ) { v -> updateAndSync { it.copy(autoHideToolbars = v) } }
+            }
+            item {
+                SettingSwitchItem(
+                    "左右滑动工具栏切换标签页",
+                    "在底部悬浮工具栏上左右滑动可快速切换相邻标签页",
+                    settings.gestureToolbarSwipeTab,
+                ) { v -> updateAndSync { it.copy(gestureToolbarSwipeTab = v) } }
+            }
+            item {
+                SettingSwitchItem(
+                    "双击工具栏返回网页顶部",
+                    "双击底部工具栏空白区域平滑回到页面顶部",
+                    settings.gestureDoubleTapTop,
+                ) { v -> updateAndSync { it.copy(gestureDoubleTapTop = v) } }
+            }
+
+            // 6. 下载管理
+            item { SettingSectionTitle("6. 下载管理") }
+            item {
+                SettingClickItem(
+                    "打开下载中心",
+                    "独立隔离目录：${browserManager.downloadManager.downloadsDirectoryPath()}",
+                ) { onOpenDownloads() }
+            }
+
+            // 7. 扩展中心
+            item { SettingSectionTitle("7. 扩展中心") }
+            item {
+                SettingClickItem(
+                    "管理内置网页扩展",
+                    "已启用 ${settings.enabledExtensions.size} / ${BrowserExtensionId.entries.size} 项（阅读模式、净化、暗黑、双语翻译、灯箱、字体）",
+                ) { onOpenExtensions() }
+            }
+
+            // 8. AI 网页助手
+            item { SettingSectionTitle("8. AI 网页助手安全说明") }
+            item {
+                SettingClickItem(
+                    "AI 隐私边界与防护机制",
+                    "仅用户主动点击时发送当前页面可见正文；无痕标签、登录页、支付页与网银页自动硬拦截；正文自动加防提示词注入隔离围栏。",
+                ) {
+                    Toast.makeText(context, "AI 网页助手复用 MikuMiku DeepSeek 配置，可在主设置中调整 API Key", Toast.LENGTH_SHORT).show()
+                }
+            }
+
+            // 9. 关于浏览器
+            item { SettingSectionTitle("9. 关于 MikuMiku 浏览器") }
+            item {
+                SettingClickItem(
+                    "浏览器内核：Mozilla GeckoView ${GeckoRuntimeHost.geckoEngineVersion}",
+                    "独立内置 Gecko 引擎（arm64-v8a） · 点击查看 MPL-2.0 与 Apache-2.0 开源许可声明",
+                ) { showLicenseDialog = true }
+            }
+
+            item { Spacer(Modifier.height(24.dp)) }
         }
+    }
+
+    if (showProtectionDialog) {
+        AlertDialog(
+            onDismissRequest = { showProtectionDialog = false },
+            containerColor = palette.bgSurface,
+            title = { Text("增强追踪保护级别", fontWeight = FontWeight.Bold, color = palette.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BrowserProtectionLevel.entries.forEach { lvl ->
+                        val active = settings.protectionLevel == lvl
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) palette.accentSoft else palette.bgElevated)
+                                .clickable {
+                                    updateAndSync { it.copy(protectionLevelId = lvl.id) }
+                                    showProtectionDialog = false
+                                }
+                                .padding(10.dp),
+                        ) {
+                            Text(lvl.labelZh, fontWeight = FontWeight.Bold, color = if (active) palette.accent else palette.textPrimary)
+                            Text(lvl.descZh, fontSize = 11.5.sp, color = palette.textMuted)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showProtectionDialog = false }) { Text("关闭", color = palette.textSecondary) } },
+        )
+    }
+
+    if (showAutoplayDialog) {
+        AlertDialog(
+            onDismissRequest = { showAutoplayDialog = false },
+            containerColor = palette.bgSurface,
+            title = { Text("网页自动播放策略", fontWeight = FontWeight.Bold, color = palette.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BrowserAutoplayPolicy.entries.forEach { pol ->
+                        val active = settings.autoplayPolicy == pol
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) palette.accentSoft else palette.bgElevated)
+                                .clickable {
+                                    updateAndSync { it.copy(autoplayPolicyId = pol.id) }
+                                    showAutoplayDialog = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Text(pol.labelZh, color = if (active) palette.accent else palette.textPrimary, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAutoplayDialog = false }) { Text("关闭", color = palette.textSecondary) } },
+        )
+    }
+
+    if (showReaderThemeDialog) {
+        AlertDialog(
+            onDismissRequest = { showReaderThemeDialog = false },
+            containerColor = palette.bgSurface,
+            title = { Text("阅读模式默认背景", fontWeight = FontWeight.Bold, color = palette.textPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    BrowserReaderTheme.entries.forEach { theme ->
+                        val active = settings.readerTheme == theme
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) palette.accentSoft else palette.bgElevated)
+                                .clickable {
+                                    updateAndSync { it.copy(readerThemeId = theme.id) }
+                                    showReaderThemeDialog = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        ) {
+                            Text(theme.labelZh, color = if (active) palette.accent else palette.textPrimary, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showReaderThemeDialog = false }) { Text("关闭", color = palette.textSecondary) } },
+        )
+    }
+
+    if (showLicenseDialog) {
+        val licenseText = remember {
+            buildString {
+                runCatching {
+                    appendLine(context.assets.open("licenses/GECKOVIEW-MPL-2.0.txt").bufferedReader().use { it.readText() })
+                }
+                appendLine("\n----------------------------------------\n")
+                runCatching {
+                    appendLine(context.assets.open("licenses/READABILITY-APACHE-2.0.txt").bufferedReader().use { it.readText().take(2600) })
+                }
+            }.ifBlank { "Mozilla GeckoView (MPL-2.0) & Mozilla Readability (Apache-2.0)" }
+        }
+        AlertDialog(
+            onDismissRequest = { showLicenseDialog = false },
+            containerColor = palette.bgSurface,
+            title = { Text("第三方开源许可声明", fontWeight = FontWeight.Bold, color = palette.textPrimary) },
+            text = {
+                Column(modifier = Modifier.height(320.dp).verticalScroll(rememberScrollState())) {
+                    Text(licenseText, fontSize = 11.2.sp, lineHeight = 16.sp, color = palette.textSecondary)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLicenseDialog = false }) { Text("关闭", color = palette.accent) } },
+        )
     }
 
     if (showEngineDialog) {
@@ -703,11 +1038,10 @@ fun BrowserSettingsScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (active) palette.accentSoft else palette.bgElevated)
                                 .clickable {
-                                    browserManager.settings.update { it.copy(searchEngineId = engine.id) }
+                                    updateAndSync { it.copy(searchEngineId = engine.id) }
                                     if (engine != BrowserSearchEngine.CUSTOM) showEngineDialog = false
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(engine.labelZh, fontWeight = if (active) FontWeight.Bold else FontWeight.Normal, color = if (active) palette.accent else palette.textPrimary)
                         }
@@ -726,7 +1060,7 @@ fun BrowserSettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     if (customUrl.contains("%s")) {
-                        browserManager.settings.update { it.copy(customSearchUrl = customUrl.trim()) }
+                        updateAndSync { it.copy(customSearchUrl = customUrl.trim()) }
                     }
                     showEngineDialog = false
                 }) { Text("完成", color = palette.accent, fontWeight = FontWeight.Bold) }
@@ -750,16 +1084,14 @@ fun BrowserSettingsScreen(
                 )
             },
             dismissButton = {
-                TextButton(onClick = {
-                    browserManager.settings.update { it.copy(customHomeUrl = "") }
-                    showHomeUrlDialog = false
-                }) { Text("恢复默认", color = palette.textSecondary) }
+                TextButton(onClick = { updateAndSync { it.copy(customHomeUrl = "") }; showHomeUrlDialog = false }) {
+                    Text("恢复默认", color = palette.textSecondary)
+                }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    browserManager.settings.update { it.copy(customHomeUrl = homeUrl.trim()) }
-                    showHomeUrlDialog = false
-                }) { Text("保存", color = palette.accent, fontWeight = FontWeight.Bold) }
+                TextButton(onClick = { updateAndSync { it.copy(customHomeUrl = homeUrl.trim()) }; showHomeUrlDialog = false }) {
+                    Text("保存", color = palette.accent, fontWeight = FontWeight.Bold)
+                }
             },
         )
     }
@@ -769,6 +1101,7 @@ fun BrowserSettingsScreen(
             "" to "跟随应用主题",
             "#FAFBFD" to "极简柔白",
             "#F6F2E9" to "护眼纸暖",
+            "#E3F2E5" to "柔和护眼绿",
             "#EEF6FA" to "清澈冰蓝",
             "#151820" to "静谧夜空",
         )
@@ -786,7 +1119,7 @@ fun BrowserSettingsScreen(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (active) palette.accentSoft else palette.bgElevated)
                                 .clickable {
-                                    browserManager.settings.update { it.copy(customBackgroundHex = hex) }
+                                    updateAndSync { it.copy(customBackgroundHex = hex) }
                                     showBgDialog = false
                                 }
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -902,7 +1235,7 @@ fun BrowserSettingsScreen(
             title = { Text("清除浏览数据", fontWeight = FontWeight.Bold, color = palette.textPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("以下清理仅作用于独立浏览器沙箱，绝不会清除你的 B 站登录、收藏歌单、小说书架或 AI 密钥。", fontSize = 12.sp, color = palette.textMuted)
+                    Text("以下清理仅作用于 GeckoView 独立浏览器沙箱，绝不会清除你的 B 站登录、收藏歌单、小说书架或 AI 密钥。", fontSize = 12.sp, color = palette.textMuted)
                     Spacer(Modifier.height(4.dp))
                     ClearOptionRow("浏览历史", clearHistory) { clearHistory = it }
                     ClearOptionRow("网站 Cookie 与本地存储", clearCookies) { clearCookies = it }
@@ -927,9 +1260,7 @@ fun BrowserSettingsScreen(
 private fun ClearOptionRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     val palette = LocalBiliPurePalette.current
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onCheckedChange(!checked) },
+        modifier = Modifier.fillMaxWidth().clickable { onCheckedChange(!checked) },
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Checkbox(checked = checked, onCheckedChange = onCheckedChange)
@@ -991,10 +1322,7 @@ private fun SettingSwitchItem(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = palette.onAccentFill,
-                checkedTrackColor = palette.accentFill,
-            ),
+            colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccentFill, checkedTrackColor = palette.accentFill),
         )
     }
 }

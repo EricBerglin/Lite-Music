@@ -1501,7 +1501,8 @@ private fun formatProfileRelativeTime(epochSec: Long): String {
         diff < 60L -> "刚刚"
         diff < 3600L -> "${diff / 60L}分钟前"
         diff < 86400L -> "${diff / 3600L}小时前"
-        diff < 86400L * 7L -> "${diff / 86400L}天前"
-        else -> SimpleDateFormat("MM-dd", Locale.getDefault()).format(Date(epochSec * 1000L))
+        diff < 30L * 86400L -> "${diff / 86400L}天前"
+        diff < 365L * 86400L -> "${(diff / (30L * 86400L)).coerceIn(1L, 11L)}个月前"
+        else -> "${diff / (365L * 86400L)}年前"
     }
 }

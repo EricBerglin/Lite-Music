@@ -1,0 +1,25 @@
+{
+  "manifest_version": 2,
+  "name": "MikuMiku Browser Toolkit",
+  "version": "1.0.0",
+  "description": "Built-in GeckoView extension powering Mozilla Readability Reader Mode, Zhihu adaptation, page cleanup, dark mode, bilingual translation, image lightbox, and font tuning.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "mikumiku-toolkit@bilipure.music"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "geckoViewAddons",
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["Readability.js", "Readability-readerable.js", "content.js"],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}

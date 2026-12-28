@@ -1,8 +1,5 @@
 package com.bilipure.music.ui.screens.novel
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -35,32 +32,27 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.ViewList
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -78,41 +70,37 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bilipure.music.core.ebook.EbookItem
+import com.bilipure.music.core.ebook.EbookRepository
+import com.bilipure.music.core.ebook.EbookSourceManager
 import com.bilipure.music.core.novel.NovelBook
-import com.bilipure.music.core.novel.NovelBookSource
-import com.bilipure.music.core.novel.NovelCategory
-import com.bilipure.music.core.novel.NovelDiscoveryBundle
-import com.bilipure.music.core.novel.NovelReaderConfig
 import com.bilipure.music.core.novel.NovelRepository
 import com.bilipure.music.core.novel.NovelShelfBook
 import com.bilipure.music.core.novel.NovelShelfSortMode
 import com.bilipure.music.core.novel.NovelShelfViewMode
-import com.bilipure.music.core.novel.NovelSourceCheckResult
-import com.bilipure.music.core.novel.NovelSourceType
-import com.bilipure.music.core.ebook.EbookItem
-import com.bilipure.music.core.ebook.EbookRepository
-import com.bilipure.music.core.novel.NovelUpdateWorker
+import com.bilipure.music.core.novel.NovelWebSite
 import com.bilipure.music.core.storage.AppPreferences
-import com.bilipure.music.ui.screens.ebook.EbookLibraryPane
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import com.bilipure.music.ui.theme.pressableScale
 import kotlinx.coroutines.launch
+import java.util.UUID
 
-private val NOVEL_CHANNELS = listOf("书架", "精选", "分类", "排行榜", "电子书", "书源")
+private val NOVEL_CHANNELS = listOf("小说", "书架")
+private fun novelRouteLabel(index: Int): String =
+    "线路" + (listOf("一", "二", "三", "四", "五", "六", "七", "八", "九", "十").getOrNull(index) ?: (index + 1).toString())
 
 /**
- * Independent Full-Screen Novel + Ebook Module Home:
- * - Top minimal bar: `[返回]     小说 / 电子书库          [搜索] [更多/管理]`
- * - 6 swipeable channels via [HorizontalPager] with finger-tracked indicator:
- *   `书架 ｜ 精选 ｜ 分类 ｜ 排行榜 ｜ 电子书 ｜ 书源`
+ * Streamlined Novel Module Home:
+ * - Only 2 focused channels via [HorizontalPager]:
+ *   - Page 0: 「书站」— Direct website cards powered by MikuMiku's built-in Chromium browser (tap to open immediately,
+ *     with full Add / Edit / Delete / Reset management).
+ *   - Page 1: 「书架」— Local TXT / EPUB / PDF bookshelf with native reading progress & offline support.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -120,10 +108,10 @@ fun NovelHomeScreen(
     repository: NovelRepository,
     ebookRepository: EbookRepository? = null,
     preferences: AppPreferences,
-    initialChannel: Int = 1, // Default to 「精选」 or 「书架」 if shelf non-empty
+    initialChannel: Int = 0,
     onChannelChanged: (Int) -> Unit = {},
-    onOpenSearch: () -> Unit,
-    onOpenEbookSearch: () -> Unit = onOpenSearch,
+    onOpenSearch: () -> Unit = {},
+    onOpenEbookSearch: () -> Unit = {},
     onOpenEbookDetail: (EbookItem) -> Unit = {},
     onOpenEbookSourceManager: () -> Unit = {},
     onOpenInAppBrowser: (url: String, title: String) -> Unit = { _, _ -> },
@@ -137,48 +125,55 @@ fun NovelHomeScreen(
 
     val bookshelf by repository.bookshelf.collectAsState()
     val history by repository.history.collectAsState()
-    val sources by repository.sources.collectAsState()
-    val readerConfig by preferences.novelReaderConfig.collectAsState()
+    val webSites by preferences.novelWebSites.collectAsState()
 
     val pagerState = rememberPagerState(initialPage = initialChannel.coerceIn(0, NOVEL_CHANNELS.lastIndex)) { NOVEL_CHANNELS.size }
 
     var showMoreSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
-    var showUpdateSettingsSheet by remember { mutableStateOf(false) }
+    var editingSite by remember { mutableStateOf<NovelWebSite?>(null) }
+    var showSiteEditorDialog by remember { mutableStateOf(false) }
     var isImportingLocal by remember { mutableStateOf(false) }
 
-    // SAF local TXT / EPUB importer
+    // SAF local TXT / EPUB / PDF importer
     val localBookPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             isImportingLocal = true
             scope.launch {
-                val res = repository.importLocalBook(context, uri)
-                isImportingLocal = false
-                res.onSuccess { entry ->
-                    Toast.makeText(context, "已导入《${entry.book.title}》（${entry.totalChapters} 章）", Toast.LENGTH_SHORT).show()
-                    pagerState.animateScrollToPage(0)
-                }.onFailure { err ->
-                    Toast.makeText(context, "导入失败：${err.message}", Toast.LENGTH_LONG).show()
-                }
-            }
-        }
-    }
-
-    // SAF local JSON BookSource importer
-    val jsonSourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val raw = runCatching {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                }.getOrDefault("")
-                val result = repository.sourceManager.importFromJsonText(raw)
-                val msg = buildString {
-                    append("成功导入 ${result.imported.size} 个书源")
-                    if (result.skippedWarnings.isNotEmpty()) {
-                        append("，跳过 ${result.skippedWarnings.size} 条：${result.skippedWarnings.first()}")
+                if (ebookRepository != null) {
+                    val summary = ebookRepository.importLocalUris(context, listOf(uri))
+                    isImportingLocal = false
+                    val imported = summary.importedBooks.firstOrNull()
+                    when {
+                        imported != null -> {
+                            Toast.makeText(context, "已导入《${imported.title}》到书架", Toast.LENGTH_SHORT).show()
+                            pagerState.animateScrollToPage(1)
+                        }
+                        summary.duplicateCount > 0 -> {
+                            Toast.makeText(context, "该书籍已在书架中", Toast.LENGTH_SHORT).show()
+                            pagerState.animateScrollToPage(1)
+                        }
+                        else -> {
+                            val fallback = repository.importLocalBook(context, uri)
+                            fallback.onSuccess { entry ->
+                                Toast.makeText(context, "已导入《${entry.book.title}》（${entry.totalChapters} 章）", Toast.LENGTH_SHORT).show()
+                                pagerState.animateScrollToPage(1)
+                            }.onFailure { err ->
+                                val msg = summary.unsupportedFiles.firstOrNull() ?: summary.errors.firstOrNull() ?: err.message ?: "导入失败"
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                } else {
+                    val res = repository.importLocalBook(context, uri)
+                    isImportingLocal = false
+                    res.onSuccess { entry ->
+                        Toast.makeText(context, "已导入《${entry.book.title}》（${entry.totalChapters} 章）", Toast.LENGTH_SHORT).show()
+                        pagerState.animateScrollToPage(1)
+                    }.onFailure { err ->
+                        Toast.makeText(context, "导入失败：${err.message}", Toast.LENGTH_LONG).show()
                     }
                 }
-                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -199,7 +194,7 @@ fun NovelHomeScreen(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        // 1. Minimalist Top Bar: [返回]  小说  [搜索] [更多]
+        // 1. Minimalist Top Bar: [返回]   小说   [+ 添加/导入] [更多]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -218,7 +213,7 @@ fun NovelHomeScreen(
             }
 
             Text(
-                text = if (pagerState.currentPage == 4) "电子书库" else "小说",
+                text = "阅读专区",
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 color = palette.textPrimary,
@@ -233,19 +228,27 @@ fun NovelHomeScreen(
                         .size(38.dp)
                         .clip(CircleShape)
                         .clickable {
-                            if (pagerState.currentPage == 4) onOpenEbookSearch() else onOpenSearch()
+                            if (pagerState.currentPage == 0) {
+                                editingSite = null
+                                showSiteEditorDialog = true
+                            } else {
+                                localBookPicker.launch(arrayOf("text/plain", "application/epub+zip", "application/pdf", "*/*"))
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Search, contentDescription = "搜索", tint = palette.textPrimary, modifier = Modifier.size(21.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = if (pagerState.currentPage == 0) "添加网站" else "导入本地书籍",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
                 Box(
                     modifier = Modifier
                         .size(38.dp)
                         .clip(CircleShape)
-                        .clickable {
-                            if (pagerState.currentPage == 4) onOpenEbookSourceManager() else showMoreSheet = true
-                        },
+                        .clickable { showMoreSheet = true },
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(Icons.Rounded.MoreVert, contentDescription = "更多", tint = palette.textPrimary, modifier = Modifier.size(21.dp))
@@ -253,28 +256,38 @@ fun NovelHomeScreen(
             }
         }
 
-        // 2. 6-Channel Tab Row with smooth finger-tracked color & indicator
+        // 2. Reading tabs with direct access to Z-Library.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+                .padding(horizontal = 24.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             val currentFloat = pagerState.currentPage + pagerState.currentPageOffsetFraction
-            NOVEL_CHANNELS.forEachIndexed { idx, label ->
-                val proximity = (1f - kotlin.math.abs(currentFloat - idx)).coerceIn(0f, 1f)
+            (NOVEL_CHANNELS + "Z-Library").forEachIndexed { idx, label ->
+                val externalTab = idx == NOVEL_CHANNELS.size
+                val proximity = if (externalTab) 0f else (1f - kotlin.math.abs(currentFloat - idx)).coerceIn(0f, 1f)
                 val textColor = lerp(palette.textSecondary, palette.accent, proximity)
                 Column(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .clickable { scope.launch { pagerState.animateScrollToPage(idx) } }
-                        .padding(horizontal = 6.dp, vertical = 7.dp),
+                        .clickable {
+                            if (externalTab) {
+                                val url = ebookRepository?.sources?.value
+                                    ?.firstOrNull { it.id == EbookSourceManager.SOURCE_ZLIB_OFFICIAL }
+                                    ?.baseUrl?.takeIf { it.isNotBlank() } ?: "https://z-lib.by/"
+                                onOpenInAppBrowser(url, "Z-Library")
+                            } else {
+                                scope.launch { pagerState.animateScrollToPage(idx) }
+                            }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Text(
                         text = label,
-                        fontSize = 13.5.sp,
+                        fontSize = 14.5.sp,
                         fontWeight = if (proximity > 0.55f) FontWeight.Bold else FontWeight.Medium,
                         color = textColor,
                         maxLines = 1,
@@ -282,7 +295,7 @@ fun NovelHomeScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Box(
                         modifier = Modifier
-                            .width((18f * proximity).dp)
+                            .width((22f * proximity).dp)
                             .height(2.5.dp)
                             .clip(RoundedCornerShape(2.dp))
                             .background(palette.accent.copy(alpha = proximity)),
@@ -307,7 +320,7 @@ fun NovelHomeScreen(
             }
         }
 
-        // 3. Swipeable Channel Pages
+        // 3. Swipeable 2-Channel Pager
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
@@ -316,50 +329,68 @@ fun NovelHomeScreen(
                 .fillMaxWidth(),
         ) { page ->
             when (page) {
-                0 -> NovelBookshelfPane(
+                0 -> NovelWebSitesPane(
+                    sites = webSites,
+                    onOpenSite = { site -> onOpenInAppBrowser(site.url, novelRouteLabel(webSites.indexOf(site).coerceAtLeast(0))) },
+                    onAddSite = {
+                        editingSite = null
+                        showSiteEditorDialog = true
+                    },
+                    onEditSite = { site ->
+                        editingSite = site
+                        showSiteEditorDialog = true
+                    },
+                    onDeleteSite = { site ->
+                        preferences.deleteNovelWebSite(site.id)
+                        Toast.makeText(context, "已移除「${site.name}」", Toast.LENGTH_SHORT).show()
+                    },
+                    onResetDefaults = {
+                        preferences.resetNovelWebSites()
+                        Toast.makeText(context, "已恢复默认小说入口", Toast.LENGTH_SHORT).show()
+                    },
+                )
+
+                1 -> NovelBookshelfPane(
                     bookshelf = bookshelf,
                     repository = repository,
                     onOpenReader = onOpenReader,
                     onOpenDetail = onOpenDetail,
-                    onImportLocal = { localBookPicker.launch(arrayOf("text/plain", "application/epub+zip", "*/*")) },
-                    onGoDiscover = { scope.launch { pagerState.animateScrollToPage(1) } },
-                )
-                1 -> NovelFeaturedPane(
-                    repository = repository,
-                    bookshelf = bookshelf,
-                    history = history,
-                    onOpenDetail = onOpenDetail,
-                    onOpenReader = onOpenReader,
-                    onOpenCategory = { scope.launch { pagerState.animateScrollToPage(2) } },
-                    onOpenRanking = { scope.launch { pagerState.animateScrollToPage(3) } },
-                )
-                2 -> NovelCategoryPane(
-                    repository = repository,
-                    onOpenDetail = onOpenDetail,
-                )
-                3 -> NovelRankingPane(
-                    repository = repository,
-                    onOpenDetail = onOpenDetail,
-                )
-                4 -> if (ebookRepository != null) {
-                    EbookLibraryPane(
-                        ebookRepository = ebookRepository,
-                        onOpenEbookSearch = onOpenEbookSearch,
-                        onOpenEbookDetail = onOpenEbookDetail,
-                        onOpenSourceManager = onOpenEbookSourceManager,
-                        onOpenInAppBrowser = onOpenInAppBrowser,
-                        onOpenShelfBookReader = onOpenReader,
-                    )
-                } else {
-                    NovelEmptyStateCard("电子书库初始化中", "请稍候…")
-                }
-                5 -> NovelSourcePane(
-                    sources = sources,
-                    repository = repository,
-                    onImportJsonFile = { jsonSourcePicker.launch(arrayOf("application/json", "text/plain", "*/*")) },
+                    onImportLocal = {
+                        localBookPicker.launch(arrayOf("text/plain", "application/epub+zip", "application/pdf", "*/*"))
+                    },
+                    onGoSites = { scope.launch { pagerState.animateScrollToPage(0) } },
                 )
             }
         }
+    }
+
+    // Add / Edit Direct WebSite Dialog
+    if (showSiteEditorDialog) {
+        NovelWebSiteEditorDialog(
+            initial = editingSite,
+            onDismiss = { showSiteEditorDialog = false },
+            onSave = { name, url, note ->
+                val normalized = NovelWebSite.normalizeUrl(url)
+                if (!normalized.startsWith("https://", ignoreCase = true) && !normalized.startsWith("http://", ignoreCase = true)) {
+                    Toast.makeText(context, "请输入有效的网站链接", Toast.LENGTH_SHORT).show()
+                    return@NovelWebSiteEditorDialog
+                }
+                val target = editingSite?.copy(
+                    name = name.trim(),
+                    url = normalized,
+                    note = note.trim(),
+                ) ?: NovelWebSite(
+                    id = "site_${UUID.randomUUID().toString().take(8)}",
+                    name = name.trim(),
+                    url = normalized,
+                    note = note.trim().ifBlank { "内置浏览器直达 · 支持阅读模式" },
+                    isBuiltIn = false,
+                )
+                preferences.upsertNovelWebSite(target)
+                showSiteEditorDialog = false
+                Toast.makeText(context, if (editingSite != null) "已保存修改" else "已添加「${target.name.ifBlank { target.hostLabel }}」", Toast.LENGTH_SHORT).show()
+            },
+        )
     }
 
     // More Menu Bottom Sheet
@@ -379,17 +410,23 @@ fun NovelHomeScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("小说工具与管理", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-                NovelMoreRow(Icons.Rounded.FileUpload, "导入本地 TXT / EPUB", "支持自动识别编码、章节切分与离线阅读") {
+                NovelMoreRow(Icons.Rounded.Add, "添加小说网站", "添加到「小说」列表，点击直接用内置浏览器访问") {
                     showMoreSheet = false
-                    localBookPicker.launch(arrayOf("text/plain", "application/epub+zip", "*/*"))
+                    editingSite = null
+                    showSiteEditorDialog = true
                 }
-                NovelMoreRow(Icons.Rounded.History, "阅读历史（${history.size} 本）", "查看最近阅读记录并一键续读") {
+                NovelMoreRow(Icons.Rounded.FileUpload, "导入本地 TXT / EPUB / PDF", "支持自动识别编码、章节切分与原生离线阅读") {
+                    showMoreSheet = false
+                    localBookPicker.launch(arrayOf("text/plain", "application/epub+zip", "application/pdf", "*/*"))
+                }
+                NovelMoreRow(Icons.Rounded.History, "本地阅读历史（${history.size} 本）", "查看最近阅读记录并一键续读") {
                     showMoreSheet = false
                     showHistorySheet = true
                 }
-                NovelMoreRow(Icons.Rounded.Settings, "追更与缓存设置", "自动检查更新、仅 Wi-Fi、预加载与缓存清理") {
+                NovelMoreRow(Icons.Rounded.Refresh, "恢复默认小说入口", "重新恢复笔趣阁02、66lai、ncjjjz 默认入口") {
                     showMoreSheet = false
-                    showUpdateSettingsSheet = true
+                    preferences.resetNovelWebSites()
+                    Toast.makeText(context, "已恢复默认小说入口", Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -428,7 +465,7 @@ fun NovelHomeScreen(
                     }
                 }
                 if (history.isEmpty()) {
-                    NovelEmptyStateCard("暂无阅读记录", "开始阅读任意书籍后将自动记录进度")
+                    NovelEmptyStateCard("暂无阅读记录", "导入并阅读本地书籍后将自动记录进度")
                 } else {
                     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(history, key = { it.unifiedId }) { h ->
@@ -447,68 +484,207 @@ fun NovelHomeScreen(
             }
         }
     }
+}
 
-    // Background Update & Cache Settings Sheet
-    if (showUpdateSettingsSheet) {
-        val cacheMb = remember(showUpdateSettingsSheet) {
-            String.format("%.2f MB", repository.totalCacheBytes() / (1024.0 * 1024.0))
-        }
-        ModalBottomSheet(
-            onDismissRequest = { showUpdateSettingsSheet = false },
-            containerColor = if (palette.isDark) palette.bgSurface else Color.White,
-            contentColor = palette.textPrimary,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text("追更与缓存设置", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-                NovelToggleSettingRow("自动后台追更（WorkManager）", readerConfig.autoCheckUpdates) {
-                    val updated = readerConfig.copy(autoCheckUpdates = it)
-                    preferences.updateNovelReaderConfig(updated)
-                    NovelUpdateWorker.syncSchedule(context, updated)
-                }
-                NovelToggleSettingRow("仅在 Wi-Fi 下检查更新", readerConfig.wifiOnlyUpdates) {
-                    val updated = readerConfig.copy(wifiOnlyUpdates = it)
-                    preferences.updateNovelReaderConfig(updated)
-                    NovelUpdateWorker.syncSchedule(context, updated)
-                }
-                NovelToggleSettingRow("允许静默预加载后续 2 章", readerConfig.allowBackgroundPreload) {
-                    preferences.updateNovelReaderConfig(readerConfig.copy(allowBackgroundPreload = it))
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+@Composable
+private fun NovelWebSitesPane(
+    sites: List<NovelWebSite>,
+    onOpenSite: (NovelWebSite) -> Unit,
+    onAddSite: () -> Unit,
+    onEditSite: (NovelWebSite) -> Unit,
+    onDeleteSite: (NovelWebSite) -> Unit,
+    onResetDefaults: () -> Unit,
+) {
+    val palette = LocalBiliPurePalette.current
+    var pendingDeleteSite by remember { mutableStateOf<NovelWebSite?>(null) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        if (sites.isEmpty()) {
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 36.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Column {
-                        Text("章节文本缓存", fontSize = 14.sp, color = palette.textPrimary)
-                        Text("当前已用 $cacheMb（上限 ${readerConfig.maxCacheMb} MB）", fontSize = 11.5.sp, color = palette.textMuted)
-                    }
+                    NovelEmptyStateCard(
+                        title = "还没有书站",
+                        subtitle = "点击下方按钮添加你常用的小说网站，随时用内置浏览器一键直达",
+                        actionLabel = "添加网站",
+                        onAction = onAddSite,
+                    )
                     Text(
-                        text = "清理缓存",
+                        text = "恢复默认小说入口",
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
                         color = palette.accent,
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .background(palette.accentSoft)
-                            .clickable {
-                                repository.clearAllCache()
-                                Toast.makeText(context, "已清理小说章节缓存（不影响书架与进度）", Toast.LENGTH_SHORT).show()
-                                showUpdateSettingsSheet = false
-                            }
+                            .clickable(onClick = onResetDefaults)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
             }
+        } else {
+            itemsIndexed(sites, key = { _, site -> site.id }) { index, site ->
+                val shape = RoundedCornerShape(16.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pressableScale(0.98f)
+                        .clip(shape)
+                        .background(if (palette.isDark) palette.bgSurface else Color.White)
+                        .border(0.6.dp, palette.glassBorder, shape)
+                        .clickable { onOpenSite(site) }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.accentSoft),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Language, contentDescription = null,
+                            tint = palette.accent, modifier = Modifier.size(22.dp))
+                    }
+
+                    Text(
+                        text = novelRouteLabel(index),
+                        modifier = Modifier.weight(1f),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable { onEditSite(site) },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "编辑", tint = palette.textMuted, modifier = Modifier.size(16.dp))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .clickable { pendingDeleteSite = site },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(Icons.Rounded.DeleteOutline, contentDescription = "删除", tint = palette.textMuted, modifier = Modifier.size(17.dp))
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "打开",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
         }
     }
+
+    pendingDeleteSite?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSite = null },
+            containerColor = palette.bgSurface,
+            title = { Text("移除书站", fontWeight = FontWeight.Bold, color = palette.textPrimary) },
+            text = { Text("确定要从书站列表移除「${target.name}」吗？后续可随时重新添加或恢复默认。", fontSize = 13.sp, color = palette.textSecondary) },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSite = null }) {
+                    Text("取消", color = palette.textSecondary)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingDeleteSite = null
+                    onDeleteSite(target)
+                }) {
+                    Text("移除", color = Color(0xFFEF4444), fontWeight = FontWeight.Bold)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun NovelWebSiteEditorDialog(
+    initial: NovelWebSite?,
+    onDismiss: () -> Unit,
+    onSave: (name: String, url: String, note: String) -> Unit,
+) {
+    val palette = LocalBiliPurePalette.current
+    var nameInput by remember(initial) { mutableStateOf(initial?.name.orEmpty()) }
+    var urlInput by remember(initial) { mutableStateOf(initial?.url.orEmpty()) }
+    var noteInput by remember(initial) { mutableStateOf(initial?.note.orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.bgSurface,
+        title = {
+            Text(
+                text = if (initial != null) "编辑书站" else "添加小说网站",
+                fontWeight = FontWeight.Bold,
+                color = palette.textPrimary,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it },
+                    label = { Text("网站名称") },
+                    placeholder = { Text("例如：笔趣阁 / 轻小说站") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = urlInput,
+                    onValueChange = { urlInput = it },
+                    label = { Text("网站地址（URL）") },
+                    placeholder = { Text("https://example.com") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = noteInput,
+                    onValueChange = { noteInput = it },
+                    label = { Text("备注（可选）") },
+                    placeholder = { Text("例如：内置浏览器直达") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = palette.textSecondary)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = urlInput.trim().isNotBlank(),
+                onClick = { onSave(nameInput, urlInput, noteInput) },
+            ) {
+                Text("保存", color = palette.accent, fontWeight = FontWeight.Bold)
+            }
+        },
+    )
 }
 
 @Composable
@@ -518,7 +694,7 @@ private fun NovelBookshelfPane(
     onOpenReader: (NovelBook, String, Int, Int) -> Unit,
     onOpenDetail: (NovelBook) -> Unit,
     onImportLocal: () -> Unit,
-    onGoDiscover: () -> Unit,
+    onGoSites: () -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
     val context = LocalContext.current
@@ -547,7 +723,6 @@ private fun NovelBookshelfPane(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Group + Toolbar Row
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -671,17 +846,17 @@ private fun NovelBookshelfPane(
                 ) {
                     NovelEmptyStateCard(
                         title = "书架还是空的",
-                        subtitle = "去「精选」发现公版好书，或导入本地 TXT / EPUB 电子书",
-                        actionLabel = "导入本地 TXT / EPUB",
+                        subtitle = "导入本地 TXT / EPUB / PDF 电子书，或在「书站」用内置浏览器直接在线看",
+                        actionLabel = "导入本地 TXT / EPUB / PDF",
                         onAction = onImportLocal,
                     )
                     Text(
-                        text = "去精选频道看看",
+                        text = "去书站逛逛",
                         fontSize = 13.sp,
                         color = palette.accent,
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onGoDiscover)
+                            .clickable(onClick = onGoSites)
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                     )
                 }
@@ -752,7 +927,6 @@ private fun NovelBookshelfPane(
                         }
                     }
                     item {
-                        // Quick "+ Local Import" tile
                         Column(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
@@ -806,634 +980,6 @@ private fun NovelBookshelfPane(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NovelFeaturedPane(
-    repository: NovelRepository,
-    bookshelf: List<NovelShelfBook>,
-    history: List<com.bilipure.music.core.novel.NovelHistoryEntry>,
-    onOpenDetail: (NovelBook) -> Unit,
-    onOpenReader: (NovelBook, String, Int, Int) -> Unit,
-    onOpenCategory: () -> Unit,
-    onOpenRanking: () -> Unit,
-) {
-    val palette = LocalBiliPurePalette.current
-    val scope = rememberCoroutineScope()
-
-    var bundle by remember { mutableStateOf(NovelDiscoveryBundle()) }
-    var isLoading by remember { mutableStateOf(true) }
-    var isRefreshing by remember { mutableStateOf(false) }
-
-    fun load(force: Boolean) {
-        scope.launch {
-            if (force) isRefreshing = true else if (bundle.heroFeatured.isEmpty()) isLoading = true
-            val res = runCatching { repository.loadDiscovery(forceRefresh = force) }.getOrNull()
-            if (res != null && (res.heroFeatured.isNotEmpty() || bundle.heroFeatured.isEmpty())) {
-                bundle = res
-            }
-            isLoading = false
-            isRefreshing = false
-        }
-    }
-
-    LaunchedEffect(Unit) { load(force = false) }
-
-    val continueReading = remember(bookshelf, history) {
-        val fromShelf = bookshelf.filter { it.lastReadAtMs > 0L }.sortedByDescending { it.lastReadAtMs }.take(4)
-        if (fromShelf.isNotEmpty()) {
-            fromShelf.map { Triple(it.book, it.currentChapterIndex, it.charOffset) }
-        } else {
-            history.take(4).map { Triple(it.book, it.lastChapterIndex, it.charOffset) }
-        }
-    }
-
-    PullToRefreshBox(
-        isRefreshing = isRefreshing,
-        onRefresh = { load(force = true) },
-        modifier = Modifier.fillMaxSize(),
-    ) {
-        if (isLoading && bundle.heroFeatured.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CircularProgressIndicator(strokeWidth = 2.5.dp, color = palette.accent, modifier = Modifier.size(28.dp))
-                    Text("正在加载公版开放书库…", fontSize = 13.sp, color = palette.textMuted)
-                }
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(22.dp),
-            ) {
-                bundle.warningMessage?.let { warn ->
-                    item {
-                        Text(
-                            text = warn,
-                            fontSize = 12.sp,
-                            color = palette.textMuted,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 18.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(palette.softPillBg)
-                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                        )
-                    }
-                }
-
-                // 1. Top Featured Hero Carousel
-                if (bundle.heroFeatured.isNotEmpty()) {
-                    item {
-                        val heroPager = rememberPagerState { bundle.heroFeatured.size }
-                        HorizontalPager(
-                            state = heroPager,
-                            contentPadding = PaddingValues(horizontal = 18.dp),
-                            pageSpacing = 12.dp,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { idx ->
-                            val hero = bundle.heroFeatured[idx]
-                            val shape = RoundedCornerShape(16.dp)
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(shape)
-                                    .background(if (palette.isDark) palette.bgSurface else Color.White)
-                                    .border(0.6.dp, palette.glassBorder, shape)
-                                    .clickable { onOpenDetail(hero) }
-                                    .padding(14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                NovelCoverImage(book = hero, modifier = Modifier.width(84.dp), cornerRadius = 10.dp)
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = "精选推荐 · ${hero.category.labelZh}",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = palette.accent,
-                                    )
-                                    Text(
-                                        text = hero.title,
-                                        fontSize = 17.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = palette.textPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = hero.author,
-                                        fontSize = 12.sp,
-                                        color = palette.textSecondary,
-                                    )
-                                    Text(
-                                        text = hero.intro.ifBlank { hero.licenseNote },
-                                        fontSize = 12.sp,
-                                        color = palette.textMuted,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                        lineHeight = 17.sp,
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 2. Continue Reading
-                if (continueReading.isNotEmpty()) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            NovelSectionHeader("继续阅读")
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 18.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(continueReading, key = { it.first.unifiedId }) { (book, chIdx, offset) ->
-                                    NovelHorizontalBookCard(
-                                        book = book,
-                                        badgeText = "第${chIdx + 1}章",
-                                        onClick = { onOpenReader(book, book.sourceId, chIdx, offset) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 3. Guess You Like (Personalized Engine)
-                if (bundle.guessYouLike.isNotEmpty()) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            NovelSectionHeader("猜你喜欢", actionLabel = "换一批", onAction = { load(force = true) })
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 18.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(bundle.guessYouLike, key = { it.unifiedId }) { book ->
-                                    NovelHorizontalBookCard(book = book, onClick = { onOpenDetail(book) })
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 4. Genuine Popularity Books
-                if (bundle.popularBooks.isNotEmpty()) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            NovelSectionHeader("全站热门", actionLabel = "排行榜", onAction = onOpenRanking)
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 18.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(bundle.popularBooks, key = { it.unifiedId }) { book ->
-                                    NovelHorizontalBookCard(
-                                        book = book,
-                                        badgeText = book.popularityLabel.takeIf { it.isNotBlank() },
-                                        onClick = { onOpenDetail(book) },
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 5. High-Quality Completed Classics
-                if (bundle.completedClassics.isNotEmpty()) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            NovelSectionHeader("高质量完结", actionLabel = "全部分类", onAction = onOpenCategory)
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 18.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(bundle.completedClassics, key = { it.unifiedId }) { book ->
-                                    NovelHorizontalBookCard(book = book, onClick = { onOpenDetail(book) })
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 6. Fantasy / Wuxia / Light Novel Picks
-                if (bundle.acgAndLightBooks.isNotEmpty()) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            NovelSectionHeader("奇幻武侠与轻小说")
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 18.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(bundle.acgAndLightBooks, key = { it.unifiedId }) { book ->
-                                    NovelHorizontalBookCard(book = book, onClick = { onOpenDetail(book) })
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 7. Dynamic Personalized Genre Section
-                if (bundle.personalizedBooks.isNotEmpty() && bundle.personalizedTitle.isNotBlank()) {
-                    item {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            NovelSectionHeader(bundle.personalizedTitle)
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 18.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                items(bundle.personalizedBooks, key = { it.unifiedId }) { book ->
-                                    NovelHorizontalBookCard(book = book, onClick = { onOpenDetail(book) })
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NovelCategoryPane(
-    repository: NovelRepository,
-    onOpenDetail: (NovelBook) -> Unit,
-) {
-    val palette = LocalBiliPurePalette.current
-    var selectedCategory by remember { mutableStateOf(NovelCategory.XUANHUAN) }
-    var books by remember { mutableStateOf<List<NovelBook>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-
-    LaunchedEffect(selectedCategory) {
-        isLoading = true
-        books = runCatching { repository.loadCategoryBooks(selectedCategory, 1) }.getOrDefault(emptyList())
-        isLoading = false
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(NovelCategory.entries) { cat ->
-                val sel = cat == selectedCategory
-                Text(
-                    text = cat.labelZh,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                    color = if (sel) palette.onAccent else palette.textSecondary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (sel) palette.accent else palette.softPillBg)
-                        .clickable { selectedCategory = cat }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
-        }
-
-        if (isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(strokeWidth = 2.5.dp, color = palette.accent, modifier = Modifier.size(26.dp))
-            }
-        } else if (books.isEmpty()) {
-            NovelEmptyStateCard("该分类暂未加载到书目", "可切换其他分类或使用顶部聚合搜索")
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                items(books, key = { it.unifiedId }) { book ->
-                    NovelListRowCard(book = book, onClick = { onOpenDetail(book) })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NovelRankingPane(
-    repository: NovelRepository,
-    onOpenDetail: (NovelBook) -> Unit,
-) {
-    val palette = LocalBiliPurePalette.current
-    val tabs = listOf("zh_popular" to "中文公版热门", "world_popular" to "世界公版热门", "wikisource" to "维基文库综合")
-    var selectedKind by remember { mutableStateOf("zh_popular") }
-    var heading by remember { mutableStateOf("") }
-    var books by remember { mutableStateOf<List<NovelBook>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-
-    LaunchedEffect(selectedKind) {
-        isLoading = true
-        val (title, list) = runCatching { repository.loadRankingBooks(selectedKind, 1) }.getOrDefault("" to emptyList())
-        heading = title
-        books = list
-        isLoading = false
-    }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            tabs.forEach { (kind, label) ->
-                val sel = kind == selectedKind
-                Text(
-                    text = label,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal,
-                    color = if (sel) palette.onAccent else palette.textSecondary,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(if (sel) palette.accent else palette.softPillBg)
-                        .clickable { selectedKind = kind }
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-            }
-        }
-        if (heading.isNotBlank()) {
-            Text(
-                text = heading,
-                fontSize = 12.sp,
-                color = palette.textMuted,
-                modifier = Modifier.padding(horizontal = 18.dp, vertical = 2.dp),
-            )
-        }
-        if (isLoading) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(strokeWidth = 2.5.dp, color = palette.accent, modifier = Modifier.size(26.dp))
-            }
-        } else if (books.isEmpty()) {
-            NovelEmptyStateCard("榜单暂未获取到数据", "请检查网络状态后重试")
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                itemsIndexed(books, key = { _, b -> b.unifiedId }) { idx, book ->
-                    NovelListRowCard(book = book, rankIndex = idx, onClick = { onOpenDetail(book) })
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NovelSourcePane(
-    sources: List<NovelBookSource>,
-    repository: NovelRepository,
-    onImportJsonFile: () -> Unit,
-) {
-    val palette = LocalBiliPurePalette.current
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    val checkResults = remember { mutableStateMapOf<String, NovelSourceCheckResult>() }
-    val checkingIds = remember { mutableStateMapOf<String, Boolean>() }
-    var showUrlImportDialog by remember { mutableStateOf(false) }
-    var urlInput by remember { mutableStateOf("") }
-    var isDownloadingUrl by remember { mutableStateOf(false) }
-
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Import / Export Action Row
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            item {
-                SourceToolbarPill("导入 JSON 文件", onClick = onImportJsonFile)
-            }
-            item {
-                SourceToolbarPill("HTTPS 链接导入", onClick = { showUrlImportDialog = true })
-            }
-            item {
-                SourceToolbarPill("剪贴板导入", onClick = {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    val text = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                    val res = repository.sourceManager.importFromJsonText(text)
-                    val msg = buildString {
-                        append("成功导入 ${res.imported.size} 个书源")
-                        if (res.skippedWarnings.isNotEmpty()) append("，跳过 ${res.skippedWarnings.size} 条：${res.skippedWarnings.first()}")
-                    }
-                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                })
-            }
-            item {
-                SourceToolbarPill("导出全部 JSON", onClick = {
-                    val jsonStr = repository.sourceManager.exportSourcesJson()
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("novel_sources", jsonStr))
-                    Toast.makeText(context, "已复制全部书源 JSON 到剪贴板", Toast.LENGTH_SHORT).show()
-                })
-            }
-        }
-
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(sources, key = { it.id }) { src ->
-                val shape = RoundedCornerShape(14.dp)
-                val healthScore = repository.healthManager.score(src.id).toInt()
-                val checkRes = checkResults[src.id]
-                val isChecking = checkingIds[src.id] == true
-                val isExternalRef = src.type == NovelSourceType.EXTERNAL_REFERENCE
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(shape)
-                        .background(if (palette.isDark) palette.bgSurface else Color.White)
-                        .border(0.6.dp, palette.glassBorder, shape)
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(src.name, fontSize = 14.5.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
-                                if (src.isBuiltIn && !isExternalRef) {
-                                    Icon(Icons.Rounded.Verified, contentDescription = null, tint = palette.accent, modifier = Modifier.size(15.dp))
-                                }
-                            }
-                            Text(
-                                text = "${src.group} · ${src.type.labelZh}${if (!isExternalRef) " · 健康度 ${healthScore}分" else ""}",
-                                fontSize = 11.5.sp,
-                                color = palette.textMuted,
-                            )
-                        }
-                        if (!isExternalRef) {
-                            Switch(
-                                checked = src.enabled,
-                                onCheckedChange = { repository.sourceManager.toggleSourceEnabled(src.id, it) },
-                                colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccent, checkedTrackColor = palette.accent),
-                            )
-                        }
-                    }
-
-                    if (src.licenseNote.isNotBlank()) {
-                        Text(src.licenseNote, fontSize = 11.5.sp, color = palette.textSecondary)
-                    }
-                    if (src.externalOnlyReason.isNotBlank()) {
-                        Text(src.externalOnlyReason, fontSize = 11.5.sp, color = Color(0xFFD97706), lineHeight = 16.sp)
-                    }
-                    if (checkRes != null) {
-                        Text(
-                            text = "${if (checkRes.ok) "✓ 可用" else "✗ 不可用"} (${checkRes.latencyMs}ms)：${checkRes.message}",
-                            fontSize = 11.5.sp,
-                            color = if (checkRes.ok) Color(0xFF16A34A) else Color(0xFFEF4444),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!isExternalRef) {
-                            Text(
-                                text = if (isChecking) "检测中…" else "检测可用性",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = palette.accent,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.accentSoft)
-                                    .clickable(enabled = !isChecking) {
-                                        checkingIds[src.id] = true
-                                        scope.launch {
-                                            val r = repository.checkSourceAvailability(src)
-                                            checkResults[src.id] = r
-                                            checkingIds[src.id] = false
-                                        }
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                            )
-                        } else {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.softPillBg)
-                                    .clickable { openNovelExternalUrl(context, src.baseUrl) }
-                                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, tint = palette.textPrimary, modifier = Modifier.size(13.dp))
-                                Text("在浏览器打开原站", fontSize = 12.sp, color = palette.textPrimary)
-                            }
-                        }
-
-                        if (!src.isBuiltIn) {
-                            if (src.ruleVersion > 1) {
-                                Text(
-                                    text = "回滚版本",
-                                    fontSize = 12.sp,
-                                    color = palette.textSecondary,
-                                    modifier = Modifier.clickable {
-                                        val restored = repository.sourceManager.rollbackSource(src.id)
-                                        Toast.makeText(context, if (restored != null) "已回滚至上一版本" else "无可回滚版本", Toast.LENGTH_SHORT).show()
-                                    },
-                                )
-                            }
-                            Text(
-                                text = "删除",
-                                fontSize = 12.sp,
-                                color = Color(0xFFEF4444),
-                                modifier = Modifier.clickable {
-                                    repository.sourceManager.deleteSource(src.id)
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (showUrlImportDialog) {
-        AlertDialog(
-            onDismissRequest = { if (!isDownloadingUrl) showUrlImportDialog = false },
-            title = { Text("HTTPS 书源链接导入", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "仅支持公网 HTTPS 声明式 JSON 规则（自动拦截内网地址与含脚本的规则）",
-                        fontSize = 12.sp,
-                        color = palette.textMuted,
-                    )
-                    BasicTextField(
-                        value = urlInput,
-                        onValueChange = { urlInput = it },
-                        singleLine = true,
-                        textStyle = TextStyle(fontSize = 13.5.sp, color = palette.textPrimary),
-                        cursorBrush = SolidColor(palette.accent),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(palette.softPillBg)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = !isDownloadingUrl && urlInput.isNotBlank(),
-                    onClick = {
-                        isDownloadingUrl = true
-                        scope.launch {
-                            val res = repository.sourceManager.importFromHttpsUrl(urlInput)
-                            isDownloadingUrl = false
-                            showUrlImportDialog = false
-                            val msg = buildString {
-                                append("导入 ${res.imported.size} 个书源")
-                                if (res.skippedWarnings.isNotEmpty()) append("：${res.skippedWarnings.first()}")
-                            }
-                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                        }
-                    },
-                ) {
-                    Text(if (isDownloadingUrl) "导入中…" else "导入")
-                }
-            },
-            dismissButton = {
-                TextButton(enabled = !isDownloadingUrl, onClick = { showUrlImportDialog = false }) {
-                    Text("取消")
-                }
-            },
-        )
-    }
-}
-
-@Composable
-private fun SourceToolbarPill(label: String, onClick: () -> Unit) {
-    val palette = LocalBiliPurePalette.current
-    Text(
-        text = label,
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = palette.accent,
-        modifier = Modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(palette.accentSoft)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-    )
-}
-
 @Composable
 private fun NovelMoreRow(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -1456,26 +1002,5 @@ private fun NovelMoreRow(
             Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
             Text(subtitle, fontSize = 11.5.sp, color = palette.textMuted)
         }
-    }
-}
-
-@Composable
-private fun NovelToggleSettingRow(
-    label: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    val palette = LocalBiliPurePalette.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(label, fontSize = 14.sp, color = palette.textPrimary)
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = palette.onAccent, checkedTrackColor = palette.accent),
-        )
     }
 }

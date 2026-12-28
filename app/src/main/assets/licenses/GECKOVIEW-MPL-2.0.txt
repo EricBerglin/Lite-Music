@@ -1,0 +1,11 @@
+Mozilla GeckoView (org.mozilla.geckoview:geckoview-arm64-v8a:150.0.20260511200624)
+Copyright (c) Mozilla Foundation and Contributors
+Licensed under the Mozilla Public License, Version 2.0 (MPL-2.0).
+
+Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
+A copy of the MPL-2.0 license may be obtained at:
+https://mozilla.org/MPL/2.0/
+
+Official GeckoView repository & documentation:
+https://github.com/mozilla-firefox/firefox
+https://firefox-source-docs.mozilla.org/mobile/android/geckoview/

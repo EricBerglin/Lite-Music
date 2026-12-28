@@ -42,7 +42,20 @@ class SmartDualStackDns(
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
 
+    /**
+     * When a VPN/proxy (e.g. Clash/Mihomo/Sing-box TUN with Fake-IP) is active, bypass DNS caching
+     * so dynamic Fake-IP mappings and proxy route switches take effect immediately.
+     */
+    @Volatile
+    var bypassCache: Boolean = false
+
     override fun lookup(hostname: String): List<InetAddress> {
+        if (bypassCache) {
+            val raw = delegate.lookup(hostname)
+            if (raw.isEmpty()) throw UnknownHostException("Empty DNS result for $hostname")
+            return orderDualStack(raw)
+        }
+
         val key = hostname.lowercase()
         val now = clockMs()
         val cached = cache[key]
@@ -54,7 +67,9 @@ class SmartDualStackDns(
             val raw = delegate.lookup(hostname)
             if (raw.isEmpty()) throw UnknownHostException("Empty DNS result for $hostname")
             val ordered = orderDualStack(raw)
-            cache[key] = CacheEntry(ordered, now)
+            if (ordered.none { isSyntheticOrProxyIp(it) }) {
+                cache[key] = CacheEntry(ordered, now)
+            }
             ordered
         } catch (e: UnknownHostException) {
             // Transient DNS outage fallback: reuse recent known-good IPs if not too old
@@ -64,6 +79,18 @@ class SmartDualStackDns(
                 throw e
             }
         }
+    }
+
+    private fun isSyntheticOrProxyIp(addr: InetAddress): Boolean {
+        if (addr.isLoopbackAddress || addr.isLinkLocalAddress) return true
+        val bytes = addr.address
+        // RFC 2544 198.18.0.0/15 (commonly used as Fake-IP pool by Clash/Mihomo/Sing-box)
+        if (bytes.size == 4) {
+            val b0 = bytes[0].toInt() and 0xFF
+            val b1 = bytes[1].toInt() and 0xFF
+            if (b0 == 198 && (b1 == 18 || b1 == 19)) return true
+        }
+        return false
     }
 
     fun evictAll() {
@@ -173,6 +200,7 @@ class RequestCoalescer<K : Any, V> {
 class NetworkMonitor(
     context: Context,
     private val onNetworkChanged: () -> Unit,
+    private val onVpnStateChanged: (Boolean) -> Unit = {},
 ) {
     private val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val _isOnline = MutableStateFlow(true)
@@ -184,24 +212,32 @@ class NetworkMonitor(
     private val _isUnmetered = MutableStateFlow(false)
     val isUnmetered: StateFlow<Boolean> = _isUnmetered.asStateFlow()
 
+    private val _isVpnActive = MutableStateFlow(false)
+    val isVpnActive: StateFlow<Boolean> = _isVpnActive.asStateFlow()
+
     @Volatile
     private var lastNetworkHandle: Long = -1L
+
+    @Volatile
+    private var lastVpnActive: Boolean? = null
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             val handle = network.networkHandle
             val switched = lastNetworkHandle != -1L && lastNetworkHandle != handle
             lastNetworkHandle = handle
-            updateCapabilities(network)
-            if (switched) onNetworkChanged()
+            val vpnToggled = updateCapabilities(network)
+            if (switched || vpnToggled) onNetworkChanged()
         }
 
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            updateCapabilities(network, caps)
+            val vpnToggled = updateCapabilities(network, caps)
+            if (vpnToggled) onNetworkChanged()
         }
 
         override fun onLost(network: Network) {
-            refreshCurrentState()
+            val vpnToggled = refreshCurrentState()
+            if (vpnToggled) onNetworkChanged()
         }
     }
 
@@ -209,33 +245,65 @@ class NetworkMonitor(
         val manager = cm ?: return
         refreshCurrentState()
         runCatching {
-            val req = NetworkRequest.Builder()
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                .build()
-            manager.registerNetworkCallback(req, callback)
+            // Default network callback tracks WiFi <-> Cellular AND VPN/proxy switches accurately
+            manager.registerDefaultNetworkCallback(callback)
+        }.onFailure {
+            runCatching {
+                val req = NetworkRequest.Builder()
+                    .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                    .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    .build()
+                manager.registerNetworkCallback(req, callback)
+            }
         }
     }
 
-    private fun refreshCurrentState() {
-        val manager = cm ?: return
+    private fun detectAnyVpnActive(capsHint: NetworkCapabilities? = null): Boolean {
+        if (capsHint?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return true
+        val manager = cm ?: return false
+        val activeCaps = runCatching { manager.activeNetwork?.let { manager.getNetworkCapabilities(it) } }.getOrNull()
+        if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) return true
+        @Suppress("DEPRECATION")
+        return runCatching {
+            manager.allNetworks.any { net ->
+                manager.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun refreshCurrentState(): Boolean {
+        val manager = cm ?: return false
         val active = manager.activeNetwork
         if (active == null) {
             _isOnline.value = false
             _isWifi.value = false
             _isUnmetered.value = false
-            return
+            val vpnNow = detectAnyVpnActive()
+            return applyVpnState(vpnNow)
         }
         lastNetworkHandle = active.networkHandle
-        updateCapabilities(active)
+        return updateCapabilities(active)
     }
 
-    private fun updateCapabilities(network: Network, providedCaps: NetworkCapabilities? = null) {
+    private fun updateCapabilities(network: Network, providedCaps: NetworkCapabilities? = null): Boolean {
         val caps = providedCaps ?: cm?.getNetworkCapabilities(network)
         val online = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true
         val wifi = caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
         val unmetered = wifi || caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true
+        val vpnNow = detectAnyVpnActive(caps)
         _isOnline.value = online
         _isWifi.value = wifi
         _isUnmetered.value = unmetered
+        return applyVpnState(vpnNow)
+    }
+
+    private fun applyVpnState(vpnNow: Boolean): Boolean {
+        _isVpnActive.value = vpnNow
+        val prev = lastVpnActive
+        lastVpnActive = vpnNow
+        if (prev == null || prev != vpnNow) {
+            onVpnStateChanged(vpnNow)
+        }
+        return prev != null && prev != vpnNow
     }
 }

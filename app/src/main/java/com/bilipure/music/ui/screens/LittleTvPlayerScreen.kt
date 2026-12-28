@@ -8,12 +8,22 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.media.AudioManager
 import android.view.TextureView
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutLinearInEasing
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -24,6 +34,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -52,29 +63,44 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBackIos
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.ChatBubble
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.FullscreenExit
 import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.ThumbUp
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -108,11 +134,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -135,10 +163,13 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import coil.compose.AsyncImage
 import com.bilipure.music.core.ai.BiliAiMusicService
+import com.bilipure.music.core.video.acfun.AcFunVideoService
+import com.bilipure.music.core.video.youtube.YouTubeVideoService
 import com.bilipure.music.core.network.BiliApiService
 import com.bilipure.music.core.network.BiliHttpClient
 import com.bilipure.music.core.preload.ContentReserveManager
@@ -187,6 +218,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun LittleTvPlayerScreen(
     initialVideo: BiliVideoItem,
+    startInLandscape: Boolean = false,
     biliHttp: BiliHttpClient,
     biliApi: BiliApiService,
     aiMusicService: BiliAiMusicService,
@@ -206,6 +238,19 @@ fun LittleTvPlayerScreen(
     val configuration = LocalConfiguration.current
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
     val hostActivity = remember(context) { context.findLittleTvActivity() }
+    var awaitingInitialLandscape by remember(initialVideo.bvid, startInLandscape) {
+        mutableStateOf(startInLandscape && !isLandscape)
+    }
+    LaunchedEffect(isLandscape) {
+        if (isLandscape) awaitingInitialLandscape = false
+    }
+    val showFullscreenMode = isLandscape || awaitingInitialLandscape
+
+    LaunchedEffect(startInLandscape, hostActivity) {
+        if (startInLandscape) {
+            hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
 
     val aspectMode by preferences.videoAspectMode.collectAsState()
     val danmakuConfig by preferences.danmakuConfig.collectAsState()
@@ -233,24 +278,55 @@ fun LittleTvPlayerScreen(
             onBack()
         }
     }
-    var qualityOptions by remember { mutableStateOf<List<BiliVideoQualityOption>>(emptyList()) }
-    var activeQualityIdx by remember { mutableIntStateOf(0) }
+    // Check for seamless 0ms ExoPlayer handoff from LittleTvFeedScreen inline preview!
+    val initialHandoff = remember(initialVideo.bvid) {
+        com.bilipure.music.core.player.SharedVideoHandoffPool.takeHandoff(initialVideo.bvid)
+    }
+    var pendingHandoffBvid by remember(initialVideo.bvid) { mutableStateOf(initialHandoff?.bvid) }
+
+    var qualityOptions by remember {
+        mutableStateOf<List<BiliVideoQualityOption>>(initialHandoff?.playResult?.options.orEmpty())
+    }
+    var activeQualityIdx by remember {
+        mutableIntStateOf(
+            initialHandoff?.playResult?.options?.let { opts ->
+                if (opts.isNotEmpty()) initialHandoff.activeIndex.coerceIn(0, opts.lastIndex) else 0
+            } ?: 0,
+        )
+    }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
 
     // Detected intrinsic video dimensions & aspect ratio (fixes landscape horizontal stretching!)
-    var videoWidthPx by remember { mutableIntStateOf(0) }
-    var videoHeightPx by remember { mutableIntStateOf(0) }
-    var videoNaturalRatio by remember { mutableFloatStateOf(16f / 9f) }
+    val initialSize = initialHandoff?.player?.videoSize
+    var videoWidthPx by remember { mutableIntStateOf(initialSize?.width ?: 0) }
+    var videoHeightPx by remember { mutableIntStateOf(initialSize?.height ?: 0) }
+    var videoNaturalRatio by remember {
+        mutableFloatStateOf(
+            if (initialSize != null && initialSize.width > 0 && initialSize.height > 0) {
+                val par = if (initialSize.pixelWidthHeightRatio > 0f) initialSize.pixelWidthHeightRatio else 1f
+                ((initialSize.width.toFloat() * par) / initialSize.height.toFloat()).coerceIn(0.3f, 4f)
+            } else 16f / 9f,
+        )
+    }
 
     // Loaded Bilibili Danmaku for current cid
     var danmakuList by remember { mutableStateOf<List<BiliDanmakuItem>>(emptyList()) }
 
-    var isResolving by remember { mutableStateOf(true) }
+    var isResolving by remember { mutableStateOf(initialHandoff == null) }
     var streamError by remember { mutableStateOf<String?>(null) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var positionMs by remember { mutableLongStateOf(0L) }
-    var durationMs by remember { mutableLongStateOf((initialVideo.durationSec * 1000L).coerceAtLeast(0L)) }
+    var isPlaying by remember { mutableStateOf(initialHandoff?.player?.isPlaying == true) }
+    var isBuffering by remember {
+        mutableStateOf(
+            initialHandoff == null || initialHandoff.player.playbackState == Player.STATE_BUFFERING,
+        )
+    }
+    var positionMs by remember { mutableLongStateOf(initialHandoff?.player?.currentPosition?.coerceAtLeast(0L) ?: 0L) }
+    var durationMs by remember {
+        mutableLongStateOf(
+            initialHandoff?.player?.duration?.takeIf { it > 0L }
+                ?: (initialVideo.durationSec * 1000L).coerceAtLeast(0L),
+        )
+    }
     var isDraggingSlider by remember { mutableStateOf(false) }
     var sliderDragFraction by remember { mutableFloatStateOf(0f) }
 
@@ -276,7 +352,7 @@ fun LittleTvPlayerScreen(
         }
     }
 
-    var showControls by remember { mutableStateOf(true) }
+    var showControls by remember(initialVideo.bvid, startInLandscape) { mutableStateOf(!startInLandscape) }
     var isLongPressBoosting by remember { mutableStateOf(false) }
     var doubleTapFlashIsPlay by remember { mutableStateOf<Boolean?>(null) }
     var doubleTapFlashSeq by remember { mutableIntStateOf(0) }
@@ -326,7 +402,11 @@ fun LittleTvPlayerScreen(
     var isAiThinking by remember { mutableStateOf(false) }
     var aiMsgIdSeq by remember { mutableLongStateOf(1L) }
     var aiRequestJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    var activeOption by remember { mutableStateOf<BiliVideoQualityOption?>(null) }
+    var activeOption by remember {
+        mutableStateOf<BiliVideoQualityOption?>(
+            initialHandoff?.playResult?.options?.getOrNull(activeQualityIdx),
+        )
+    }
     var mirrorAttemptIdx by remember { mutableIntStateOf(0) }
     var html5FallbackTried by remember { mutableStateOf(false) }
     var errorRecoveryJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -340,30 +420,44 @@ fun LittleTvPlayerScreen(
     val dataSourceFactory = remember(biliHttp) {
         OkHttpDataSource.Factory(biliHttp.mediaClient)
     }
-    val exoPlayer = remember(context) {
-        val attrs = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
-        // Low-latency first-frame LoadControl + 5s back-buffer for instant short rewind
-        val videoLoadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                /* minBufferMs = */ 15_000,
-                /* maxBufferMs = */ 60_000,
-                /* bufferForPlaybackMs = */ 800,
-                /* bufferForPlaybackAfterRebufferMs = */ 1_800,
-            )
-            .setBackBuffer(5_000, true)
-            .build()
-        // Hardware decoder priority with automatic software fallback if a device codec fails
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setEnableDecoderFallback(true)
-        ExoPlayer.Builder(context, renderersFactory)
-            .setLoadControl(videoLoadControl)
-            .setAudioAttributes(attrs, true)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
+    val acFunVideoService = remember { AcFunVideoService() }
+    val youTubeVideoService = remember { YouTubeVideoService() }
+    val preloadPool = remember(context, dataSourceFactory) {
+        val firstPlayer = if (initialHandoff != null) {
+            initialHandoff.player.apply {
+                volume = 1f
+                repeatMode = Player.REPEAT_MODE_OFF
+                playWhenReady = true
+            }
+        } else {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
+            val videoLoadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 12_000,
+                    /* maxBufferMs = */ 50_000,
+                    /* bufferForPlaybackMs = */ 350,
+                    /* bufferForPlaybackAfterRebufferMs = */ 800,
+                )
+                .setBackBuffer(5_000, true)
+                .build()
+            val renderersFactory = DefaultRenderersFactory(context)
+                .setEnableDecoderFallback(true)
+            ExoPlayer.Builder(context, renderersFactory)
+                .setLoadControl(videoLoadControl)
+                .setAudioAttributes(attrs, true)
+                .setHandleAudioBecomingNoisy(true)
+                .build()
+        }
+        com.bilipure.music.core.player.LandscapeAdjacentPreloadPool(
+            context = context,
+            dataSourceFactory = dataSourceFactory,
+            initialPlayer = firstPlayer,
+        )
     }
+    var exoPlayer by remember(preloadPool) { mutableStateOf(preloadPool.activePlayer) }
 
     fun prepareOption(
         opt: BiliVideoQualityOption,
@@ -380,13 +474,31 @@ fun LittleTvPlayerScreen(
         val chosenAudioUrl = if (audioCandidates.isEmpty()) "" else {
             audioCandidates.getOrElse(mirrorIndex.coerceAtMost(audioCandidates.lastIndex)) { opt.audioUrl }
         }
-        val mediaSource = if (opt.isMuxedDurl || chosenAudioUrl.isBlank()) {
-            ProgressiveMediaSource.Factory(dataSourceFactory)
+        val activeFactory = if (opt.referer.isNotBlank()) {
+            OkHttpDataSource.Factory(biliHttp.liveStreamClient).apply {
+                setDefaultRequestProperties(
+                    mapOf(
+                        "Referer" to opt.referer,
+                        "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+                    )
+                )
+            }
+        } else if (chosenVideoUrl.startsWith("http://127.0.0.1")) {
+            OkHttpDataSource.Factory(biliHttp.liveStreamClient)
+        } else {
+            dataSourceFactory
+        }
+        val mediaSource = if (opt.isHls || chosenVideoUrl.contains(".m3u8", ignoreCase = true)) {
+            HlsMediaSource.Factory(activeFactory)
+                .setAllowChunklessPreparation(true)
+                .createMediaSource(MediaItem.fromUri(chosenVideoUrl))
+        } else if (opt.isMuxedDurl || chosenAudioUrl.isBlank()) {
+            ProgressiveMediaSource.Factory(activeFactory)
                 .createMediaSource(MediaItem.fromUri(chosenVideoUrl))
         } else {
-            val vSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+            val vSource = ProgressiveMediaSource.Factory(activeFactory)
                 .createMediaSource(MediaItem.fromUri(chosenVideoUrl))
-            val aSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+            val aSource = ProgressiveMediaSource.Factory(activeFactory)
                 .createMediaSource(MediaItem.fromUri(chosenAudioUrl))
             MergingMediaSource(true, vSource, aSource)
         }
@@ -404,17 +516,17 @@ fun LittleTvPlayerScreen(
         exoPlayer.playWhenReady = true
     }
 
-    // Keep screen awake while watching video & clean up orientation/player on exit
-    DisposableEffect(hostActivity, exoPlayer) {
-        hostActivity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    // Attach Player.Listener to whichever ExoPlayer is currently active (re-attaches seamlessly on 0ms slot swap!)
+    DisposableEffect(exoPlayer) {
+        val currentPlayer = exoPlayer
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY && exoPlayer.duration > 0L) {
-                    durationMs = exoPlayer.duration
+                if (playbackState == Player.STATE_READY && currentPlayer.duration > 0L) {
+                    durationMs = currentPlayer.duration
                 }
             }
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -426,7 +538,7 @@ fun LittleTvPlayerScreen(
                 }
             }
             override fun onPlayerError(error: PlaybackException) {
-                val resumePos = exoPlayer.currentPosition.coerceAtLeast(positionMs).coerceAtLeast(0L)
+                val resumePos = currentPlayer.currentPosition.coerceAtLeast(positionMs).coerceAtLeast(0L)
                 val curOpt = activeOption ?: qualityOptions.getOrNull(activeQualityIdx)
                 if (curOpt != null) {
                     val maxMirrors = maxOf(
@@ -466,7 +578,15 @@ fun LittleTvPlayerScreen(
                 streamError = "视频流播放失败（${error.errorCodeName}），可切换清晰度重试"
             }
         }
-        exoPlayer.addListener(listener)
+        currentPlayer.addListener(listener)
+        onDispose {
+            currentPlayer.removeListener(listener)
+        }
+    }
+
+    // Keep screen awake & release ALL players (active + preloaded adjacent slots) cleanly on screen exit
+    DisposableEffect(hostActivity, preloadPool) {
+        hostActivity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose {
             VideoPlaybackPositionStore.save(
                 bvid = video.bvid,
@@ -475,8 +595,7 @@ fun LittleTvPlayerScreen(
                 durationMs = exoPlayer.duration.coerceAtLeast(durationMs),
             )
             errorRecoveryJob?.cancel()
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            preloadPool.releaseAll()
             hostActivity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             hostActivity?.let { act ->
                 act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
@@ -487,11 +606,13 @@ fun LittleTvPlayerScreen(
         }
     }
 
-    // Immersive system bars in landscape fullscreen
-    LaunchedEffect(isLandscape, hostActivity) {
+    // Immersive system bars in landscape fullscreen; keep light (white) system bar icons on dark portrait watch page
+    LaunchedEffect(showFullscreenMode, hostActivity) {
         val act = hostActivity ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
-        if (isLandscape) {
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+        if (showFullscreenMode) {
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
@@ -501,10 +622,36 @@ fun LittleTvPlayerScreen(
 
     // Load video detail, DASH streams, preview comment & related videos whenever bvid changes
     LaunchedEffect(video.bvid) {
-        isResolving = true
+        val isSeamlessHandoff = pendingHandoffBvid == video.bvid
+        if (isSeamlessHandoff) {
+            pendingHandoffBvid = null
+        }
+        if (!isSeamlessHandoff) {
+            isResolving = true
+            qualityOptions = emptyList()
+            activeOption = null
+            videoWidthPx = 0
+            videoHeightPx = 0
+            videoNaturalRatio = 16f / 9f
+            positionMs = 0L
+            durationMs = (video.durationSec * 1000L).coerceAtLeast(0L)
+        } else {
+            isResolving = false
+            isBuffering = exoPlayer.playbackState == Player.STATE_BUFFERING
+            isPlaying = exoPlayer.isPlaying
+            exoPlayer.volume = 1f
+            exoPlayer.repeatMode = Player.REPEAT_MODE_OFF
+            exoPlayer.playWhenReady = true
+            if (exoPlayer.duration > 0L) durationMs = exoPlayer.duration
+            val vs = exoPlayer.videoSize
+            if (vs.width > 0 && vs.height > 0) {
+                videoWidthPx = vs.width
+                videoHeightPx = vs.height
+                val par = if (vs.pixelWidthHeightRatio > 0f) vs.pixelWidthHeightRatio else 1f
+                videoNaturalRatio = ((vs.width.toFloat() * par) / vs.height.toFloat()).coerceIn(0.3f, 4f)
+            }
+        }
         streamError = null
-        qualityOptions = emptyList()
-        activeOption = null
         mirrorAttemptIdx = 0
         html5FallbackTried = false
         errorRecoveryJob?.cancel()
@@ -519,15 +666,105 @@ fun LittleTvPlayerScreen(
             "视频里提到了哪些关键细节或案例？",
             "这个视频最值得关注的核心看点是什么？",
         )
-        videoWidthPx = 0
-        videoHeightPx = 0
-        videoNaturalRatio = 16f / 9f
         previewComment = null
         expandDesc = false
-        positionMs = 0L
-        durationMs = (video.durationSec * 1000L).coerceAtLeast(0L)
         onPauseBackgroundMusic()
 
+        if (video.isYouTube) {
+            val relatedJob = launch {
+                val relQuery = video.title.take(20).ifBlank { video.authorName }.ifBlank { "Music 4K" }
+                runCatching { youTubeVideoService.searchVideos(relQuery, limit = 16) }.onSuccess { rel ->
+                    relatedVideos = rel.filterNot { it.bvid == video.bvid }.take(14)
+                }
+            }
+            val ytRes = runCatching { youTubeVideoService.resolveVideoDetailAndStreams(video) }
+            ytRes.onSuccess { bundle ->
+                video = bundle.updatedVideo
+                if (bundle.updatedVideo.durationSec > 0 && durationMs <= 0L) {
+                    durationMs = bundle.updatedVideo.durationSec * 1000L
+                }
+                qualityOptions = bundle.playResult.options
+                activeQualityIdx = bundle.playResult.activeIndex.coerceIn(0, bundle.playResult.options.lastIndex)
+                prepareOption(bundle.playResult.options[activeQualityIdx], seekPositionMs = 0L)
+            }.onFailure { err ->
+                streamError = err.message ?: "YouTube 视频流解析失败（请检查网络/代理）"
+                isBuffering = false
+            }
+            isResolving = false
+            relatedJob.join()
+            return@LaunchedEffect
+        }
+
+        if (video.isAcFun) {
+            val relatedJob = launch {
+                runCatching { acFunVideoService.fetchChannelVideos(limit = 18) }.onSuccess { rel ->
+                    relatedVideos = rel.filterNot { it.bvid == video.bvid }.take(16)
+                }
+            }
+            val acRes = runCatching { acFunVideoService.resolveVideoDetailAndStreams(video) }
+            acRes.onSuccess { bundle ->
+                video = bundle.updatedVideo
+                totalComments = bundle.updatedVideo.replyCount
+                if (bundle.updatedVideo.durationSec > 0 && durationMs <= 0L) {
+                    durationMs = bundle.updatedVideo.durationSec * 1000L
+                }
+                qualityOptions = bundle.playResult.options
+                activeQualityIdx = bundle.playResult.activeIndex.coerceIn(0, bundle.playResult.options.lastIndex)
+                prepareOption(bundle.playResult.options[activeQualityIdx], seekPositionMs = 0L)
+            }.onFailure { err ->
+                streamError = err.message ?: "AcFun 视频地址解析失败"
+                isBuffering = false
+            }
+            isResolving = false
+            relatedJob.join()
+            return@LaunchedEffect
+        }
+
+        // Prioritize video stream resolution FIRST so metadata/comments/related never steal proxy bandwidth.
+        // If this video was seamlessly handed off from the feed card preview, skip re-preparing ExoPlayer (0ms reload!).
+        if (isSeamlessHandoff) {
+            if (video.cid <= 0L && (initialHandoff?.playResult?.cid ?: 0L) > 0L) {
+                video = video.copy(cid = initialHandoff!!.playResult!!.cid)
+            }
+            // Quietly populate quality list in background if feed preview only used HTML5 fallback
+            if (qualityOptions.isEmpty()) {
+                launch {
+                    runCatching {
+                        biliApi.resolveVideoStreams(bvid = video.bvid, cid = video.cid, preferredQn = 80)
+                    }.onSuccess { playRes ->
+                        com.bilipure.music.core.player.SharedVideoHandoffPool.putStreamCache(video.bvid, playRes)
+                        if (video.cid <= 0L && playRes.cid > 0L) video = video.copy(cid = playRes.cid)
+                        qualityOptions = playRes.options
+                        activeQualityIdx = playRes.activeIndex.coerceIn(0, playRes.options.lastIndex)
+                    }
+                }
+            }
+        } else {
+            val cachedPlayRes = com.bilipure.music.core.player.SharedVideoHandoffPool.getStreamCache(video.bvid)
+            val streamRes = if (cachedPlayRes != null && cachedPlayRes.options.isNotEmpty()) {
+                Result.success(cachedPlayRes)
+            } else {
+                runCatching {
+                    biliApi.resolveVideoStreams(bvid = video.bvid, cid = video.cid, preferredQn = 80)
+                }.onSuccess { playRes ->
+                    com.bilipure.music.core.player.SharedVideoHandoffPool.putStreamCache(video.bvid, playRes)
+                }
+            }
+            streamRes.onSuccess { playRes ->
+                if (video.cid <= 0L && playRes.cid > 0L) {
+                    video = video.copy(cid = playRes.cid)
+                }
+                qualityOptions = playRes.options
+                activeQualityIdx = playRes.activeIndex.coerceIn(0, playRes.options.lastIndex)
+                prepareOption(playRes.options[activeQualityIdx], seekPositionMs = 0L)
+            }.onFailure { err ->
+                streamError = err.message ?: "视频地址解析失败"
+                isBuffering = false
+            }
+            isResolving = false
+        }
+
+        // Fetch metadata, comments & related videos AFTER ExoPlayer has already started buffering
         val metaJob = launch {
             runCatching { biliApi.getVideoWatchMeta(video.bvid) }.onSuccess { full ->
                 video = full
@@ -546,30 +783,29 @@ fun LittleTvPlayerScreen(
             }
         }
         val relatedJob = launch {
+            delay(400L)
             runCatching { biliApi.getRelatedVideos(video.bvid) }.onSuccess { rel ->
                 relatedVideos = rel.filterNot { it.bvid == video.bvid }.take(18)
                 val enriched = runCatching { biliApi.enrichVideoAuthors(relatedVideos) }.getOrDefault(relatedVideos)
                 relatedVideos = enriched
             }
         }
-
-        val streamRes = runCatching {
-            biliApi.resolveVideoStreams(bvid = video.bvid, cid = video.cid, preferredQn = 80)
-        }
-        streamRes.onSuccess { playRes ->
-            if (video.cid <= 0L && playRes.cid > 0L) {
-                video = video.copy(cid = playRes.cid)
-            }
-            qualityOptions = playRes.options
-            activeQualityIdx = playRes.activeIndex.coerceIn(0, playRes.options.lastIndex)
-            prepareOption(playRes.options[activeQualityIdx], seekPositionMs = 0L)
-        }.onFailure { err ->
-            streamError = err.message ?: "视频地址解析失败"
-            isBuffering = false
-        }
-        isResolving = false
         metaJob.join()
         relatedJob.join()
+    }
+
+    // Auto-failover watchdog: if ExoPlayer stays stuck buffering at 0ms for > 5.5s on a bad CDN mirror, switch mirror automatically
+    LaunchedEffect(activeOption, mirrorAttemptIdx, isBuffering) {
+        val opt = activeOption ?: return@LaunchedEffect
+        if (!isBuffering || video.isAcFun || video.isYouTube) return@LaunchedEffect
+        delay(5_500L)
+        if (isBuffering && exoPlayer.currentPosition <= 500L) {
+            val totalMirrors = (listOf(opt.videoUrl) + opt.videoBackups).filter { it.isNotBlank() }.distinct().size
+            if (mirrorAttemptIdx + 1 < totalMirrors) {
+                biliHttp.clearCachedFastestCdnHost()
+                prepareOption(opt, seekPositionMs = exoPlayer.currentPosition, mirrorIndex = mirrorAttemptIdx + 1)
+            }
+        }
     }
 
     // Fetch real Bilibili Danmaku as soon as cid is resolved for the active video
@@ -735,20 +971,48 @@ fun LittleTvPlayerScreen(
         }
     }
 
+    // Real monotonic watch-time & deduplicated content-coverage tracker (fixes currentPosition bug!)
+    val watchAccumulator = remember { com.bilipure.music.core.recommendation.WatchTimeAccumulator() }
+    LaunchedEffect(video.bvid) {
+        watchAccumulator.startSession(
+            contentKey = com.bilipure.music.core.recommendation.ContentIdentity.canonicalVideoId(video),
+            durationMs = (video.durationSec * 1000L).coerceAtLeast(0L),
+            initialMediaPosMs = runCatching { exoPlayer.currentPosition }.getOrDefault(0L),
+            isAutoPreview = false,
+        )
+        com.bilipure.music.core.player.PlaybackPreloadCoordinator.setP0PlaybackBusy(true)
+    }
+    LaunchedEffect(isPlaying, isBuffering, isDraggingSlider) {
+        val pos = runCatching { exoPlayer.currentPosition }.getOrDefault(positionMs)
+        watchAccumulator.onPlaybackState(
+            isPlaying = isPlaying,
+            isBuffering = isBuffering,
+            mediaPosMs = pos,
+            speed = runCatching { exoPlayer.playbackParameters.speed }.getOrDefault(1f),
+        )
+        com.bilipure.music.core.player.PlaybackPreloadCoordinator.setP0PlaybackBusy(isBuffering || isDraggingSlider)
+    }
+
     // Progress ticker + auto-hide overlay controls after 3.5s while playing
     LaunchedEffect(exoPlayer) {
         while (isActive) {
             if (!isDraggingSlider) {
                 positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                 val d = exoPlayer.duration
-                if (d > 0L) durationMs = d
+                if (d > 0L) {
+                    durationMs = d
+                    watchAccumulator.updateDuration(d)
+                }
+                watchAccumulator.onHeartbeat(positionMs)
             }
             delay(350L)
         }
     }
 
     // Sync video watch history & exact progress back to Bilibili cloud (/x/v2/history/report)
-    LaunchedEffect(video.bvid, video.aid, video.cid) {
+    // P0 Fix: STRICT platform isolation — NEVER report AcFun or YouTube videos to Bilibili history!
+    LaunchedEffect(video.bvid, video.aid, video.cid, video.sourcePlatform) {
+        if (video.isAcFun || video.isYouTube) return@LaunchedEffect
         val aid = video.aid
         val cid = video.cid
         if (aid <= 0L || cid <= 0L) return@LaunchedEffect
@@ -769,28 +1033,25 @@ fun LittleTvPlayerScreen(
             }
         }
     }
-    DisposableEffect(video.bvid, video.aid, video.cid) {
-        val bvidSnap = video.bvid
-        val titleSnap = video.title
-        val authorMidSnap = video.authorMid
-        val catSnap = video.tname
-        val coverSnap = video.coverUrl
-        val durSecSnap = video.durationSec
+    DisposableEffect(video.bvid, video.aid, video.cid, video.sourcePlatform) {
+        val videoSnap = video
         val aid = video.aid
         val cid = video.cid
         val fallbackDurMs = (video.durationSec * 1000L).coerceAtLeast(0L)
         onDispose {
             val curMs = runCatching { exoPlayer.currentPosition }.getOrDefault(positionMs).coerceAtLeast(0L)
-            aiMusicService.recommendationEngine.recordVideoWatchProgress(
-                bvid = bvidSnap,
-                title = titleSnap,
-                authorMid = authorMidSnap,
-                category = catSnap,
-                coverUrl = coverSnap,
-                durationSec = durSecSnap,
-                watchedMs = curMs,
+            val watchSnap = watchAccumulator.snapshot(curMs)
+            val activeStudioProfile = com.bilipure.music.core.recommendation.RecommendationProfileStore.activeProfile.value
+            aiMusicService.unifiedRecommendationEngine.interestManager.recordVideoWatchFeedback(
+                profile = activeStudioProfile,
+                video = videoSnap,
+                snapshot = watchSnap,
             )
-            if (aid > 0L && cid > 0L) {
+            aiMusicService.unifiedRecommendationEngine.dedupManager.markVideoDispatched(videoSnap)
+            com.bilipure.music.core.player.PlaybackPreloadCoordinator.setP0PlaybackBusy(false)
+
+            // STRICT isolation: only Bilibili videos report to Bilibili cloud history!
+            if (!videoSnap.isAcFun && !videoSnap.isYouTube && aid > 0L && cid > 0L) {
                 val durMs = runCatching { exoPlayer.duration }.getOrDefault(durationMs).takeIf { it > 0L } ?: fallbackDurMs
                 val finalSec = if (durMs > 5_000L && curMs >= durMs - 2_000L) {
                     -1
@@ -818,15 +1079,351 @@ fun LittleTvPlayerScreen(
 
     val latestPlaybackSpeed by rememberUpdatedState(playbackSpeed)
     val latestIsLandscape by rememberUpdatedState(isLandscape)
-    val latestHasLandscapeDrawer by rememberUpdatedState(showDanmakuSheet || showAspectSheet || showQualitySheet)
+    val latestHasLandscapeDrawer by rememberUpdatedState(showDanmakuSheet || showAspectSheet || showQualitySheet || showCommentsSheet || showAiSheet)
     val latestDurationMs by rememberUpdatedState(durationMs)
+    val density = LocalDensity.current
+    val landscapeSwitchThresholdPx = remember(density) { with(density) { 96.dp.toPx() } }
+
+    // Landscape screen-lock, brightness capsule, and volume capsule state
+    var isLandscapeLocked by remember { mutableStateOf(false) }
+    val latestIsLandscapeLocked by rememberUpdatedState(isLandscapeLocked)
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    var brightnessFraction by remember {
+        val current = hostActivity?.window?.attributes?.screenBrightness ?: -1f
+        mutableFloatStateOf(if (current in 0.05f..1f) current else 0.55f)
+    }
+    var volumeFraction by remember {
+        val maxV = (audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC) ?: 15).coerceAtLeast(1)
+        val curV = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: (maxV / 2)
+        mutableFloatStateOf((curV.toFloat() / maxV.toFloat()).coerceIn(0f, 1f))
+    }
+    var showBrightnessCapsule by remember { mutableStateOf(false) }
+    var showVolumeCapsule by remember { mutableStateOf(false) }
+    var capsuleInteractSeq by remember { mutableIntStateOf(0) }
+
+    fun applyScreenBrightness(fraction: Float) {
+        val clamped = fraction.coerceIn(0.05f, 1f)
+        brightnessFraction = clamped
+        hostActivity?.window?.let { win ->
+            val lp = win.attributes
+            lp.screenBrightness = clamped
+            win.attributes = lp
+        }
+        capsuleInteractSeq++
+    }
+
+    fun applyMediaVolume(fraction: Float) {
+        val clamped = fraction.coerceIn(0f, 1f)
+        volumeFraction = clamped
+        audioManager?.let { am ->
+            val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+            val targetV = kotlin.math.round(clamped * maxV).toInt().coerceIn(0, maxV)
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetV, 0)
+        }
+        capsuleInteractSeq++
+    }
+
+    LaunchedEffect(showBrightnessCapsule, showVolumeCapsule, capsuleInteractSeq) {
+        if (showBrightnessCapsule || showVolumeCapsule) {
+            delay(2_600L)
+            showBrightnessCapsule = false
+            showVolumeCapsule = false
+        }
+    }
+    LaunchedEffect(isLandscape) {
+        if (!isLandscape) {
+            isLandscapeLocked = false
+            showBrightnessCapsule = false
+            showVolumeCapsule = false
+        }
+    }
+
     var isGestureSeeking by remember { mutableStateOf(false) }
     var gestureSeekStartMs by remember { mutableLongStateOf(0L) }
     var gestureSeekTargetMs by remember { mutableLongStateOf(0L) }
     var gestureSeekAccumPx by remember { mutableFloatStateOf(0f) }
 
+    // Landscape quick-switch state:
+    // - Swipe up / down: next recommended video / previous watched video
+    // - Swipe right: other similar uploads by the same UP uploader
+    val landscapeWatchHistory = remember { mutableStateListOf<BiliVideoItem>() }
+    val landscapeVisitedBvids = remember { mutableSetOf<String>() }
+    var authorSimilarVideos by remember { mutableStateOf<List<BiliVideoItem>>(emptyList()) }
+    var isLoadingAuthorVideos by remember { mutableStateOf(false) }
+    var isLandscapeVerticalSwiping by remember { mutableStateOf(false) }
+    var landscapeVerticalDragPx by remember { mutableFloatStateOf(0f) }
+    var isLandscapeRightSwiping by remember { mutableStateOf(false) }
+    var landscapeRightSwipePx by remember { mutableFloatStateOf(0f) }
+    var horizontalDragMode by remember { mutableIntStateOf(0) } // 0 = undecided, 1 = seek, 2 = right UP swipe
+
+    // Smooth finger-tracked & spring-driven slide transition for landscape video switching
+    val landscapeSlideY = remember { Animatable(0f) }
+    val landscapeSlideX = remember { Animatable(0f) }
+    val landscapeSlideAlpha = remember { Animatable(1f) }
+    var landscapeSlideAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var landscapeIncomingVideo by remember { mutableStateOf<BiliVideoItem?>(null) }
+    val landscapeSlideOutDistanceY = remember(density, configuration.screenHeightDp) {
+        with(density) { configuration.screenHeightDp.coerceAtLeast(320).dp.toPx() }
+    }
+    val landscapeSlideOutDistanceX = remember(density) { with(density) { 280.dp.toPx() } }
+
+    LaunchedEffect(isLandscape) {
+        if (!isLandscape) {
+            landscapeSlideAnimJob?.cancel()
+            landscapeSlideY.snapTo(0f)
+            landscapeSlideX.snapTo(0f)
+            landscapeSlideAlpha.snapTo(1f)
+            landscapeIncomingVideo = null
+        }
+    }
+
+    fun animateLandscapeVerticalTransition(isSwipeUp: Boolean, onSwitchNow: () -> Unit) {
+        landscapeSlideAnimJob?.cancel()
+        landscapeSlideAnimJob = scope.launch {
+            val exitY = if (isSwipeUp) -landscapeSlideOutDistanceY else landscapeSlideOutDistanceY
+            // Smoothly finish sliding outgoing video out (shrinking/fading) while incoming card grows/brightens to 100% fullscreen!
+            landscapeSlideY.animateTo(
+                targetValue = exitY,
+                animationSpec = tween(durationMillis = 230, easing = FastOutSlowInEasing),
+            )
+            onSwitchNow()
+            landscapeSlideY.snapTo(0f)
+            landscapeSlideAlpha.snapTo(1f)
+            landscapeIncomingVideo = null
+        }
+    }
+
+    fun animateLandscapeRightTransition(onSwitchNow: () -> Unit) {
+        landscapeSlideAnimJob?.cancel()
+        landscapeSlideAnimJob = scope.launch {
+            val alphaOutJob = launch {
+                landscapeSlideAlpha.animateTo(0.08f, tween(durationMillis = 150, easing = FastOutLinearInEasing))
+            }
+            landscapeSlideX.animateTo(landscapeSlideOutDistanceX, tween(durationMillis = 165, easing = FastOutLinearInEasing))
+            alphaOutJob.join()
+            onSwitchNow()
+            landscapeSlideX.snapTo(-landscapeSlideOutDistanceX * 0.82f)
+            val alphaInJob = launch {
+                landscapeSlideAlpha.animateTo(1f, tween(durationMillis = 250))
+            }
+            landscapeSlideX.animateTo(
+                targetValue = 0f,
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
+            )
+            alphaInJob.join()
+        }
+    }
+
+    fun springBackLandscapeSlide() {
+        landscapeSlideAnimJob?.cancel()
+        landscapeSlideAnimJob = scope.launch {
+            launch {
+                landscapeSlideY.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                )
+            }
+            launch {
+                landscapeSlideX.animateTo(
+                    targetValue = 0f,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                )
+            }
+            landscapeSlideAlpha.animateTo(1f, tween(durationMillis = 180))
+            landscapeIncomingVideo = null
+        }
+    }
+
+    LaunchedEffect(video.bvid) {
+        if (video.bvid.isNotBlank()) {
+            landscapeVisitedBvids.add(video.bvid)
+        }
+        authorSimilarVideos = emptyList()
+    }
+
+    // Lazily prefetch same-UP similar videos whenever watching in landscape (delayed so stream startup stays P0)
+    LaunchedEffect(video.bvid, video.authorMid, video.authorName, video.tname, isLandscape) {
+        if (!isLandscape || video.isAcFun || video.isYouTube) return@LaunchedEffect
+        if (video.authorMid <= 0L && video.authorName.isBlank()) return@LaunchedEffect
+        delay(650L)
+        isLoadingAuthorVideos = true
+        val fetched = runCatching {
+            biliApi.getAuthorSimilarVideos(
+                mid = video.authorMid,
+                authorName = video.authorName,
+                authorAvatar = video.authorAvatar,
+                currentBvid = video.bvid,
+                currentTitle = video.title,
+                currentTname = video.tname,
+                relatedHint = relatedVideos,
+            )
+        }.getOrDefault(emptyList())
+        authorSimilarVideos = fetched
+        isLoadingAuthorVideos = false
+    }
+
+    fun pickNextRecommendedVideo(): BiliVideoItem? {
+        val currentBv = video.bvid
+        val dedup = aiMusicService.unifiedRecommendationEngine.dedupManager
+        val activeProfile = com.bilipure.music.core.recommendation.RecommendationProfileStore.activeProfile.value
+        val excKws = activeProfile.excludeKeywords.map { it.lowercase() }.toSet()
+        // P0 Fix: NEVER silently fall back to already-watched / disliked videos when candidates are exhausted!
+        return relatedVideos.firstOrNull { cand ->
+            cand.bvid != currentBv &&
+                cand.bvid !in landscapeVisitedBvids &&
+                !dedup.isVideoBlocked(cand, extraExcludeKeywords = excKws).first
+        }
+    }
+
+    fun pickNextAuthorSimilarVideo(): BiliVideoItem? {
+        val currentBv = video.bvid
+        val dedup = aiMusicService.unifiedRecommendationEngine.dedupManager
+        val pool = authorSimilarVideos.ifEmpty {
+            relatedVideos.filter { rel ->
+                rel.bvid != currentBv && (
+                    (video.authorMid > 0L && rel.authorMid == video.authorMid) ||
+                        (video.authorName.isNotBlank() && rel.authorName.equals(video.authorName, ignoreCase = true))
+                    )
+            }
+        }
+        return pool.firstOrNull { cand ->
+            cand.bvid != currentBv &&
+                cand.bvid !in landscapeVisitedBvids &&
+                !dedup.isVideoBlocked(cand).first
+        }
+    }
+
+    fun switchToLandscapeVideo(target: BiliVideoItem, pushCurrentToHistory: Boolean, toastPrefix: String) {
+        val currentPlayRes = com.bilipure.music.core.player.SharedVideoHandoffPool.getStreamCache(video.bvid)
+        if (pushCurrentToHistory && video.bvid.isNotBlank()) {
+            if (landscapeWatchHistory.lastOrNull()?.bvid != video.bvid) {
+                landscapeWatchHistory.add(video)
+                if (landscapeWatchHistory.size > 30) {
+                    landscapeWatchHistory.removeAt(0)
+                }
+            }
+        }
+        // Try 0ms instant swap with pre-buffered adjacent ExoPlayer slot!
+        val swapped = preloadPool.trySwapTo(
+            targetBvid = target.bvid,
+            currentBvid = video.bvid,
+            currentPlayResult = currentPlayRes,
+            currentActiveIndex = activeQualityIdx,
+        )
+        if (swapped != null) {
+            pendingHandoffBvid = target.bvid
+            exoPlayer = swapped.player
+            val opts = swapped.playResult?.options.orEmpty()
+            qualityOptions = opts
+            activeQualityIdx = if (opts.isNotEmpty()) swapped.activeIndex.coerceIn(0, opts.lastIndex) else 0
+            activeOption = opts.getOrNull(activeQualityIdx)
+            isResolving = false
+            isBuffering = swapped.player.playbackState == Player.STATE_BUFFERING
+            isPlaying = swapped.player.isPlaying
+        }
+        landscapeVisitedBvids.add(video.bvid)
+        landscapeVisitedBvids.add(target.bvid)
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        video = target
+        if (toastPrefix.isNotBlank()) {
+            Toast.makeText(context, "$toastPrefix：${target.title}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun triggerLandscapeVerticalSwitch(isSwipeUp: Boolean) {
+        if (!isSwipeUp && landscapeWatchHistory.isNotEmpty()) {
+            val prev = landscapeWatchHistory.removeAt(landscapeWatchHistory.lastIndex)
+            switchToLandscapeVideo(prev, pushCurrentToHistory = false, toastPrefix = "")
+            return
+        }
+        val next = pickNextRecommendedVideo()
+        if (next != null) {
+            switchToLandscapeVideo(
+                target = next,
+                pushCurrentToHistory = true,
+                toastPrefix = "",
+            )
+        } else {
+            val curBv = video.bvid
+            val dedup = aiMusicService.unifiedRecommendationEngine.dedupManager
+            scope.launch {
+                val fetched = runCatching {
+                    val rel = biliApi.getRelatedVideos(curBv).filterNot { it.bvid == curBv }
+                    val unseenRel = rel.filter { it.bvid !in landscapeVisitedBvids && !dedup.isVideoBlocked(it).first }
+                    if (unseenRel.isNotEmpty()) {
+                        unseenRel
+                    } else {
+                        val page = aiMusicService.unifiedRecommendationEngine.nextCursor("landscape:fallback", 20)
+                        biliApi.getVideoHomeFeed(page = page)
+                            .filter { it.bvid != curBv && it.bvid !in landscapeVisitedBvids && !dedup.isVideoBlocked(it).first }
+                    }
+                }.getOrDefault(emptyList())
+                if (fetched.isNotEmpty()) {
+                    relatedVideos = fetched
+                    switchToLandscapeVideo(
+                        target = fetched.first(),
+                        pushCurrentToHistory = true,
+                        toastPrefix = "",
+                    )
+                } else {
+                    Toast.makeText(context, "暂时没有更多全新推荐视频", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun triggerLandscapeRightUpSwitch() {
+        val candidate = pickNextAuthorSimilarVideo()
+        if (candidate != null) {
+            val upLabel = video.authorName.ifBlank { "该 UP 主" }
+            switchToLandscapeVideo(
+                target = candidate,
+                pushCurrentToHistory = true,
+                toastPrefix = "切换 $upLabel 同类稿件",
+            )
+            return
+        }
+        val snapVideo = video
+        val snapRelated = relatedVideos
+        scope.launch {
+            isLoadingAuthorVideos = true
+            val fetched = runCatching {
+                biliApi.getAuthorSimilarVideos(
+                    mid = snapVideo.authorMid,
+                    authorName = snapVideo.authorName,
+                    authorAvatar = snapVideo.authorAvatar,
+                    currentBvid = snapVideo.bvid,
+                    currentTitle = snapVideo.title,
+                    currentTname = snapVideo.tname,
+                    relatedHint = snapRelated,
+                )
+            }.getOrDefault(emptyList())
+            isLoadingAuthorVideos = false
+            if (fetched.isNotEmpty()) {
+                authorSimilarVideos = fetched
+                val nextUp = fetched.firstOrNull { it.bvid !in landscapeVisitedBvids && it.bvid != snapVideo.bvid }
+                    ?: fetched.firstOrNull { it.bvid != snapVideo.bvid }
+                if (nextUp != null) {
+                    val upLabel = snapVideo.authorName.ifBlank { "该 UP 主" }
+                    switchToLandscapeVideo(
+                        target = nextUp,
+                        pushCurrentToHistory = true,
+                        toastPrefix = "切换 $upLabel 同类稿件",
+                    )
+                    return@launch
+                }
+            }
+            Toast.makeText(context, "暂未找到该 UP 主的其他同类稿件", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val latestTriggerVerticalSwitch by rememberUpdatedState(::triggerLandscapeVerticalSwitch)
+    val latestTriggerRightUpSwitch by rememberUpdatedState(::triggerLandscapeRightUpSwitch)
+
     BackHandler {
         when {
+            showCommentsSheet -> showCommentsSheet = false
+            showAiSheet -> showAiSheet = false
             showDanmakuSheet -> showDanmakuSheet = false
             showAspectSheet -> showAspectSheet = false
             showQualitySheet -> showQualitySheet = false
@@ -836,17 +1433,29 @@ fun LittleTvPlayerScreen(
     }
 
     val currentQualityLabel = qualityOptions.getOrNull(activeQualityIdx)?.label ?: "1080P"
+    val showLandscapeSplitPanel = isLandscape && (showCommentsSheet || showAiSheet)
+    val landscapeSplitPanelWidth by animateDpAsState(
+        targetValue = if (showLandscapeSplitPanel) 356.dp else 0.dp,
+        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        label = "landscapeSplitPanelWidth",
+    )
 
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black),
+    ) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .padding(end = if (isLandscape) landscapeSplitPanelWidth else 0.dp)
             .background(Color.Black),
     ) {
         // 1. Top Native 16:9 (or Fullscreen Landscape) Video Player with True Aspect-Ratio Engine + Danmaku
         Box(
             modifier = Modifier
                 .then(
-                    if (isLandscape) {
+                    if (showFullscreenMode) {
                         Modifier.fillMaxSize()
                     } else {
                         Modifier
@@ -874,12 +1483,16 @@ fun LittleTvPlayerScreen(
                                 showDanmakuSheet = false
                                 showAspectSheet = false
                                 showQualitySheet = false
+                                showCommentsSheet = false
+                                showAiSheet = false
                             } else {
                                 showControls = !showControls
                             }
                         },
                         onDoubleTap = {
-                            if (latestIsLandscape && latestHasLandscapeDrawer) {
+                            if (latestIsLandscape && latestIsLandscapeLocked) {
+                                showControls = !showControls
+                            } else if (latestIsLandscape && latestHasLandscapeDrawer) {
                                 showDanmakuSheet = false
                                 showAspectSheet = false
                                 showQualitySheet = false
@@ -896,7 +1509,7 @@ fun LittleTvPlayerScreen(
                             }
                         },
                         onLongPress = {
-                            if (!(latestIsLandscape && latestHasLandscapeDrawer)) {
+                            if (!(latestIsLandscape && (latestHasLandscapeDrawer || latestIsLandscapeLocked))) {
                                 if (!exoPlayer.isPlaying && exoPlayer.playbackState == Player.STATE_READY) {
                                     exoPlayer.play()
                                 }
@@ -908,46 +1521,201 @@ fun LittleTvPlayerScreen(
                     )
                 }
                 .pointerInput(exoPlayer) {
-                    detectHorizontalDragGestures(
+                    detectVerticalDragGestures(
                         onDragStart = {
-                            val totalDur = exoPlayer.duration.takeIf { it > 0L } ?: latestDurationMs
-                            if (!isLongPressBoosting && !(latestIsLandscape && latestHasLandscapeDrawer) && totalDur > 0L) {
-                                isGestureSeeking = true
-                                val start = exoPlayer.currentPosition.coerceIn(0L, totalDur)
-                                gestureSeekStartMs = start
-                                gestureSeekTargetMs = start
-                                gestureSeekAccumPx = 0f
+                            if (latestIsLandscape && !latestIsLandscapeLocked && !latestHasLandscapeDrawer && !isLongPressBoosting && !isGestureSeeking && !isLandscapeRightSwiping) {
+                                landscapeSlideAnimJob?.cancel()
+                                isLandscapeVerticalSwiping = true
+                                landscapeVerticalDragPx = 0f
+                                landscapeIncomingVideo = null
                             }
                         },
-                        onHorizontalDrag = { change, dragAmount ->
-                            if (!isGestureSeeking) return@detectHorizontalDragGestures
-                            val totalDur = exoPlayer.duration.takeIf { it > 0L } ?: latestDurationMs
-                            if (totalDur <= 0L) return@detectHorizontalDragGestures
+                        onVerticalDrag = { change, dragAmount ->
+                            if (!isLandscapeVerticalSwiping) return@detectVerticalDragGestures
                             change.consume()
-                            gestureSeekAccumPx += dragAmount
-                            val widthPx = size.width.toFloat().coerceAtLeast(300f)
-                            val fullSwipeMs = totalDur.coerceAtMost(120_000L).coerceAtLeast(30_000L)
-                            val deltaMs = ((gestureSeekAccumPx / widthPx) * fullSwipeMs).toLong()
-                            gestureSeekTargetMs = (gestureSeekStartMs + deltaMs).coerceIn(0L, totalDur)
+                            landscapeVerticalDragPx += dragAmount
+                            val isGoingUp = landscapeVerticalDragPx < 0f
+                            val previewTarget = if (isGoingUp) {
+                                pickNextRecommendedVideo()
+                            } else {
+                                landscapeWatchHistory.lastOrNull() ?: pickNextRecommendedVideo()
+                            }
+                            if (previewTarget != null) {
+                                landscapeIncomingVideo = previewTarget
+                            }
+                            val trackedY = (landscapeVerticalDragPx * 0.92f).coerceIn(
+                                -landscapeSlideOutDistanceY * 0.96f,
+                                landscapeSlideOutDistanceY * 0.96f,
+                            )
+                            scope.launch {
+                                landscapeSlideY.snapTo(trackedY)
+                            }
                         },
                         onDragEnd = {
-                            if (isGestureSeeking) {
-                                exoPlayer.seekTo(gestureSeekTargetMs)
-                                positionMs = gestureSeekTargetMs
-                                isGestureSeeking = false
+                            if (isLandscapeVerticalSwiping) {
+                                val deltaY = landscapeVerticalDragPx
+                                isLandscapeVerticalSwiping = false
+                                landscapeVerticalDragPx = 0f
+                                if (kotlin.math.abs(deltaY) >= landscapeSwitchThresholdPx) {
+                                    val isSwipeUp = deltaY < 0f
+                                    animateLandscapeVerticalTransition(isSwipeUp) {
+                                        latestTriggerVerticalSwitch(isSwipeUp)
+                                    }
+                                } else {
+                                    springBackLandscapeSlide()
+                                }
                             }
                         },
                         onDragCancel = {
+                            isLandscapeVerticalSwiping = false
+                            landscapeVerticalDragPx = 0f
+                            springBackLandscapeSlide()
+                        },
+                    )
+                }
+                .pointerInput(exoPlayer) {
+                    detectHorizontalDragGestures(
+                        onDragStart = {
+                            horizontalDragMode = 0
+                            gestureSeekAccumPx = 0f
+                            landscapeRightSwipePx = 0f
+                            if (!latestIsLandscape) {
+                                val totalDur = exoPlayer.duration.takeIf { it > 0L } ?: latestDurationMs
+                                if (!isLongPressBoosting && totalDur > 0L) {
+                                    horizontalDragMode = 1
+                                    isGestureSeeking = true
+                                    val start = exoPlayer.currentPosition.coerceIn(0L, totalDur)
+                                    gestureSeekStartMs = start
+                                    gestureSeekTargetMs = start
+                                }
+                            }
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            if (isLongPressBoosting || (latestIsLandscape && (latestHasLandscapeDrawer || latestIsLandscapeLocked)) || isLandscapeVerticalSwiping) {
+                                return@detectHorizontalDragGestures
+                            }
+                            if (horizontalDragMode == 0 && latestIsLandscape) {
+                                if (dragAmount > 1.5f) {
+                                    horizontalDragMode = 2
+                                    isLandscapeRightSwiping = true
+                                    landscapeRightSwipePx = 0f
+                                } else if (dragAmount < -1.5f) {
+                                    val totalDur = exoPlayer.duration.takeIf { it > 0L } ?: latestDurationMs
+                                    if (totalDur > 0L) {
+                                        horizontalDragMode = 1
+                                        isGestureSeeking = true
+                                        val start = exoPlayer.currentPosition.coerceIn(0L, totalDur)
+                                        gestureSeekStartMs = start
+                                        gestureSeekTargetMs = start
+                                        gestureSeekAccumPx = 0f
+                                    }
+                                }
+                            }
+                            when (horizontalDragMode) {
+                                1 -> {
+                                    if (!isGestureSeeking) return@detectHorizontalDragGestures
+                                    val totalDur = exoPlayer.duration.takeIf { it > 0L } ?: latestDurationMs
+                                    if (totalDur <= 0L) return@detectHorizontalDragGestures
+                                    change.consume()
+                                    gestureSeekAccumPx += dragAmount
+                                    val widthPx = size.width.toFloat().coerceAtLeast(300f)
+                                    val fullSwipeMs = totalDur.coerceAtMost(120_000L).coerceAtLeast(30_000L)
+                                    val deltaMs = ((gestureSeekAccumPx / widthPx) * fullSwipeMs).toLong()
+                                    gestureSeekTargetMs = (gestureSeekStartMs + deltaMs).coerceIn(0L, totalDur)
+                                }
+                                2 -> {
+                                    change.consume()
+                                    landscapeRightSwipePx = (landscapeRightSwipePx + dragAmount).coerceAtLeast(0f)
+                                    val trackedX = (landscapeRightSwipePx * 0.62f).coerceIn(0f, landscapeSlideOutDistanceX * 0.85f)
+                                    val trackedAlpha = (1f - (landscapeRightSwipePx / landscapeSwitchThresholdPx) * 0.24f)
+                                        .coerceIn(0.68f, 1f)
+                                    scope.launch {
+                                        landscapeSlideX.snapTo(trackedX)
+                                        landscapeSlideAlpha.snapTo(trackedAlpha)
+                                    }
+                                }
+                            }
+                        },
+                        onDragEnd = {
+                            when (horizontalDragMode) {
+                                1 -> {
+                                    if (isGestureSeeking) {
+                                        exoPlayer.seekTo(gestureSeekTargetMs)
+                                        positionMs = gestureSeekTargetMs
+                                        isGestureSeeking = false
+                                    }
+                                }
+                                2 -> {
+                                    val dragX = landscapeRightSwipePx
+                                    isLandscapeRightSwiping = false
+                                    landscapeRightSwipePx = 0f
+                                    if (dragX >= landscapeSwitchThresholdPx) {
+                                        animateLandscapeRightTransition {
+                                            latestTriggerRightUpSwitch()
+                                        }
+                                    } else {
+                                        springBackLandscapeSlide()
+                                    }
+                                }
+                            }
+                            horizontalDragMode = 0
+                        },
+                        onDragCancel = {
                             isGestureSeeking = false
+                            val wasRightSwiping = isLandscapeRightSwiping
+                            isLandscapeRightSwiping = false
+                            landscapeRightSwipePx = 0f
+                            horizontalDragMode = 0
+                            if (wasRightSwiping) springBackLandscapeSlide()
                         },
                     )
                 },
             contentAlignment = Alignment.Center,
         ) {
-            // True aspect-ratio TextureView container (respects clipToBounds for CROP, never flattens/stretches in FIT!)
+            // True aspect-ratio TextureView container (shrinks, fades & darkens around edges as you swipe vertically!)
+            val verticalProgress = if (isLandscape && landscapeSlideOutDistanceY > 1f) {
+                (kotlin.math.abs(landscapeSlideY.value) / landscapeSlideOutDistanceY).coerceIn(0f, 1f)
+            } else 0f
+            val horizontalProgress = if (isLandscape && landscapeSlideOutDistanceX > 1f) {
+                (kotlin.math.abs(landscapeSlideX.value) / landscapeSlideOutDistanceX).coerceIn(0f, 1f)
+            } else 0f
+            val outgoingScale = if (isLandscape) {
+                1f - (0.15f * verticalProgress) - (0.06f * horizontalProgress)
+            } else 1f
+            val outgoingAlpha = if (isLandscape) {
+                ((1f - 0.58f * verticalProgress) * landscapeSlideAlpha.value).coerceIn(0.18f, 1f)
+            } else 1f
+            val outgoingCornerDp = (verticalProgress * 22f).dp
+
+            // Subtle dark ambient vignette around the shrinking outgoing video
+            if (isLandscape && verticalProgress > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color.Black.copy(alpha = 0.20f * verticalProgress),
+                                    Color.Black.copy(alpha = 0.78f * verticalProgress),
+                                ),
+                            )
+                        ),
+                )
+            }
+
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        if (isLandscape) {
+                            translationY = landscapeSlideY.value
+                            translationX = landscapeSlideX.value
+                            scaleX = outgoingScale
+                            scaleY = outgoingScale
+                            alpha = outgoingAlpha
+                        }
+                    }
+                    .clip(RoundedCornerShape(outgoingCornerDp))
                     .clipToBounds(),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1007,7 +1775,32 @@ fun LittleTvPlayerScreen(
                 isPlaying = isPlaying,
                 config = danmakuConfig,
                 isLandscape = isLandscape,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (isLandscape) {
+                            translationY = landscapeSlideY.value
+                            translationX = landscapeSlideX.value
+                            scaleX = outgoingScale
+                            scaleY = outgoingScale
+                            alpha = outgoingAlpha
+                        }
+                    },
+            )
+
+            // Incoming Next/Previous Video Card peeking in during vertical swipe:
+            // Uses the shared dual-direction pre-buffered ExoPlayer pool (`nextSlot` for UP, `prevSlot` for DOWN)
+            // so both live drag preview AND post-swipe playback are 0ms instant with zero duplicate downloads!
+            LandscapeIncomingVideoPreviewHost(
+                isLandscape = isLandscape,
+                nextTarget = pickNextRecommendedVideo(),
+                prevTarget = landscapeWatchHistory.lastOrNull(),
+                incomingCardVideo = landscapeIncomingVideo,
+                verticalProgress = verticalProgress,
+                slideY = landscapeSlideY.value,
+                slideOutDistanceY = landscapeSlideOutDistanceY,
+                biliApi = biliApi,
+                preloadPool = preloadPool,
             )
 
             // Long-Press 3.0x Speed Indicator Pill (top center, Bilibili style!)
@@ -1102,6 +1895,83 @@ fun LittleTvPlayerScreen(
                 }
             }
 
+            // Landscape Right-Swipe Same-UP Similar Video Preview HUD
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isLandscape && isLandscapeRightSwiping && landscapeRightSwipePx > 18f,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 28.dp),
+            ) {
+                val progress = (landscapeRightSwipePx / landscapeSwitchThresholdPx).coerceIn(0f, 1f)
+                val ready = progress >= 1f
+                val previewUp = pickNextAuthorSimilarVideo()
+                val upName = video.authorName.ifBlank { "该 UP 主" }
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xD9151026))
+                        .border(
+                            width = 1.dp,
+                            color = if (ready) Color(0xFFC084FC) else Color(0x55A78BFA),
+                            shape = RoundedCornerShape(16.dp),
+                        )
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                            contentDescription = null,
+                            tint = if (ready) Color(0xFFD8B4FE) else Color(0xFFA855F7),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = if (ready) "松手看「$upName」同类稿件" else "右滑看「$upName」同类稿件",
+                            color = Color(0xFFF5F0FF),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = when {
+                            previewUp != null -> buildString {
+                                if (previewUp.tname.isNotBlank()) append("[${previewUp.tname}] ")
+                                append(previewUp.title)
+                            }
+                            isLoadingAuthorVideos -> "正在匹配该 UP 主的同类视频…"
+                            else -> "松手后立即加载该 UP 主同类稿件"
+                        },
+                        color = Color(0xFFC4B8DC),
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(240.dp),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(160.dp)
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.22f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(progress)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(50))
+                                .background(if (ready) Color(0xFFD8B4FE) else Color(0xFFA855F7)),
+                        )
+                    }
+                }
+            }
+
             // Double-Tap Play / Pause Center Flash Feedback
             androidx.compose.animation.AnimatedVisibility(
                 visible = doubleTapFlashIsPlay != null && !showControls,
@@ -1166,6 +2036,161 @@ fun LittleTvPlayerScreen(
             }
 
             // Interactive Video Controls Overlay
+            if (isLandscape) {
+                LandscapePlayerControlsOverlay(
+                    video = video,
+                    showControls = showControls,
+                    isLandscapeLocked = isLandscapeLocked,
+                    showBrightnessCapsule = showBrightnessCapsule,
+                    showVolumeCapsule = showVolumeCapsule,
+                    brightnessFraction = brightnessFraction,
+                    volumeFraction = volumeFraction,
+                    isPlaying = isPlaying,
+                    isFollowing = isFollowing,
+                    isLiking = isLiking,
+                    totalComments = totalComments,
+                    danmakuEnabled = danmakuConfig.enabled,
+                    playbackSpeed = playbackSpeed,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    isDraggingSlider = isDraggingSlider,
+                    sliderDragFraction = sliderDragFraction,
+                    isGestureSeeking = isGestureSeeking,
+                    gestureSeekTargetMs = gestureSeekTargetMs,
+                    onExitLandscape = {
+                        hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    },
+                    onUnlockScreen = { isLandscapeLocked = false },
+                    onLockScreen = {
+                        showBrightnessCapsule = false
+                        showVolumeCapsule = false
+                        isLandscapeLocked = true
+                        Toast.makeText(context, "屏幕已锁定", Toast.LENGTH_SHORT).show()
+                    },
+                    onOpenBrightnessCapsule = {
+                        showVolumeCapsule = false
+                        showBrightnessCapsule = true
+                        capsuleInteractSeq++
+                    },
+                    onOpenVolumeCapsule = {
+                        showBrightnessCapsule = false
+                        audioManager?.let { am ->
+                            val maxV = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                            val curV = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            volumeFraction = (curV.toFloat() / maxV.toFloat()).coerceIn(0f, 1f)
+                        }
+                        showVolumeCapsule = true
+                        capsuleInteractSeq++
+                    },
+                    onBrightnessChange = { applyScreenBrightness(it) },
+                    onVolumeChange = { applyMediaVolume(it) },
+                    onTogglePlayPause = {
+                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                    },
+                    onShareVideo = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(
+                                Intent.EXTRA_TEXT,
+                                "${video.title}\nhttps://www.bilibili.com/video/${video.bvid}",
+                            )
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(shareIntent, "转发视频"))
+                        }
+                    },
+                    onToggleFollow = {
+                        if (!isFollowing && video.authorMid > 0L) {
+                            val next = !video.isAuthorFollowed
+                            video = video.copy(isAuthorFollowed = next)
+                            isFollowing = true
+                            scope.launch {
+                                biliApi.toggleFollowUser(video.authorMid, next)
+                                    .onSuccess {
+                                        Toast.makeText(
+                                            context,
+                                            if (next) "已关注 ${video.authorName}" else "已取消关注",
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                    .onFailure { err ->
+                                        video = video.copy(isAuthorFollowed = !next)
+                                        Toast.makeText(context, err.message ?: "操作失败", Toast.LENGTH_SHORT).show()
+                                    }
+                                isFollowing = false
+                            }
+                        }
+                    },
+                    onToggleLike = {
+                        if (!isLiking) {
+                            val prev = video
+                            val nextLiked = !prev.isLiked
+                            video = prev.copy(
+                                isLiked = nextLiked,
+                                likeCount = (prev.likeCount + if (nextLiked) 1L else -1L).coerceAtLeast(0L),
+                            )
+                            isLiking = true
+                            scope.launch {
+                                biliApi.toggleVideoLike(prev.bvid, nextLiked)
+                                    .onFailure { err ->
+                                        video = prev
+                                        Toast.makeText(context, err.message ?: "点赞失败", Toast.LENGTH_SHORT).show()
+                                    }
+                                isLiking = false
+                            }
+                        }
+                    },
+                    onOpenComments = {
+                        showAiSheet = false
+                        showDanmakuSheet = false
+                        showAspectSheet = false
+                        showQualitySheet = false
+                        showControls = false
+                        showCommentsSheet = true
+                    },
+                    onOpenFavorite = { showFavFolderSheet = true },
+                    onOpenAiAnalysis = {
+                        showCommentsSheet = false
+                        showDanmakuSheet = false
+                        showAspectSheet = false
+                        showQualitySheet = false
+                        showControls = false
+                        showAiSheet = true
+                    },
+                    onToggleDanmaku = {
+                        val nextEnabled = !danmakuConfig.enabled
+                        preferences.updateDanmakuConfig(danmakuConfig.copy(enabled = nextEnabled))
+                        Toast.makeText(
+                            context,
+                            if (nextEnabled) "弹幕已开启" else "弹幕已关闭",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    },
+                    onOpenDanmakuSettings = {
+                        showAspectSheet = false
+                        showQualitySheet = false
+                        showDanmakuSheet = true
+                        showControls = false
+                    },
+                    onCycleSpeed = {
+                        val speeds = listOf(1.0f, 1.25f, 1.5f, 2.0f, 0.75f)
+                        val next = speeds[(speeds.indexOf(playbackSpeed) + 1) % speeds.size]
+                        playbackSpeed = next
+                        exoPlayer.playbackParameters = PlaybackParameters(next)
+                    },
+                    onOpenMore = { showMoreSheet = true },
+                    onSliderChange = { frac ->
+                        isDraggingSlider = true
+                        sliderDragFraction = frac
+                    },
+                    onSliderFinished = {
+                        val target = (sliderDragFraction * durationMs).toLong().coerceAtLeast(0L)
+                        exoPlayer.seekTo(target)
+                        positionMs = target
+                        isDraggingSlider = false
+                    },
+                )
+            } else {
             androidx.compose.animation.AnimatedVisibility(
                 visible = showControls,
                 enter = fadeIn(),
@@ -1513,19 +2538,21 @@ fun LittleTvPlayerScreen(
                                     )
                                 }
                             },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(28.dp),
-                        )
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(28.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            // Landscape Translucent Right-Side Drawers (Bilibili Mobile Style — live preview while adjusting!)
+            // Landscape Translucent Right-Side Drawers (unified 260ms enter / 210ms exit via BiliPureMotion!)
+            val reducedMotionDrawers = com.bilipure.music.ui.theme.LocalReducedMotion.current
             androidx.compose.animation.AnimatedVisibility(
                 visible = isLandscape && showDanmakuSheet,
-                enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
-                exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+                enter = com.bilipure.music.ui.theme.BiliPureMotion.rightDrawerEnter(reducedMotionDrawers),
+                exit = com.bilipure.music.ui.theme.BiliPureMotion.rightDrawerExit(reducedMotionDrawers),
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
@@ -1553,8 +2580,8 @@ fun LittleTvPlayerScreen(
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = isLandscape && showAspectSheet,
-                enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
-                exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+                enter = com.bilipure.music.ui.theme.BiliPureMotion.rightDrawerEnter(reducedMotionDrawers),
+                exit = com.bilipure.music.ui.theme.BiliPureMotion.rightDrawerExit(reducedMotionDrawers),
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
@@ -1586,8 +2613,8 @@ fun LittleTvPlayerScreen(
 
             androidx.compose.animation.AnimatedVisibility(
                 visible = isLandscape && showQualitySheet,
-                enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
-                exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
+                enter = com.bilipure.music.ui.theme.BiliPureMotion.rightDrawerEnter(reducedMotionDrawers),
+                exit = com.bilipure.music.ui.theme.BiliPureMotion.rightDrawerExit(reducedMotionDrawers),
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
@@ -1641,7 +2668,7 @@ fun LittleTvPlayerScreen(
         }
 
         // 2. Portrait Watch Body (Exact YouTube Watch Sheet Layout!)
-        if (!isLandscape) {
+        if (!showFullscreenMode) {
             LazyColumn(
                 state = portraitListState,
                 modifier = Modifier
@@ -1756,7 +2783,7 @@ fun LittleTvPlayerScreen(
                                             if (video.isAuthorFollowed) {
                                                 palette.softPillBg
                                             } else {
-                                                if (palette.isDark) Color.White else Color(0xFF111216)
+                                                palette.accentFill
                                             }
                                         )
                                         .clickable(enabled = !isFollowing && video.authorMid > 0L) {
@@ -1791,167 +2818,112 @@ fun LittleTvPlayerScreen(
                                         color = if (video.isAuthorFollowed) {
                                             palette.textSecondary
                                         } else {
-                                            if (palette.isDark) Color(0xFF111216) else Color.White
+                                            palette.onAccentFill
                                         },
                                     )
                                 }
                             }
 
-                            // Action Icons Row: Like | Coin | DeepSeek AI | Favorite | More
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            ) {
-                                // 1. Like with BiliLikeBurstIcon
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                        ) {
-                                            if (isLiking) return@clickable
-                                            val prev = video
-                                            val nextLiked = !prev.isLiked
-                                            val nextCnt = (prev.likeCount + if (nextLiked) 1L else -1L).coerceAtLeast(0L)
-                                            video = prev.copy(isLiked = nextLiked, likeCount = nextCnt)
-                                            isLiking = true
-                                            scope.launch {
-                                                biliApi.toggleVideoLike(prev.bvid, nextLiked)
-                                                    .onSuccess {
-                                                        if (nextLiked) {
-                                                            aiMusicService.recommendationEngine.recordBehavior(
-                                                                type = RecContentType.VIDEO,
-                                                                contentId = prev.bvid,
-                                                                behavior = RecBehaviorType.LIKE,
-                                                                title = prev.title,
-                                                                authorMid = prev.authorMid,
-                                                                category = prev.tname,
-                                                                coverUrl = prev.coverUrl,
-                                                                durationSec = prev.durationSec,
-                                                            )
-                                                        }
-                                                    }
-                                                    .onFailure { err ->
-                                                        video = prev
-                                                        Toast.makeText(context, err.message ?: "点赞失败", Toast.LENGTH_SHORT).show()
-                                                    }
-                                                isLiking = false
+                            // Action Icons Row: Like | Coin | Favorite (grouped for 一键三连!) | DeepSeek AI (4th) | More
+                            PortraitWatchActionRow(
+                                bvid = video.bvid,
+                                isLiked = video.isLiked,
+                                isCoined = video.isCoined,
+                                isFavorited = video.isFavorited,
+                                hasAiMessages = aiMessages.isNotEmpty(),
+                                coinBurstSignal = coinBurstSignal,
+                                activeAccent = biliPink,
+                                inactiveTint = palette.textPrimary,
+                                onToggleLike = {
+                                    if (isLiking) return@PortraitWatchActionRow
+                                    val prev = video
+                                    val nextLiked = !prev.isLiked
+                                    val nextCnt = (prev.likeCount + if (nextLiked) 1L else -1L).coerceAtLeast(0L)
+                                    video = prev.copy(isLiked = nextLiked, likeCount = nextCnt)
+                                    isLiking = true
+                                    scope.launch {
+                                        biliApi.toggleVideoLike(prev.bvid, nextLiked)
+                                            .onSuccess {
+                                                if (nextLiked) {
+                                                    aiMusicService.recommendationEngine.recordBehavior(
+                                                        type = RecContentType.VIDEO,
+                                                        contentId = prev.bvid,
+                                                        behavior = RecBehaviorType.LIKE,
+                                                        title = prev.title,
+                                                        authorMid = prev.authorMid,
+                                                        category = prev.tname,
+                                                        coverUrl = prev.coverUrl,
+                                                        durationSec = prev.durationSec,
+                                                    )
+                                                }
                                             }
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    BiliLikeBurstIcon(
-                                        liked = video.isLiked,
-                                        activeIcon = Icons.Rounded.ThumbUp,
-                                        inactiveIcon = Icons.Outlined.ThumbUp,
-                                        activeTint = biliPink,
-                                        inactiveTint = palette.textPrimary,
-                                        contentDescription = "点赞",
-                                        iconSize = 21.dp,
-                                        itemKey = video.bvid,
-                                        tiltDegrees = -18f,
-                                    )
-                                }
-
-                                // 2. Bilibili Coin (投币)
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .pressableScale()
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            if (isCoining) return@clickable
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            if (video.aid <= 0L) {
-                                                Toast.makeText(context, "视频信息加载中，请稍候", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                showCoinSheet = true
+                                            .onFailure { err ->
+                                                video = prev
+                                                Toast.makeText(context, err.message ?: "点赞失败", Toast.LENGTH_SHORT).show()
                                             }
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    BiliCoinBurstIcon(
-                                        coined = video.isCoined,
-                                        burstSignal = coinBurstSignal,
-                                        itemKey = video.bvid,
-                                        iconSize = 22.dp,
-                                    ) {
-                                        BiliCoinGlyph(
-                                            coined = video.isCoined,
-                                            activeColor = biliPink,
-                                            inactiveColor = palette.textPrimary,
-                                        )
+                                        isLiking = false
                                     }
-                                }
-
-                                // 3. DeepSeek AI Video Analysis (智能分析视频内容与多轮提问)
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .pressableScale()
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            showAiSheet = true
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.AutoAwesome,
-                                        contentDescription = "DeepSeek AI 分析视频",
-                                        tint = if (aiMessages.isNotEmpty()) biliPink else palette.textPrimary,
-                                        modifier = Modifier.size(21.dp),
+                                },
+                                onTripleAction = {
+                                    val prev = video
+                                    val needLike = !prev.isLiked
+                                    val needCoin = !prev.isCoined && prev.aid > 0L
+                                    val needFav = !prev.isFavorited && prev.aid > 0L
+                                    video = prev.copy(
+                                        isLiked = true,
+                                        likeCount = if (needLike) prev.likeCount + 1L else prev.likeCount,
+                                        isCoined = if (prev.aid > 0L) true else prev.isCoined,
+                                        coinCount = if (needCoin) prev.coinCount + 2L else prev.coinCount,
+                                        isFavorited = if (prev.aid > 0L) true else prev.isFavorited,
+                                        favoriteCount = if (needFav) prev.favoriteCount + 1L else prev.favoriteCount,
                                     )
-                                }
-
-                                // 4. Favorite (Bookmark with starburst animation + Multi-Folder Picker Sheet!)
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                        ) {
-                                            if (isSavingFav) return@clickable
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            if (video.aid <= 0L) {
-                                                Toast.makeText(context, "视频信息加载中，请稍候", Toast.LENGTH_SHORT).show()
-                                            } else {
-                                                showFavFolderSheet = true
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    BiliLikeBurstIcon(
-                                        liked = video.isFavorited,
-                                        activeIcon = Icons.Rounded.Bookmark,
-                                        inactiveIcon = Icons.Outlined.BookmarkBorder,
-                                        activeTint = biliPink,
-                                        inactiveTint = palette.textPrimary,
-                                        contentDescription = "收藏",
-                                        iconSize = 22.dp,
-                                        itemKey = video.bvid,
-                                        tiltDegrees = 14f,
-                                    )
-                                }
-
-                                // More (`···`)
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .clickable { showMoreSheet = true },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreHoriz,
-                                        contentDescription = "更多",
-                                        tint = palette.textPrimary,
-                                        modifier = Modifier.size(21.dp),
-                                    )
-                                }
-                            }
+                                    coinBurstSignal++
+                                    scope.launch {
+                                        val failures = mutableListOf<String>()
+                                        if (needLike) {
+                                            biliApi.toggleVideoLike(prev.bvid, true)
+                                                .onFailure { failures.add("点赞") }
+                                        }
+                                        if (needCoin) {
+                                            biliApi.coinVideo(prev.aid, multiply = 2, selectLike = false)
+                                                .onFailure { failures.add("投币") }
+                                        }
+                                        if (needFav) {
+                                            biliApi.toggleVideoFavorite(prev.aid, true)
+                                                .onFailure { failures.add("收藏") }
+                                        }
+                                        val msg = if (failures.isEmpty()) {
+                                            "一键三连成功！"
+                                        } else {
+                                            "三连已完成（${failures.joinToString("/")}需登录或已操作）"
+                                        }
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                onClickCoin = {
+                                    if (isCoining) return@PortraitWatchActionRow
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (video.aid <= 0L) {
+                                        Toast.makeText(context, "视频信息加载中，请稍候", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        showCoinSheet = true
+                                    }
+                                },
+                                onClickFavorite = {
+                                    if (isSavingFav) return@PortraitWatchActionRow
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (video.aid <= 0L) {
+                                        Toast.makeText(context, "视频信息加载中，请稍候", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        showFavFolderSheet = true
+                                    }
+                                },
+                                onClickAi = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showAiSheet = true
+                                },
+                                onClickMore = { showMoreSheet = true },
+                            )
                         }
 
                         // Compact YouTube Comments Preview Card (taps straight into full CommentsSheet!)
@@ -3093,8 +4065,8 @@ fun LittleTvPlayerScreen(
         }
     }
 
-    // DeepSeek Video Intelligence Q&A Bottom Sheet (Model + Thinking Depth selector, clean prose output)
-    if (showAiSheet) {
+    // Portrait DeepSeek Video Intelligence Q&A Bottom Sheet (in landscape, AI opens in right split-screen panel!)
+    if (!isLandscape && showAiSheet) {
         DeepSeekVideoAiSheet(
             video = video,
             aiContext = videoAiContext,
@@ -3126,8 +4098,8 @@ fun LittleTvPlayerScreen(
         )
     }
 
-    // Full Bilibili Comments Sheet (reuses our existing VideoCommentsSheet with Lv.X badges, images, emotes & posting!)
-    if (showCommentsSheet) {
+    // Portrait Full Bilibili Comments Sheet (in landscape, Comments & AI open in right split-screen panel!)
+    if (!isLandscape && showCommentsSheet) {
         VideoCommentsSheet(
             track = video.toAudioTrack(),
             cleanTitleEnabled = false,
@@ -3138,7 +4110,1182 @@ fun LittleTvPlayerScreen(
                 showCommentsSheet = false
             },
             onDismiss = { showCommentsSheet = false },
+            aiMusicService = aiMusicService,
+            videoTitle = video.title,
+            videoDesc = video.desc,
+            videoAuthor = video.authorName,
+            videoTname = video.tname,
+            videoDurationSec = video.durationSec,
+            isDeepSeekConfigured = isDeepSeekConfigured,
+            onOpenDeepSeekConfig = onOpenDeepSeekConfig,
         )
+    }
+
+        // Landscape Right-Side Split-Screen Panel (Comments + AI Analysis; video shrinks to left & keeps playing!)
+        if (isLandscape && landscapeSplitPanelWidth > 1.dp) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(landscapeSplitPanelWidth)
+                    .fillMaxHeight()
+                    .background(Color(0xFF121215))
+                    .border(width = 0.6.dp, color = Color(0x22FFFFFF)),
+            ) {
+                VideoCommentsSheet(
+                    track = video.toAudioTrack(),
+                    cleanTitleEnabled = false,
+                    api = biliApi,
+                    isCurrentPlayingTrack = true,
+                    onSeekToMs = { ms ->
+                        exoPlayer.seekTo(ms.coerceAtLeast(0L))
+                    },
+                    onDismiss = {
+                        showCommentsSheet = false
+                        showAiSheet = false
+                    },
+                    aiMusicService = aiMusicService,
+                    videoTitle = video.title,
+                    videoDesc = video.desc,
+                    videoAuthor = video.authorName,
+                    videoTname = video.tname,
+                    videoDurationSec = video.durationSec,
+                    isDeepSeekConfigured = isDeepSeekConfigured,
+                    onOpenDeepSeekConfig = onOpenDeepSeekConfig,
+                    embeddedInSidePanel = true,
+                    initialTab = if (showAiSheet && !showCommentsSheet) 1 else 0,
+                )
+            }
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun LandscapePlayerControlsOverlay(
+    video: BiliVideoItem,
+    showControls: Boolean,
+    isLandscapeLocked: Boolean,
+    showBrightnessCapsule: Boolean,
+    showVolumeCapsule: Boolean,
+    brightnessFraction: Float,
+    volumeFraction: Float,
+    isPlaying: Boolean,
+    isFollowing: Boolean,
+    isLiking: Boolean,
+    totalComments: Long,
+    danmakuEnabled: Boolean,
+    playbackSpeed: Float,
+    positionMs: Long,
+    durationMs: Long,
+    isDraggingSlider: Boolean,
+    sliderDragFraction: Float,
+    isGestureSeeking: Boolean,
+    gestureSeekTargetMs: Long,
+    onExitLandscape: () -> Unit,
+    onUnlockScreen: () -> Unit,
+    onLockScreen: () -> Unit,
+    onOpenBrightnessCapsule: () -> Unit,
+    onOpenVolumeCapsule: () -> Unit,
+    onBrightnessChange: (Float) -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onShareVideo: () -> Unit,
+    onToggleFollow: () -> Unit,
+    onToggleLike: () -> Unit,
+    onOpenComments: () -> Unit,
+    onOpenFavorite: () -> Unit,
+    onOpenAiAnalysis: () -> Unit,
+    onToggleDanmaku: () -> Unit,
+    onOpenDanmakuSettings: () -> Unit,
+    onCycleSpeed: () -> Unit,
+    onOpenMore: () -> Unit,
+    onSliderChange: (Float) -> Unit,
+    onSliderFinished: () -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val accentPurple = Color(0xFFA855F7)
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        // Landscape Lock-Only Overlay (when locked, show only unlock button on tap)
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showControls && isLandscapeLocked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 22.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x88000000))
+                    .border(1.dp, Color(0x66A855F7), CircleShape)
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUnlockScreen()
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = "解除锁定",
+                    tint = Color(0xFFC084FC),
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+        }
+
+        // Expanded Brightness Vertical Capsule
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showBrightnessCapsule && !isLandscapeLocked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 22.dp),
+        ) {
+            LandscapeVerticalCapsuleSlider(
+                fraction = brightnessFraction,
+                icon = Icons.Rounded.WbSunny,
+                onFractionChange = onBrightnessChange,
+            )
+        }
+
+        // Expanded Volume Vertical Capsule
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showVolumeCapsule && !isLandscapeLocked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 22.dp),
+        ) {
+            LandscapeVerticalCapsuleSlider(
+                fraction = volumeFraction,
+                icon = if (volumeFraction <= 0.01f) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                onFractionChange = onVolumeChange,
+            )
+        }
+
+        // Full Landscape Controls Overlay
+        androidx.compose.animation.AnimatedVisibility(
+            visible = showControls && !isLandscapeLocked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0x99000000),
+                                Color(0x18000000),
+                                Color(0xB8000000),
+                            )
+                        )
+                    ),
+            ) {
+                // 1. Top Row: Back + Video Title + UP Author Pill | Right: Share ONLY
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopStart)
+                        .padding(start = 18.dp, end = 18.dp, top = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .clickable(onClick = onExitLandscape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBackIos,
+                                    contentDescription = "退出横屏",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                            Text(
+                                text = video.title,
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onShareVideo()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Share,
+                                contentDescription = "转发",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp),
+                            )
+                        }
+                    }
+
+                    if (video.authorName.isNotBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .padding(start = 36.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0x66000000))
+                                .padding(start = 3.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            AsyncImage(
+                                model = video.authorAvatar,
+                                contentDescription = video.authorName,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF222228)),
+                            )
+                            Text(
+                                text = video.authorName,
+                                color = Color.White,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (video.isAuthorFollowed) Color(0x44FFFFFF) else accentPurple)
+                                    .clickable(enabled = !isFollowing && video.authorMid > 0L) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleFollow()
+                                    }
+                                    .padding(horizontal = if (video.isAuthorFollowed) 8.dp else 5.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (video.isAuthorFollowed) {
+                                    Text(
+                                        text = "已关注",
+                                        color = Color.White.copy(alpha = 0.88f),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "关注",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 2. Middle-Left: Brightness Circle Button
+                if (!showBrightnessCapsule) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 22.dp)
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x66000000))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenBrightnessCapsule()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.WbSunny,
+                            contentDescription = "亮度",
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                // 3. Middle-Right: Screen Lock + Volume Circle Button
+                if (!showVolumeCapsule) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 22.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x66000000))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onLockScreen()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.LockOpen,
+                                contentDescription = "锁定屏幕",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x66000000))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onOpenVolumeCapsule()
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (volumeFraction <= 0.01f) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = "音量",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                }
+
+                // 4. Center Play / Pause button
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(54.dp)
+                        .clip(CircleShape)
+                        .background(Color(0x52000000))
+                        .clickable(onClick = onTogglePlayPause),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "暂停" else "播放",
+                        tint = Color.White.copy(alpha = 0.92f),
+                        modifier = Modifier.size(34.dp),
+                    )
+                }
+
+                // 5. Bottom Scrubber + Action Row
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 20.dp, end = 20.dp, bottom = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    val displayPos = when {
+                        isDraggingSlider -> (sliderDragFraction * durationMs).toLong()
+                        isGestureSeeking -> gestureSeekTargetMs
+                        else -> positionMs
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(
+                            text = formatVideoDuration((displayPos / 1000L).toInt()),
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = "/ ${formatVideoDuration((durationMs / 1000L).toInt())}",
+                            color = Color.White.copy(alpha = 0.65f),
+                            fontSize = 11.5.sp,
+                        )
+                    }
+
+                    val progress = if (durationMs > 0L) {
+                        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    val activeFraction = when {
+                        isDraggingSlider -> sliderDragFraction
+                        isGestureSeeking && durationMs > 0L -> (gestureSeekTargetMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        else -> progress
+                    }
+                    Slider(
+                        value = activeFraction,
+                        onValueChange = onSliderChange,
+                        onValueChangeFinished = onSliderFinished,
+                        thumb = {
+                            Box(
+                                modifier = Modifier.size(if (isDraggingSlider) 26.dp else 22.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                BiliPinkLittleTvIcon(
+                                    size = if (isDraggingSlider) 26.dp else 22.dp,
+                                    pinkColor = accentPurple,
+                                    fillColor = Color.White,
+                                )
+                            }
+                        },
+                        track = { sliderState ->
+                            val fraction = sliderState.value.coerceIn(0f, 1f)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(3.6.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xD9FFFFFF)),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(fraction)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(50))
+                                        .background(accentPurple),
+                                )
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp),
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(enabled = !isLiking) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onToggleLike()
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (video.isLiked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                                    contentDescription = "喜欢",
+                                    tint = if (video.isLiked) accentPurple else Color.White,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                                if (video.likeCount > 0L) {
+                                    Text(
+                                        text = Formatters.formatPlayCount(video.likeCount),
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenComments()
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ChatBubble,
+                                    contentDescription = "评论",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                                if (totalComments > 0L) {
+                                    Text(
+                                        text = Formatters.formatPlayCount(totalComments),
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenFavorite()
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (video.isFavorited) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                    contentDescription = "收藏",
+                                    tint = if (video.isFavorited) accentPurple else Color.White,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                                if (video.favoriteCount > 0L) {
+                                    Text(
+                                        text = Formatters.formatPlayCount(video.favoriteCount),
+                                        color = Color.White,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0xFF8B5CF6))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenAiAnalysis()
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    contentDescription = "AI 分析",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                                Text(
+                                    text = "AI",
+                                    color = Color.White,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(Color(0x52000000))
+                                    .border(0.7.dp, Color(0x28FFFFFF), RoundedCornerShape(50))
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onToggleDanmaku()
+                                        }
+                                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = "弹",
+                                            color = if (danmakuEnabled) Color.White else Color.White.copy(alpha = 0.55f),
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        if (danmakuEnabled) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(5.dp)
+                                                    .clip(CircleShape)
+                                                    .background(accentPurple),
+                                            )
+                                        }
+                                    }
+                                    if (!danmakuEnabled) {
+                                        Canvas(modifier = Modifier.size(16.dp)) {
+                                            drawLine(
+                                                color = Color.White.copy(alpha = 0.8f),
+                                                start = Offset(2f, size.height - 2f),
+                                                end = Offset(size.width - 2f, 2f),
+                                                strokeWidth = 2.4f,
+                                                cap = StrokeCap.Round,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                AnimatedVisibility(
+                                    visible = danmakuEnabled,
+                                    enter = expandHorizontally() + fadeIn(),
+                                    exit = shrinkHorizontally() + fadeOut(),
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clickable {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onOpenDanmakuSettings()
+                                            }
+                                            .padding(start = 8.dp, end = 4.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(0.8.dp)
+                                                .height(13.dp)
+                                                .background(Color.White.copy(alpha = 0.35f)),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = "发一条友好的弹幕吧",
+                                            color = Color.White.copy(alpha = 0.65f),
+                                            fontSize = 12.sp,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        ) {
+                            Text(
+                                text = if (playbackSpeed == 1.0f) "倍速" else "${playbackSpeed}x",
+                                color = if (playbackSpeed != 1.0f) Color(0xFFD8B4FE) else Color.White,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onCycleSpeed()
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onOpenMore()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreHoriz,
+                                    contentDescription = "更多",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(23.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LandscapeVerticalCapsuleSlider(
+    fraction: Float,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onFractionChange: (Float) -> Unit,
+) {
+    val clamped = fraction.coerceIn(0f, 1f)
+    val latestFraction by rememberUpdatedState(clamped)
+    val latestOnChange by rememberUpdatedState(onFractionChange)
+    val capsuleShape = RoundedCornerShape(50)
+
+    Box(
+        modifier = Modifier
+            .width(38.dp)
+            .height(188.dp)
+            .clip(capsuleShape)
+            .background(Color(0x78000000))
+            .border(1.dp, Color(0x45FFFFFF), capsuleShape)
+            .pointerInput(Unit) {
+                detectTapGestures { offset ->
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    val target = (1f - (offset.y / h)).coerceIn(0f, 1f)
+                    latestOnChange(target)
+                }
+            }
+            .pointerInput(Unit) {
+                detectVerticalDragGestures { change, dragAmount ->
+                    change.consume()
+                    val h = size.height.toFloat().coerceAtLeast(1f)
+                    val delta = -dragAmount / h
+                    latestOnChange((latestFraction + delta).coerceIn(0f, 1f))
+                }
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        // Bottom-up solid bright fill (exact Fig-2 capsule fill style!)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(clamped)
+                .align(Alignment.BottomCenter)
+                .background(Color(0xDCEEEEF2)),
+        )
+        // Centered icon
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (clamped >= 0.56f) Color(0xFF141418) else Color.White,
+            modifier = Modifier.size(19.dp),
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun LandscapeIncomingVideoPreviewHost(
+    isLandscape: Boolean,
+    nextTarget: BiliVideoItem?,
+    prevTarget: BiliVideoItem?,
+    incomingCardVideo: BiliVideoItem?,
+    verticalProgress: Float,
+    slideY: Float,
+    slideOutDistanceY: Float,
+    biliApi: BiliApiService,
+    preloadPool: com.bilipure.music.core.player.LandscapeAdjacentPreloadPool,
+) {
+    // Pre-buffer UP (next recommended) and DOWN (previous watched) full-length streams in background!
+    LaunchedEffect(isLandscape, nextTarget?.bvid) {
+        if (!isLandscape || nextTarget == null) return@LaunchedEffect
+        delay(350L)
+        preloadPool.prewarmSlot(isNext = true, target = nextTarget, biliApi = biliApi)
+    }
+    LaunchedEffect(isLandscape, prevTarget?.bvid) {
+        if (!isLandscape || prevTarget == null) return@LaunchedEffect
+        delay(550L)
+        preloadPool.prewarmSlot(isNext = false, target = prevTarget, biliApi = biliApi)
+    }
+    LaunchedEffect(isLandscape, incomingCardVideo?.bvid, verticalProgress > 0.008f) {
+        val dragging = isLandscape && incomingCardVideo != null && verticalProgress > 0.008f
+        preloadPool.setDragPreviewPlaying(incomingCardVideo?.bvid, dragging)
+        if (!isLandscape) {
+            preloadPool.pauseInactiveSlots()
+        }
+    }
+
+    // Observe pool readiness tick so first-frame arrival reveals TextureView immediately
+    @Suppress("UNUSED_VARIABLE")
+    val tick = preloadPool.readyTick
+
+    if (isLandscape && incomingCardVideo != null && verticalProgress > 0.008f) {
+        val isGoingUp = slideY < 0f
+        val incomingTranslationY = if (isGoingUp) {
+            slideOutDistanceY + slideY
+        } else {
+            -slideOutDistanceY + slideY
+        }
+        val incomingScale = 0.84f + 0.16f * verticalProgress
+        val incomingAlpha = (0.30f + 0.70f * verticalProgress).coerceIn(0f, 1f)
+        val incomingCornerDp = ((1f - verticalProgress) * 22f).dp
+        val slotInfo = preloadPool.getPreviewSlotFor(incomingCardVideo.bvid)
+        val previewPlayer = slotInfo?.first
+        val isReadyForCard = slotInfo?.second == true
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    translationY = incomingTranslationY
+                    scaleX = incomingScale
+                    scaleY = incomingScale
+                    alpha = incomingAlpha
+                }
+                .clip(RoundedCornerShape(incomingCornerDp))
+                .background(Color(0xFF0A0A0C)),
+        ) {
+            if (previewPlayer != null) {
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            previewPlayer.setVideoTextureView(this)
+                        }
+                    },
+                    update = { tv ->
+                        previewPlayer.setVideoTextureView(tv)
+                    },
+                    onRelease = { tv ->
+                        previewPlayer.clearVideoTextureView(tv)
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = if (isReadyForCard) 1f else 0f },
+                )
+            }
+            // Subtle edge darkening that lifts cleanly as the card brightens into full focus
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = (1f - verticalProgress) * 0.42f)),
+            )
+            // Clean bottom title & UP author preview on the incoming card
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomStart)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color(0xB8000000)),
+                        ),
+                    )
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = incomingCardVideo.title,
+                    color = Color.White,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (incomingCardVideo.authorName.isNotBlank()) {
+                    Text(
+                        text = incomingCardVideo.authorName,
+                        color = Color.White.copy(alpha = 0.78f),
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PortraitWatchActionRow(
+    bvid: String,
+    isLiked: Boolean,
+    isCoined: Boolean,
+    isFavorited: Boolean,
+    hasAiMessages: Boolean,
+    coinBurstSignal: Int,
+    activeAccent: Color,
+    inactiveTint: Color,
+    onToggleLike: () -> Unit,
+    onTripleAction: () -> Unit,
+    onClickCoin: () -> Unit,
+    onClickFavorite: () -> Unit,
+    onClickAi: () -> Unit,
+    onClickMore: () -> Unit,
+) {
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val tripleProgress = remember(bvid) { Animatable(0f) }
+    var tripleBurstSignal by remember(bvid) { mutableIntStateOf(0) }
+    val latestOnToggleLike by rememberUpdatedState(onToggleLike)
+    val latestOnTripleAction by rememberUpdatedState(onTripleAction)
+
+    val chargeScale = 1f + 0.10f * tripleProgress.value
+
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 1. Like (tap to like, long-press to charge 一键三连 circular ring on Like + Coin + Favorite!)
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .pointerInput(bvid) {
+                    detectTapGestures(
+                        onPress = {
+                            var tripleCompleted = false
+                            val chargeJob = scope.launch {
+                                delay(160L)
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                tripleProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = 1050, easing = androidx.compose.animation.core.LinearEasing),
+                                )
+                                tripleCompleted = true
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                tripleBurstSignal++
+                                latestOnTripleAction()
+                                delay(140L)
+                                tripleProgress.snapTo(0f)
+                            }
+                            val released = tryAwaitRelease()
+                            if (!tripleCompleted) {
+                                chargeJob.cancel()
+                                val reached = tripleProgress.value
+                                scope.launch {
+                                    if (reached > 0.01f) {
+                                        tripleProgress.animateTo(0f, tween(180))
+                                    }
+                                }
+                                if (released && reached < 0.12f) {
+                                    latestOnToggleLike()
+                                }
+                            }
+                        },
+                    )
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            TripleActionRingAndStars(
+                progress = tripleProgress.value,
+                burstSignal = tripleBurstSignal,
+                accentColor = activeAccent,
+            )
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = chargeScale
+                    scaleY = chargeScale
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                BiliLikeBurstIcon(
+                    liked = isLiked,
+                    activeIcon = Icons.Rounded.ThumbUp,
+                    inactiveIcon = Icons.Outlined.ThumbUp,
+                    activeTint = activeAccent,
+                    inactiveTint = inactiveTint,
+                    contentDescription = "点赞（长按一键三连）",
+                    iconSize = 21.dp,
+                    itemKey = bvid,
+                    tiltDegrees = -18f,
+                )
+            }
+        }
+
+        // 2. Coin (投币) — shares 一键三连 progress ring + starburst
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .pressableScale()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClickCoin,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            TripleActionRingAndStars(
+                progress = tripleProgress.value,
+                burstSignal = tripleBurstSignal,
+                accentColor = activeAccent,
+            )
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = chargeScale
+                    scaleY = chargeScale
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                BiliCoinBurstIcon(
+                    coined = isCoined,
+                    burstSignal = coinBurstSignal,
+                    itemKey = bvid,
+                    iconSize = 22.dp,
+                ) {
+                    BiliCoinGlyph(
+                        coined = isCoined,
+                        activeColor = activeAccent,
+                        inactiveColor = inactiveTint,
+                    )
+                }
+            }
+        }
+
+        // 3. Favorite (收藏) — grouped right next to Like & Coin, shares 一键三连 progress ring + starburst
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onClickFavorite,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            TripleActionRingAndStars(
+                progress = tripleProgress.value,
+                burstSignal = tripleBurstSignal,
+                accentColor = activeAccent,
+            )
+            Box(
+                modifier = Modifier.graphicsLayer {
+                    scaleX = chargeScale
+                    scaleY = chargeScale
+                },
+                contentAlignment = Alignment.Center,
+            ) {
+                BiliLikeBurstIcon(
+                    liked = isFavorited,
+                    activeIcon = Icons.Rounded.Bookmark,
+                    inactiveIcon = Icons.Outlined.BookmarkBorder,
+                    activeTint = activeAccent,
+                    inactiveTint = inactiveTint,
+                    contentDescription = "收藏",
+                    iconSize = 22.dp,
+                    itemKey = bvid,
+                    tiltDegrees = 14f,
+                )
+            }
+        }
+
+        // 4. DeepSeek AI Analysis (AI 分析放第四个)
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .pressableScale()
+                .clip(CircleShape)
+                .clickable(onClick = onClickAi),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                contentDescription = "DeepSeek AI 分析视频",
+                tint = if (hasAiMessages) activeAccent else inactiveTint,
+                modifier = Modifier.size(21.dp),
+            )
+        }
+
+        // 5. More (`···`)
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClickMore),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = "更多",
+                tint = inactiveTint,
+                modifier = Modifier.size(21.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TripleActionRingAndStars(
+    progress: Float,
+    burstSignal: Int,
+    accentColor: Color,
+) {
+    val burstAnim = remember { Animatable(0f) }
+    LaunchedEffect(burstSignal) {
+        if (burstSignal > 0) {
+            burstAnim.snapTo(0f)
+            burstAnim.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 620, easing = FastOutSlowInEasing),
+            )
+        }
+    }
+
+    val burstT = burstAnim.value
+    if (progress > 0.005f || (burstSignal > 0 && burstT in 0.001f..0.999f)) {
+        androidx.compose.foundation.Canvas(modifier = Modifier.size(36.dp)) {
+            val center = Offset(size.width / 2f, size.height / 2f)
+            val ringRadius = size.minDimension / 2f - 1.5.dp.toPx()
+
+            // Circular charge progress ring
+            if (progress > 0.005f) {
+                drawCircle(
+                    color = accentColor.copy(alpha = 0.22f),
+                    radius = ringRadius,
+                    center = center,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.2.dp.toPx()),
+                )
+                drawArc(
+                    color = accentColor,
+                    startAngle = -90f,
+                    sweepAngle = 360f * progress.coerceIn(0f, 1f),
+                    useCenter = false,
+                    topLeft = Offset(center.x - ringRadius, center.y - ringRadius),
+                    size = androidx.compose.ui.geometry.Size(ringRadius * 2f, ringRadius * 2f),
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = 2.6.dp.toPx(),
+                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                    ),
+                )
+            }
+
+            // Starburst particle explosion on triple-action completion
+            if (burstSignal > 0 && burstT in 0.001f..0.999f) {
+                val alpha = (1f - burstT).coerceIn(0f, 1f)
+                val starColors = listOf(
+                    accentColor,
+                    Color(0xFFC084FC),
+                    Color(0xFFFDE047),
+                    Color(0xFFE879F9),
+                    Color(0xFFFFFFFF),
+                    accentColor,
+                )
+                // Expanding halo ring
+                val haloR = ringRadius * (0.85f + 0.65f * burstT)
+                drawCircle(
+                    color = accentColor.copy(alpha = alpha * 0.55f),
+                    radius = haloR,
+                    center = center,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                        width = (2.8f * alpha).dp.toPx().coerceAtLeast(0.5f),
+                    ),
+                )
+                // 6 4-point sparkles flying radially outward
+                val count = 6
+                val maxTravel = size.minDimension * 0.88f
+                for (i in 0 until count) {
+                    val angleRad = Math.toRadians((i * (360.0 / count) - 30.0))
+                    val dist = ringRadius * 0.45f + maxTravel * burstT
+                    val sx = center.x + (kotlin.math.cos(angleRad) * dist).toFloat()
+                    val sy = center.y + (kotlin.math.sin(angleRad) * dist).toFloat()
+                    val starSize = (4.6f * (1f - 0.55f * burstT)).dp.toPx()
+                    val color = starColors[i % starColors.size].copy(alpha = alpha)
+                    val path = androidx.compose.ui.graphics.Path().apply {
+                        moveTo(sx, sy - starSize)
+                        quadraticTo(sx, sy, sx + starSize, sy)
+                        quadraticTo(sx, sy, sx, sy + starSize)
+                        quadraticTo(sx, sy, sx - starSize, sy)
+                        quadraticTo(sx, sy, sx, sy - starSize)
+                        close()
+                    }
+                    drawPath(path = path, color = color)
+                }
+            }
+        }
     }
 }
 

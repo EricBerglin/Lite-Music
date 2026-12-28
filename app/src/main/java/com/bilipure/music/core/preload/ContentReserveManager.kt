@@ -288,6 +288,10 @@ class ContentReserveManager(
                         staleIds += row.contentId
                         continue
                     }
+                    if (!com.bilipure.music.core.ai.ArticleRelevance.accepts(topic, item)) {
+                        staleIds += row.contentId
+                        continue
+                    }
                     if (item.id in activeFeedIds || item.id in hiddenIds) continue
                     val cid = item.canonicalRecId
                     val sid = item.secondaryRecId
@@ -397,7 +401,7 @@ class ContentReserveManager(
         nextPageCursor: Int? = null,
         markConsumed: Boolean = false,
     ): Int {
-        if (items.isEmpty() || tab == LittleTvTab.FOLLOWING) return 0
+        if (items.isEmpty() || tab == LittleTvTab.FOLLOWING || tab == LittleTvTab.RANKING) return 0
         val acc = currentAccountId()
         val now = clockMs()
         val spec = ContentReserveConfig.specForVideo(tab)
@@ -445,7 +449,7 @@ class ContentReserveManager(
         activeBvids: Set<String> = emptySet(),
         allowSecondaryLayer: Boolean = true,
     ): ReservePopResult<BiliVideoItem>? {
-        if (tab == LittleTvTab.FOLLOWING) return null
+        if (tab == LittleTvTab.FOLLOWING || tab == LittleTvTab.RANKING) return null
         val startNs = System.nanoTime()
         val acc = currentAccountId()
         val now = clockMs()
@@ -923,7 +927,7 @@ class ContentReserveManager(
         priority: PreloadPriority = PreloadPriority.P2_ACTIVE_PARTITION,
         isBackgroundWork: Boolean = false,
     ): Boolean {
-        if (tab == LittleTvTab.FOLLOWING) return false
+        if (tab == LittleTvTab.FOLLOWING || tab == LittleTvTab.RANKING) return false
         val exec = refillExecutor ?: return false
         val acc = currentAccountId()
         val now = clockMs()

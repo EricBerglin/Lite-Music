@@ -168,6 +168,7 @@ fun SettingsScreen(
     seekHapticEnabled: Boolean = true,
     ambientBgEnabled: Boolean,
     glassEffectEnabled: Boolean,
+    reducedMotionEnabled: Boolean = false,
     splashDurationMs: Int,
     splashBuiltInMode: String = SPLASH_MODE_ROTATE,
     splashRotationIndex: Int = 0,
@@ -200,6 +201,7 @@ fun SettingsScreen(
     onToggleSeekHaptic: (Boolean) -> Unit = {},
     onToggleAmbientBg: (Boolean) -> Unit,
     onToggleGlassEffect: (Boolean) -> Unit,
+    onToggleReducedMotion: (Boolean) -> Unit = {},
     onUpdateSplashDuration: (Int) -> Unit,
     onUpdateSplashBuiltInMode: (String) -> Unit = {},
     onUpdateSplashImagePath: (String) -> Unit,
@@ -280,6 +282,7 @@ fun SettingsScreen(
     onClearIgnoredUpdateVersion: () -> Unit = {},
     onOpenGitHubReleasesPage: () -> Unit = {},
     onCheckForUpdate: () -> Unit = {},
+    onOpenBuiltInBrowser: () -> Unit = {},
     onBack: (() -> Unit)? = null,
 ) {
     val palette = LocalBiliPurePalette.current
@@ -609,6 +612,89 @@ fun SettingsScreen(
         }
         }
 
+        // Built-in GeckoView Browser & Changheng Global Quick-Notes Edge Sidebar
+        item {
+            var sidebarEnabled by remember {
+                mutableStateOf(
+                    com.eric.changheng.sidebar.QuickNotesSidebarService.isSidebarEnabled(context) &&
+                        android.provider.Settings.canDrawOverlays(context),
+                )
+            }
+            val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+            androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+                val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
+                    if (ev == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                        val canDraw = android.provider.Settings.canDrawOverlays(context)
+                        val prefOn = com.eric.changheng.sidebar.QuickNotesSidebarService.isSidebarEnabled(context)
+                        if (prefOn && canDraw) {
+                            com.eric.changheng.sidebar.QuickNotesSidebarService.start(context)
+                        }
+                        sidebarEnabled = prefOn && canDraw
+                    }
+                }
+                lifecycleOwner.lifecycle.addObserver(obs)
+                onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+            }
+            SettingsGroupSection(title = tr("浏览与工具", "Browser & Tools")) {
+                SettingsNavRow(
+                    icon = Icons.Rounded.Language,
+                    title = tr("MikuMiku 内置浏览器", "MikuMiku Built-in Browser"),
+                    subtitle = tr("Mozilla GeckoView 独立内核 · 阅读模式 / 扩展 / AI 助手", "Mozilla GeckoView Engine · Reader / Extensions / AI"),
+                    trailingText = tr("打开", "Open"),
+                    trailingHighlight = true,
+                    onClick = onOpenBuiltInBrowser,
+                )
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = tr("常恒速记全局侧边栏", "Changheng Quick-Notes Sidebar"),
+                    subtitle = tr(
+                        "屏幕边缘白色半透明小竖条，长按上下调位，滑出随时记笔记与待办",
+                        "Floating white translucent edge bar across apps · long-press to reposition",
+                    ),
+                    checked = sidebarEnabled,
+                    onCheckedChange = { enable ->
+                        if (enable) {
+                            if (android.provider.Settings.canDrawOverlays(context)) {
+                                com.eric.changheng.sidebar.QuickNotesSidebarService.start(context)
+                                sidebarEnabled = true
+                                Toast.makeText(context, "已开启常恒速记侧边栏（长按边缘竖条可上下调位）", Toast.LENGTH_SHORT).show()
+                            } else {
+                                com.eric.changheng.sidebar.QuickNotesSidebarService.setSidebarEnabled(context, true)
+                                Toast.makeText(context, "请先授予「显示在其他应用上层」权限", Toast.LENGTH_LONG).show()
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                            android.net.Uri.parse("package:${context.packageName}"),
+                                        ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }
+                            }
+                        } else {
+                            com.eric.changheng.sidebar.QuickNotesSidebarService.stop(context)
+                            sidebarEnabled = false
+                        }
+                    },
+                )
+                if (sidebarEnabled) {
+                    SettingsNavRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        title = tr("预览常恒速记面板", "Preview Quick-Notes Panel"),
+                        subtitle = tr("立即呼出全屏磨砂笔记与待办速记界面", "Open frosted Quick-Notes & Todos overlay now"),
+                        trailingText = tr("打开", "Open"),
+                        trailingHighlight = true,
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(context, com.eric.changheng.sidebar.QuickNotesOverlayActivity::class.java),
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
         // Section 2: 播放
         item {
             SettingsGroupSection(title = tr("播放", "Playback")) {
@@ -837,6 +923,14 @@ fun SettingsScreen(
                     checked = glassEffectEnabled,
                     onCheckedChange = onToggleGlassEffect,
                 )
+
+                SettingsSwitchRow(
+                    icon = androidx.compose.material.icons.Icons.Rounded.AutoAwesome,
+                    title = tr("减少动态效果", "Reduce Motion"),
+                    subtitle = tr("减弱页面位移、弹性缩放与视差，优先轻快直达", "Simplify page slides, spring bounces & parallax"),
+                    checked = reducedMotionEnabled,
+                    onCheckedChange = onToggleReducedMotion,
+                )
             }
         }
 
@@ -936,43 +1030,9 @@ fun SettingsScreen(
             }
         }
 
-        // Section 4.6: 图文与推荐（多平台内容源管理）
+        // Section 4.6: 帖子推荐与偏好（纯 B 站帖子专区）
         item {
-            SettingsGroupSection(title = tr("图文与推荐", "Multi-Platform Feed & Recommendations")) {
-                val enabledCount = feedSourceStatuses.count { it.enabled }.takeIf { feedSourceStatuses.isNotEmpty() } ?: FeedPlatform.entries.size
-                val totalCached = feedSourceStatuses.sumOf { it.cachedCount }
-                SettingsNavRow(
-                    icon = Icons.Rounded.Dns,
-                    title = tr("内容来源管理", "Content Sources"),
-                    subtitle = tr(
-                        "管理 8 大内容平台开关、库存状态与更新健康度（已启用 $enabledCount 个 · 储备 $totalCached 篇）",
-                        "Manage 8 feed sources, stock & health ($enabledCount enabled · $totalCached cached)",
-                    ),
-                    trailingText = "$enabledCount/${FeedPlatform.entries.size}",
-                    trailingHighlight = true,
-                    onClick = { showFeedSourcesSheet = true },
-                )
-                val zhihuStatus = feedSourceStatuses.firstOrNull { it.platform == FeedPlatform.ZHIHU }
-                val zhihuStatusLabel = if (!zhihuEnabled) tr("已关闭", "Off") else zhihuHealthState.labelZh
-                SettingsNavRow(
-                    icon = Icons.Rounded.PrivacyTip,
-                    title = tr("知乎内容源设置", "Zhihu Source Settings"),
-                    subtitle = if (!zhihuEnabled) {
-                        tr("已关闭知乎内容源，不影响其他平台正常加载", "Zhihu disabled; other platforms unaffected")
-                    } else {
-                        val stock = zhihuStatus?.cachedCount ?: 0
-                        tr(
-                            "免费基础订阅默认可用（热榜+日报，无需密钥）· 本地储备 $stock 篇 · 支持可选官方 API 增强",
-                            "Free RSS basic mode ready (Hot + Daily, zero key) · $stock cached",
-                        )
-                    },
-                    trailingText = zhihuStatusLabel,
-                    trailingHighlight = zhihuEnabled && (
-                        zhihuHealthState == ZhihuSourceHealthState.BASIC_AVAILABLE ||
-                            zhihuHealthState == ZhihuSourceHealthState.OFFICIAL_API_READY
-                        ),
-                    onClick = { showZhihuApiDialog = true },
-                )
+            SettingsGroupSection(title = tr("帖子推荐", "Post Recommendations")) {
                 val blockedTotal = articleFeedbackProfile.dislikedAuthors.size + articleFeedbackProfile.mutedKeywords.size
                 SettingsNavRow(
                     icon = Icons.Rounded.NotificationsOff,
@@ -989,15 +1049,15 @@ fun SettingsScreen(
                 )
                 SettingsNavRow(
                     icon = Icons.Rounded.RestartAlt,
-                    title = tr("重置图文推荐兴趣画像", "Reset Feed Interest Profile"),
-                    subtitle = tr("清除已学习的图文兴趣偏好与屏蔽历史（需二次确认）", "Reset learned feed preferences (confirmation required)"),
+                    title = tr("重置帖子推荐兴趣画像", "Reset Post Interest Profile"),
+                    subtitle = tr("清除已学习的帖子兴趣偏好与屏蔽历史（需二次确认）", "Reset learned post preferences (confirmation required)"),
                     onClick = { showResetFeedProfileConfirm = true },
                 )
-                val feedCacheClearedMsg = tr("已清理多平台图文缓存", "Multi-platform feed cache cleared")
+                val feedCacheClearedMsg = tr("已清理帖子缓存", "Post cache cleared")
                 SettingsNavRow(
                     icon = Icons.Rounded.DeleteSweep,
-                    title = tr("清理图文信息流缓存", "Clear Feed Cache Only"),
-                    subtitle = tr("仅清理多平台图文缓存与拉取状态，不影响音乐缓存、歌单与账号", "Clears feed cache only; music, playlists & login stay intact"),
+                    title = tr("清理帖子缓存", "Clear Post Cache"),
+                    subtitle = tr("仅清理帖子缓存与拉取状态，不影响音乐缓存、歌单与账号", "Clears post cache only; music, playlists & login stay intact"),
                     onClick = {
                         onClearMultiFeedCacheOnly()
                         Toast.makeText(context, feedCacheClearedMsg, Toast.LENGTH_SHORT).show()
