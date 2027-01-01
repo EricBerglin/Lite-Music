@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -37,10 +38,13 @@ import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MenuBook
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -331,6 +335,28 @@ fun BrowserScreen(
         }
     }
 
+    val isZLibraryMode = launchRequest.sourceTag == "zlibrary"
+    var showZLibRouteSheet by remember { mutableStateOf(false) }
+    val zLibPrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("miku_zlib_prefs", Context.MODE_PRIVATE)
+    }
+    var savedZLibCustomUrl by remember(zLibPrefs) {
+        mutableStateOf(zLibPrefs.getString("custom_domain", "").orEmpty())
+    }
+
+    // Relax GeckoView cross-subdomain cookie partitioning while using Z-Library so Online Reader works after login
+    DisposableEffect(isZLibraryMode, settings, palette.isDark) {
+        if (isZLibraryMode) {
+            GeckoRuntimeHost.getOrCreate(context, settings)
+            GeckoRuntimeHost.applyRelaxedSiteCookieMode(true, settings, palette.isDark)
+        }
+        onDispose {
+            if (isZLibraryMode) {
+                GeckoRuntimeHost.applyRelaxedSiteCookieMode(false, settings, palette.isDark)
+            }
+        }
+    }
+
     fun handleBackAction() {
         when {
             lightboxState != null -> lightboxState = null
@@ -354,6 +380,9 @@ fun BrowserScreen(
                 val session = getCurrentSession()
                 if (tab != null && !tab.isHomePage && tab.canGoBack && session != null) {
                     session.goBack()
+                } else if (isZLibraryMode && tab != null && tabs.size > 1) {
+                    // Close online-reader child tab smoothly back to the book detail tab
+                    browserManager.tabManager.closeTab(tab.id)
                 } else {
                     onExitBrowser()
                 }
@@ -586,6 +615,7 @@ fun BrowserScreen(
                                     tab = activeTab,
                                     browserManager = browserManager,
                                     isDarkUi = palette.isDark,
+                                    relaxedReaderMode = isZLibraryMode,
                                     onPauseMusicForWebMedia = onPauseMusicForWebMedia,
                                     onScrollBarsToggle = { show ->
                                         if (settings.autoHideToolbars && !settings.fullScreenMode && !webVideoFullscreen) {
@@ -783,6 +813,184 @@ fun BrowserScreen(
                             }
                         },
                     )
+                }
+            }
+        }
+
+        // Compact floating quick-tool pill in Z-Library immersive mode (switch fast mirror / personal domain / reload)
+        if (isZLibraryMode && !webVideoFullscreen && activeTab != null) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 14.dp, bottom = 14.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(androidx.compose.ui.graphics.Color(0xCC16161C))
+                    .border(0.7.dp, androidx.compose.ui.graphics.Color(0x38FFFFFF), RoundedCornerShape(18.dp))
+                    .clickable { showZLibRouteSheet = true }
+                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Tune,
+                    contentDescription = "线路与工具",
+                    tint = androidx.compose.ui.graphics.Color(0xFFE9D5FF),
+                    modifier = Modifier.size(15.dp),
+                )
+                Text(
+                    text = "线路 · 刷新",
+                    color = androidx.compose.ui.graphics.Color.White,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+            }
+        }
+
+        // Z-Library Mirror & Personal Domain Sheet
+        if (showZLibRouteSheet && isZLibraryMode) {
+            var customInput by remember(showZLibRouteSheet) { mutableStateOf(savedZLibCustomUrl) }
+            val officialMirrors = remember {
+                listOf(
+                    "推荐镜像 · z-lib.gd" to "https://z-lib.gd/",
+                    "备用镜像 · z-lib.fm" to "https://z-lib.fm/",
+                    "中文镜像 · zh.z-library.sk" to "https://zh.z-library.sk/",
+                    "备用镜像 · 1lib.sk" to "https://1lib.sk/",
+                    "原默认入口 · z-lib.by" to "https://z-lib.by/",
+                )
+            }
+            ModalBottomSheet(
+                onDismissRequest = { showZLibRouteSheet = false },
+                containerColor = palette.bgSurface,
+                contentColor = palette.textPrimary,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 18.dp, vertical = 6.dp)
+                        .padding(bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Z-Library 线路与阅读工具", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                    Text(
+                        "已为 Z-Library 自动放开跨子域 Cookie、存储权限与在线阅读新窗口支持。若加载偏慢，建议切换镜像或填入登录后的个人专属域名（Personal Domain）。",
+                        fontSize = 12.5.sp,
+                        color = palette.textSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.accentSoft)
+                                .clickable {
+                                    showZLibRouteSheet = false
+                                    getCurrentSession()?.reload()
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("刷新当前页", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.bgElevated)
+                                .clickable {
+                                    showZLibRouteSheet = false
+                                    val targetUrl = activeTab?.url?.takeIf { BrowserUrlHandler.isSafeWebUrl(it) } ?: launchRequest.initialUrl
+                                    runCatching {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                    }
+                                }
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text("系统浏览器打开", fontSize = 13.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
+                        }
+                    }
+
+                    // Personal domain input
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.bgElevated)
+                            .border(0.7.dp, palette.divider, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        BasicTextField(
+                            value = customInput,
+                            onValueChange = { customInput = it },
+                            singleLine = true,
+                            textStyle = TextStyle(color = palette.textPrimary, fontSize = 13.5.sp),
+                            cursorBrush = SolidColor(palette.accent),
+                            modifier = Modifier.weight(1f),
+                            decorationBox = { inner ->
+                                if (customInput.isBlank()) {
+                                    Text("填入你的专属个人域名（如 https://xxx.sk）", fontSize = 13.sp, color = palette.textMuted)
+                                }
+                                inner()
+                            },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "保存并访问",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                            modifier = Modifier
+                                .clickable {
+                                    val raw = customInput.trim()
+                                    val normalized = if (raw.isBlank()) "" else if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
+                                    zLibPrefs.edit().putString("custom_domain", normalized).apply()
+                                    savedZLibCustomUrl = normalized
+                                    showZLibRouteSheet = false
+                                    if (normalized.isNotBlank()) {
+                                        navigateActiveTab(normalized)
+                                        Toast.makeText(context, "已保存为默认 Z-Library 域名", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(palette.bgElevated),
+                    ) {
+                        officialMirrors.forEachIndexed { idx, (label, url) ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        zLibPrefs.edit().putString("custom_domain", url).apply()
+                                        savedZLibCustomUrl = url
+                                        showZLibRouteSheet = false
+                                        navigateActiveTab(url)
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(label, fontSize = 14.sp, color = palette.textPrimary)
+                                if (activeTab?.url?.contains(BrowserUrlHandler.extractHost(url), ignoreCase = true) == true) {
+                                    Text("当前", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = palette.accent)
+                                }
+                            }
+                            if (idx < officialMirrors.lastIndex) {
+                                HorizontalDivider(color = palette.divider.copy(alpha = 0.6f), thickness = 0.5.dp)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1322,11 +1530,24 @@ fun BrowserScreen(
     }
 }
 
+private fun isZLibraryHost(host: String): Boolean {
+    val h = host.trim().lowercase(Locale.ROOT)
+    if (h.isBlank()) return false
+    return h.contains("z-lib") ||
+        h.contains("z-library") ||
+        h.contains("1lib.") ||
+        h.contains("singlelogin") ||
+        h.contains("zlib") ||
+        h.contains("booksc.")
+}
+
 private fun acquireOrCreateGeckoSessionForTab(
     context: Context,
     tab: BrowserTab,
     browserManager: BrowserManager,
     isDarkUi: Boolean,
+    relaxedReaderMode: Boolean = false,
+    skipInitialLoad: Boolean = false,
     onPauseMusicForWebMedia: () -> Unit,
     onScrollBarsToggle: (Boolean) -> Unit,
     onFullScreenChange: (Boolean) -> Unit,
@@ -1348,11 +1569,17 @@ private fun acquireOrCreateGeckoSessionForTab(
 
     val settingsState = browserManager.settings.state.value
     val runtime = GeckoRuntimeHost.getOrCreate(context, settingsState)
-    GeckoRuntimeHost.applyRuntimeSettings(settingsState, isDarkUi)
+    if (relaxedReaderMode) {
+        GeckoRuntimeHost.applyRelaxedSiteCookieMode(true, settingsState, isDarkUi)
+    } else {
+        GeckoRuntimeHost.applyRuntimeSettings(settingsState, isDarkUi)
+    }
 
     val host = BrowserUrlHandler.extractHost(tab.url)
     val siteSetting = browserManager.permissionManager.getSiteSetting(host)
-    val useTrackingProtection = settingsState.protectionLevel != BrowserProtectionLevel.OFF &&
+    val isRelaxedSite = relaxedReaderMode || isZLibraryHost(host)
+    val useTrackingProtection = !isRelaxedSite &&
+        settingsState.protectionLevel != BrowserProtectionLevel.OFF &&
         !browserManager.adBlocker.isSiteWhitelisted(host)
 
     val sessionSettings = GeckoSessionSettings.Builder()
@@ -1405,13 +1632,18 @@ private fun acquireOrCreateGeckoSessionForTab(
         ): GeckoResult<AllowOrDeny> {
             val rawUri = request.uri.trim()
             val scheme = runCatching { Uri.parse(rawUri).scheme?.lowercase(Locale.ROOT) }.getOrNull().orEmpty()
-            if (scheme == "javascript" || scheme == "file" || scheme == "content") {
+            if (scheme == "file" || scheme == "content") {
                 return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
+            if (scheme == "javascript") {
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
             }
             if (scheme == "http" || scheme == "https" || scheme == "about" || scheme == "blob" || scheme == "data") {
                 val curSettings = browserManager.settings.state.value
                 val pageHost = BrowserUrlHandler.extractHost(browserManager.tabManager.tabs.value.firstOrNull { it.id == tabId }?.url)
-                if (scheme.startsWith("http") &&
+                val skipBlocking = isRelaxedSite || isZLibraryHost(pageHost) || isZLibraryHost(BrowserUrlHandler.extractHost(rawUri))
+                if (!skipBlocking &&
+                    scheme.startsWith("http") &&
                     curSettings.adBlockEnabled &&
                     curSettings.protectionLevel != BrowserProtectionLevel.OFF &&
                     browserManager.adBlocker.evaluateRequest(
@@ -1445,18 +1677,54 @@ private fun acquireOrCreateGeckoSessionForTab(
         override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession> {
             val curSettings = browserManager.settings.state.value
             val clean = uri.trim()
-            if (!BrowserUrlHandler.isSafeWebUrl(clean)) {
+            val pageHost = BrowserUrlHandler.extractHost(browserManager.tabManager.tabs.value.firstOrNull { it.id == tabId }?.url)
+            val allowNativePopupSession = isRelaxedSite || isZLibraryHost(pageHost) || isZLibraryHost(BrowserUrlHandler.extractHost(clean))
+            val isBlankPopup = clean.isBlank() || clean.equals("about:blank", ignoreCase = true)
+
+            if (!allowNativePopupSession && !BrowserUrlHandler.isSafeWebUrl(clean)) {
                 return GeckoResult.fromValue(null)
             }
-            if (curSettings.blockPopups) {
-                // Controlled same-app tab navigation for user-initiated target=_blank links without pop-under spam
-                val pageHost = BrowserUrlHandler.extractHost(browserManager.tabManager.tabs.value.firstOrNull { it.id == tabId }?.url)
+            if (!allowNativePopupSession && curSettings.blockPopups) {
                 if (browserManager.adBlocker.evaluateRequest(clean, pageHost, isMainFrame = false, adBlockEnabled = curSettings.adBlockEnabled, trackerBlockEnabled = curSettings.trackerBlockEnabled) != com.bilipure.music.core.browser.BrowserAdBlocker.BlockReason.NONE) {
                     browserManager.tabManager.updateTab(tabId) { it.copy(blockedAdsCount = it.blockedAdsCount + 1) }
                     return GeckoResult.fromValue(null)
                 }
             }
-            // Open inside the same tab smoothly if target=_blank
+            // For Z-Library / web readers / about:blank auth handoffs, return a real live GeckoSession
+            // so window.opener, cookies, and POST/reader context are preserved cleanly!
+            if (allowNativePopupSession || isBlankPopup) {
+                val childTab = browserManager.tabManager.createNewTab(
+                    url = clean.ifBlank { "about:blank" },
+                    title = if (isBlankPopup) "在线阅读" else BrowserUrlHandler.extractHost(clean).ifBlank { "新页面" },
+                    isIncognito = tab.isIncognito,
+                    select = true,
+                )
+                val childSession = acquireOrCreateGeckoSessionForTab(
+                    context = context,
+                    tab = childTab,
+                    browserManager = browserManager,
+                    isDarkUi = isDarkUi,
+                    relaxedReaderMode = allowNativePopupSession,
+                    skipInitialLoad = true,
+                    onPauseMusicForWebMedia = onPauseMusicForWebMedia,
+                    onScrollBarsToggle = onScrollBarsToggle,
+                    onFullScreenChange = onFullScreenChange,
+                    onPendingDownload = onPendingDownload,
+                    onExternalRedirect = onExternalRedirect,
+                    onSitePermissionPrompt = onSitePermissionPrompt,
+                    onLongPressTarget = onLongPressTarget,
+                    onSslError = onSslError,
+                    onWebError = onWebError,
+                    onReaderArticleReady = onReaderArticleReady,
+                    onAutoReaderAvailable = onAutoReaderAvailable,
+                    onPageTextResult = onPageTextResult,
+                    onOpenImageLightbox = onOpenImageLightbox,
+                    onFindResult = onFindResult,
+                    onSessionCrashed = onSessionCrashed,
+                )
+                return GeckoResult.fromValue(childSession)
+            }
+            // Open inside the same tab smoothly for regular target=_blank links
             session.loadUri(clean)
             return GeckoResult.fromValue(null)
         }
@@ -1504,12 +1772,14 @@ private fun acquireOrCreateGeckoSessionForTab(
             if (success && currentTab != null && !currentTab.isIncognito && BrowserUrlHandler.isSafeWebUrl(currentTab.url)) {
                 browserManager.historyManager.recordVisit(currentTab.title, currentTab.url, isIncognito = currentTab.isIncognito)
             }
-            // Re-sync built-in extension settings to the freshly loaded DOM
+            // Re-sync built-in extension settings to the freshly loaded DOM (skip on Z-Library web readers)
             val curHost = BrowserUrlHandler.extractHost(currentTab?.url)
-            browserManager.tabManager.postExtensionMessage(
-                tabId,
-                BrowserTabManager.buildExtensionConfigMessage(browserManager.settings.state.value, curHost, isDarkUi),
-            )
+            if (!isRelaxedSite && !isZLibraryHost(curHost)) {
+                browserManager.tabManager.postExtensionMessage(
+                    tabId,
+                    BrowserTabManager.buildExtensionConfigMessage(browserManager.settings.state.value, curHost, isDarkUi),
+                )
+            }
         }
 
         override fun onSecurityChange(
@@ -1693,6 +1963,10 @@ private fun acquireOrCreateGeckoSessionForTab(
                         }
                     }
                 }
+                GeckoSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS,
+                GeckoSession.PermissionDelegate.PERMISSION_PERSISTENT_STORAGE -> {
+                    result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                }
                 else -> result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
             }
             return result
@@ -1709,14 +1983,16 @@ private fun acquireOrCreateGeckoSessionForTab(
                         browserManager.tabManager.registerPort(tabId, port)
                         val curTab = browserManager.tabManager.tabs.value.firstOrNull { it.id == tabId }
                         val curHost = BrowserUrlHandler.extractHost(curTab?.url)
-                        runCatching {
-                            port.postMessage(
-                                BrowserTabManager.buildExtensionConfigMessage(
-                                    browserManager.settings.state.value,
-                                    curHost,
-                                    isDarkUi,
+                        if (!isRelaxedSite && !isZLibraryHost(curHost)) {
+                            runCatching {
+                                port.postMessage(
+                                    BrowserTabManager.buildExtensionConfigMessage(
+                                        browserManager.settings.state.value,
+                                        curHost,
+                                        isDarkUi,
+                                    )
                                 )
-                            )
+                            }
                         }
                         port.setDelegate(object : WebExtension.PortDelegate {
                             override fun onPortMessage(message: Any, p: WebExtension.Port) {
@@ -1777,14 +2053,18 @@ private fun acquireOrCreateGeckoSessionForTab(
         }
     }
 
-    session.open(runtime)
+    if (!skipInitialLoad) {
+        session.open(runtime)
+    }
     browserManager.tabManager.registerLiveSession(tabId, session)
 
-    val savedState = browserManager.tabManager.getSavedSessionState(tabId)
-    if (savedState != null && !tab.isIncognito) {
-        runCatching { session.restoreState(savedState) }
-    } else if (BrowserUrlHandler.isSafeWebUrl(tab.url)) {
-        session.loadUri(tab.url)
+    if (!skipInitialLoad) {
+        val savedState = browserManager.tabManager.getSavedSessionState(tabId)
+        if (savedState != null && !tab.isIncognito) {
+            runCatching { session.restoreState(savedState) }
+        } else if (BrowserUrlHandler.isSafeWebUrl(tab.url)) {
+            session.loadUri(tab.url)
+        }
     }
     return session
 }

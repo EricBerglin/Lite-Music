@@ -195,8 +195,8 @@ fun VerticalVideoFeedScreen(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val palette = LocalBiliPurePalette.current
-    val biliPink = Color(0xFF8B5CF6)
-    val purpleActive = Color(0xFFA855F7)
+    val biliPink = Color(0xFFE84A85)
+    val purpleActive = Color(0xFFFF5C93)
     val acFunVideoService = remember { AcFunVideoService() }
 
     val feedEntries = remember(anchorVideo?.bvid) {
@@ -1125,7 +1125,7 @@ fun VerticalVideoFeedScreen(
                                         .align(Alignment.CenterStart)
                                         .padding(start = 16.dp)
                                         .clip(RoundedCornerShape(50))
-                                        .background(if (ready) Color(0xDD8B5CF6) else Color(0xAA18181F))
+                                        .background(if (ready) Color(0xDDE84A85) else Color(0xAA18181F))
                                         .border(0.8.dp, Color(0x55FFFFFF), RoundedCornerShape(50))
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                 ) {
@@ -1284,7 +1284,7 @@ fun VerticalVideoFeedScreen(
                                         .size(20.dp)
                                         .pressableScale(0.88f)
                                         .clip(CircleShape)
-                                        .background(if (isFollowed) Color(0xFF4C1D95) else Color(0xFF8B5CF6))
+                                        .background(if (isFollowed) Color(0xFF5C1736) else Color(0xFFE84A85))
                                         .border(1.2.dp, Color.White, CircleShape)
                                         .clickable {
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1384,7 +1384,7 @@ fun VerticalVideoFeedScreen(
                                 .pressableScale(0.92f)
                                 .clip(CircleShape)
                                 .background(Color(0x7714141A))
-                                .border(0.8.dp, Color(0x55A855F7), CircleShape)
+                                .border(0.8.dp, Color(0x55FF5C93), CircleShape)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     isCleanPreviewMode = false
@@ -1394,7 +1394,7 @@ fun VerticalVideoFeedScreen(
                             Icon(
                                 imageVector = Icons.Rounded.Visibility,
                                 contentDescription = "恢复界面",
-                                tint = Color(0xFFD8B4FE),
+                                tint = Color(0xFFFFB3CE),
                                 modifier = Modifier.size(20.dp),
                             )
                         }
@@ -1532,10 +1532,10 @@ fun VerticalVideoFeedScreen(
                                 modifier = Modifier
                                     .size(20.dp)
                                     .clip(RoundedCornerShape(5.dp))
-                                    .background(if (danmakuEnabled) Color(0x338B5CF6) else Color.Transparent)
+                                    .background(if (danmakuEnabled) Color(0x33E84A85) else Color.Transparent)
                                     .border(
                                         width = 1.1.dp,
-                                        color = if (danmakuEnabled) Color(0xFFA855F7) else Color(0xFF8A8A96),
+                                        color = if (danmakuEnabled) Color(0xFFFF5C93) else Color(0xFF8A8A96),
                                         shape = RoundedCornerShape(5.dp),
                                     ),
                                 contentAlignment = Alignment.Center,
@@ -1544,7 +1544,7 @@ fun VerticalVideoFeedScreen(
                                     text = if (danmakuEnabled) "弹" else "禁",
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (danmakuEnabled) Color(0xFFD8B4FE) else Color(0xFF8A8A96),
+                                    color = if (danmakuEnabled) Color(0xFFFFB3CE) else Color(0xFF8A8A96),
                                 )
                             }
                         }
@@ -1586,7 +1586,7 @@ fun VerticalVideoFeedScreen(
                         Icon(
                             imageVector = Icons.Rounded.VisibilityOff,
                             contentDescription = "无UI预览",
-                            tint = Color(0xFFD8B4FE),
+                            tint = Color(0xFFFFB3CE),
                             modifier = Modifier.size(19.dp),
                         )
                     }
@@ -1675,6 +1675,9 @@ fun VerticalVideoFeedScreen(
         }
 
         // Bilibili-style In-Place Detail Sheet (简介 | 评论) gliding seamlessly up beneath the live playing video!
+        val isSunnyVertical = com.bilipure.music.ui.theme.LocalVideoSunnyMode.current
+        val verticalPanelBg = if (isSunnyVertical) Color(0xFFF6FAFF) else Color(0xFF111116)
+        val verticalPanelBorder = if (isSunnyVertical) Color(0x241D8BFF) else Color(0x22FFFFFF)
         if (detailPanelProgress > 0.01f) {
             val target = detailTarget ?: retainedDetailTarget
             Box(
@@ -1682,8 +1685,8 @@ fun VerticalVideoFeedScreen(
                     .fillMaxWidth()
                     .height(detailPanelHeight)
                     .align(Alignment.BottomCenter)
-                    .background(Color(0xFF111116))
-                    .border(0.6.dp, Color(0x22FFFFFF)),
+                    .background(verticalPanelBg)
+                    .border(0.6.dp, verticalPanelBorder),
             ) {
                 if (target != null) {
                     BiliStoryInlineDetailPanel(
@@ -1768,8 +1771,8 @@ fun VerticalVideoFeedScreen(
                     .height(commentPanelHeight)
                     .align(Alignment.BottomCenter)
                     .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                    .background(Color(0xFF121215))
-                    .border(0.6.dp, Color(0x26FFFFFF), RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)),
+                    .background(verticalPanelBg)
+                    .border(0.6.dp, verticalPanelBorder, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)),
             ) {
                 if (target != null) {
                     VideoCommentsSheet(
@@ -1784,6 +1787,7 @@ fun VerticalVideoFeedScreen(
                         },
                         onDismiss = { commentTarget = null },
                         aiMusicService = aiMusicService,
+                        isDeepSeekConfigured = aiMusicService.isAiConfigured(),
                         videoTitle = target.title,
                         videoDesc = target.desc,
                         videoAuthor = target.authorName,
@@ -1795,12 +1799,17 @@ fun VerticalVideoFeedScreen(
         }
     }
 
+    val isSunnyVerticalSheet = com.bilipure.music.ui.theme.LocalVideoSunnyMode.current
+    val verticalSheetPalette = remember(isSunnyVerticalSheet) {
+        com.bilipure.music.ui.theme.videoFloorPalette(isSunnyVerticalSheet)
+    }
+
     // More Actions Sheet
     moreTarget?.let { target ->
         ModalBottomSheet(
             onDismissRequest = { moreTarget = null },
-            containerColor = palette.bgSurface,
-            contentColor = palette.textPrimary,
+            containerColor = verticalSheetPalette.bgSurface,
+            contentColor = verticalSheetPalette.textPrimary,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         ) {
             Column(
@@ -1814,16 +1823,16 @@ fun VerticalVideoFeedScreen(
                     text = target.title,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
-                    color = palette.textPrimary,
+                    color = verticalSheetPalette.textPrimary,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(6.dp))
-                HorizontalDivider(color = palette.divider)
+                HorizontalDivider(color = verticalSheetPalette.divider)
                 Text(
                     text = "进入完整详情页（选清晰度 / 弹幕 / 完整评论）",
                     fontSize = 14.sp,
-                    color = palette.textPrimary,
+                    color = verticalSheetPalette.textPrimary,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
@@ -1835,7 +1844,7 @@ fun VerticalVideoFeedScreen(
                 Text(
                     text = "仅听音频（加入 MikuMiku 播放）",
                     fontSize = 14.sp,
-                    color = palette.textPrimary,
+                    color = verticalSheetPalette.textPrimary,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable {
@@ -1851,19 +1860,19 @@ fun VerticalVideoFeedScreen(
     if (showDanmakuInputDialog) {
         AlertDialog(
             onDismissRequest = { showDanmakuInputDialog = false },
-            containerColor = Color(0xFF14141A),
-            title = { Text("发送弹幕", color = Color.White, fontWeight = FontWeight.Bold) },
+            containerColor = verticalSheetPalette.bgSurface,
+            title = { Text("发送弹幕", color = verticalSheetPalette.textPrimary, fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
                     value = danmakuInputText,
                     onValueChange = { danmakuInputText = it.take(60) },
-                    placeholder = { Text("发条友善的弹幕见证当下…", color = Color(0xFF7B7B86)) },
+                    placeholder = { Text("发条友善的弹幕见证当下…", color = verticalSheetPalette.textMuted) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = Color(0xFFA855F7),
-                        unfocusedBorderColor = Color(0x33FFFFFF),
+                        focusedTextColor = verticalSheetPalette.textPrimary,
+                        unfocusedTextColor = verticalSheetPalette.textPrimary,
+                        focusedBorderColor = verticalSheetPalette.brandAccent,
+                        unfocusedBorderColor = verticalSheetPalette.divider,
                     ),
                 )
             },
@@ -1877,16 +1886,16 @@ fun VerticalVideoFeedScreen(
                             timeMs = nowMs,
                             text = msg,
                             mode = 1,
-                            colorRgb = 0xD8B4FE,
+                            colorRgb = 0xFFB3CE,
                         )
                         showDanmakuInputDialog = false
                         danmakuInputText = ""
                         Toast.makeText(context, "已发送弹幕：$msg", Toast.LENGTH_SHORT).show()
                     },
-                ) { Text("发送", color = Color(0xFFA855F7)) }
+                ) { Text("发送", color = verticalSheetPalette.brandAccent) }
             },
             dismissButton = {
-                TextButton(onClick = { showDanmakuInputDialog = false }) { Text("取消", color = Color(0xFFA8A8B3)) }
+                TextButton(onClick = { showDanmakuInputDialog = false }) { Text("取消", color = verticalSheetPalette.textSecondary) }
             },
         )
     }
@@ -1904,8 +1913,8 @@ private fun StoryPurpleLittleTvProgressBar(
 ) {
     val safeFrac = fraction.coerceIn(0f, 1f)
     var latestFrac by remember { mutableFloatStateOf(safeFrac) }
-    val purpleTrack = Color(0xFF8B5CF6)
-    val purpleThumb = Color(0xFFA855F7)
+    val purpleTrack = Color(0xFFE84A85)
+    val purpleThumb = Color(0xFFFF5C93)
 
     Box(
         modifier = Modifier
@@ -2090,16 +2099,23 @@ private fun BiliStoryInlineDetailPanel(
     onOpenRelatedVideo: (BiliVideoItem) -> Unit,
     onCloseDetail: () -> Unit,
 ) {
-    val purpleFill = Color(0xFF8B5CF6)
-    val purpleBright = Color(0xFFA855F7)
-    val textPrimary = Color(0xFFF5F5F7)
-    val textSecondary = Color(0xFFA8A8B3)
-    val textMuted = Color(0xFF7B7B86)
+    val isSunny = com.bilipure.music.ui.theme.LocalVideoSunnyMode.current
+    val panelBg = if (isSunny) Color(0xFFF6FAFF) else Color(0xFF111116)
+    val elevatedBg = if (isSunny) Color(0xFFEAF3FE) else Color(0xFF1C1C26)
+    val mutedBtnBg = if (isSunny) Color(0xFFE6F1FD) else Color(0xFF23232F)
+    val skeletonBg = if (isSunny) Color(0xFFE6EFFA) else Color(0xFF1C1C24)
+    val dividerColor = if (isSunny) Color(0x1E1D8BFF) else Color(0x1CFFFFFF)
+    val purpleFill = if (isSunny) Color(0xFF1D8BFF) else Color(0xFFE84A85)
+    val purpleBright = if (isSunny) Color(0xFF1D8BFF) else Color(0xFFFF5C93)
+    val textPrimary = if (isSunny) Color(0xFF0F172A) else Color(0xFFF5F5F7)
+    val textSecondary = if (isSunny) Color(0xFF475569) else Color(0xFFA8A8B3)
+    val textMuted = if (isSunny) Color(0xFF7B8CA3) else Color(0xFF7B7B86)
+    val iconInactive = if (isSunny) Color(0xFF334155) else Color(0xFFD4D4DC)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF111116)),
+            .background(panelBg),
     ) {
         // Bilibili-style Top Tab Bar: 简介 | 评论 N  +  Collapse (收起)
         Row(
@@ -2143,7 +2159,7 @@ private fun BiliStoryInlineDetailPanel(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(50))
-                    .background(Color(0xFF1C1C26))
+                    .background(elevatedBg)
                     .clickable(onClick = onCloseDetail)
                     .padding(horizontal = 10.dp, vertical = 5.dp),
             ) {
@@ -2151,7 +2167,7 @@ private fun BiliStoryInlineDetailPanel(
             }
         }
 
-        HorizontalDivider(color = Color(0x1CFFFFFF), thickness = 0.6.dp)
+        HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
 
         if (selectedTab == 1 && !video.isAcFun) {
             Box(modifier = Modifier.fillMaxSize()) {
@@ -2163,6 +2179,7 @@ private fun BiliStoryInlineDetailPanel(
                     onSeekToMs = onSeekToMs,
                     onDismiss = onCloseDetail,
                     aiMusicService = aiMusicService,
+                    isDeepSeekConfigured = aiMusicService.isAiConfigured(),
                     videoTitle = video.title,
                     videoDesc = video.desc,
                     videoAuthor = video.authorName,
@@ -2199,7 +2216,7 @@ private fun BiliStoryInlineDetailPanel(
                                 modifier = Modifier
                                     .size(38.dp)
                                     .clip(CircleShape)
-                                    .background(Color(0xFF22222C)),
+                                    .background(elevatedBg),
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
@@ -2224,7 +2241,7 @@ private fun BiliStoryInlineDetailPanel(
                             modifier = Modifier
                                 .pressableScale(0.94f)
                                 .clip(RoundedCornerShape(50))
-                                .background(if (isFollowed) Color(0xFF23232F) else purpleFill)
+                                .background(if (isFollowed) mutedBtnBg else purpleFill)
                                 .clickable(onClick = onToggleFollow)
                                 .padding(horizontal = 16.dp, vertical = 7.dp),
                         ) {
@@ -2305,7 +2322,7 @@ private fun BiliStoryInlineDetailPanel(
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = label,
-                                    tint = if (active) purpleBright else Color(0xFFD4D4DC),
+                                    tint = if (active) purpleBright else iconInactive,
                                     modifier = Modifier.size(22.dp),
                                 )
                                 Text(
@@ -2319,7 +2336,7 @@ private fun BiliStoryInlineDetailPanel(
                 }
 
                 item(key = "detail_divider") {
-                    HorizontalDivider(color = Color(0x18FFFFFF), thickness = 0.6.dp)
+                    HorizontalDivider(color = dividerColor, thickness = 0.6.dp)
                 }
 
                 // 4. Related Videos Skeleton (matching Bilibili smooth skeleton while fetching!) or Real List
@@ -2334,7 +2351,7 @@ private fun BiliStoryInlineDetailPanel(
                                     .width(132.dp)
                                     .height(78.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF1C1C24)),
+                                    .background(skeletonBg),
                             )
                             Column(
                                 modifier = Modifier.weight(1f),
@@ -2345,14 +2362,14 @@ private fun BiliStoryInlineDetailPanel(
                                         .fillMaxWidth(0.9f)
                                         .height(14.dp)
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(Color(0xFF1C1C24)),
+                                        .background(skeletonBg),
                                 )
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth(0.65f)
                                         .height(12.dp)
                                         .clip(RoundedCornerShape(6.dp))
-                                        .background(Color(0xFF1A1A22)),
+                                        .background(elevatedBg),
                                 )
                             }
                         }
@@ -2374,7 +2391,7 @@ private fun BiliStoryInlineDetailPanel(
                                     .width(132.dp)
                                     .height(78.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(Color(0xFF1A1A22)),
+                                    .background(elevatedBg),
                             ) {
                                 AsyncImage(
                                     model = rel.coverUrl,

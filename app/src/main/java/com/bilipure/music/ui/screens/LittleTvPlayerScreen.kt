@@ -389,6 +389,17 @@ fun LittleTvPlayerScreen(
     // DeepSeek Video Intelligence state (per-video grounded transcript/chapter context + multi-turn chat)
     var videoAiContext by remember { mutableStateOf<BiliVideoAiContext?>(null) }
     var isPreparingAiContext by remember { mutableStateOf(false) }
+
+    // AI In-Video Ad / Sponsor Detection & Skip state
+    val aiAdSkipEnabled by preferences.aiAdSkipEnabled.collectAsState()
+    val aiAdAutoSkip by preferences.aiAdAutoSkip.collectAsState()
+    var detectedAdSegments by remember { mutableStateOf<List<com.bilipure.music.core.ai.VideoAdSegment>>(emptyList()) }
+    var adScanSummary by remember { mutableStateOf("") }
+    var isScanningAds by remember { mutableStateOf(false) }
+    var adScanNonce by remember { mutableIntStateOf(0) }
+    var dismissedAdKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var autoSkippedAdKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var undoAutoSkipBanner by remember { mutableStateOf<Pair<com.bilipure.music.core.ai.VideoAdSegment, Long>?>(null) }
     var aiStarterQuestions by remember {
         mutableStateOf(
             listOf(
@@ -659,6 +670,12 @@ fun LittleTvPlayerScreen(
         danmakuList = emptyList()
         videoAiContext = null
         isPreparingAiContext = false
+        detectedAdSegments = emptyList()
+        adScanSummary = ""
+        isScanningAds = false
+        dismissedAdKeys = emptySet()
+        autoSkippedAdKeys = emptySet()
+        undoAutoSkipBanner = null
         aiMessages = emptyList()
         isAiThinking = false
         aiStarterQuestions = listOf(
@@ -816,6 +833,91 @@ fun LittleTvPlayerScreen(
         }
     }
 
+    // Background AI In-Video Ad / Sponsor Detection (powered by DeepSeek + local fallback)
+    LaunchedEffect(video.bvid, video.cid, aiAdSkipEnabled, isDeepSeekConfigured, adScanNonce) {
+        if (!aiAdSkipEnabled || video.isAcFun || video.isYouTube) return@LaunchedEffect
+        val targetBvid = video.bvid
+        if (targetBvid.isBlank()) return@LaunchedEffect
+        if (adScanNonce == 0) {
+            aiMusicService.videoAdDetector.peekCached(targetBvid)?.let { cached ->
+                detectedAdSegments = cached.segments
+                adScanSummary = cached.summary
+                return@LaunchedEffect
+            }
+            // Wait briefly so danmaku & video metadata finish loading without delaying playback startup
+            delay(2_000L)
+        }
+        val effectiveDur = (durationMs / 1000L).toInt().takeIf { it > 0 } ?: video.durationSec
+        if (effectiveDur in 1 until 45) return@LaunchedEffect
+        if (video.bvid != targetBvid) return@LaunchedEffect
+
+        isScanningAds = true
+        val ctx = videoAiContext?.takeIf { it.bvid == targetBvid } ?: run {
+            runCatching {
+                biliApi.getVideoAiContext(
+                    video = if (video.durationSec <= 0 && effectiveDur > 0) video.copy(durationSec = effectiveDur) else video,
+                    danmakus = danmakuList,
+                )
+            }.getOrElse {
+                BiliVideoAiContext(
+                    bvid = video.bvid,
+                    title = video.title,
+                    authorName = video.authorName,
+                    durationSec = effectiveDur,
+                    desc = video.desc,
+                    tname = video.tname,
+                )
+            }.also { loaded ->
+                if (video.bvid == targetBvid) videoAiContext = loaded
+            }
+        }
+        val scanResult = runCatching {
+            aiMusicService.videoAdDetector.detectAdSegments(
+                ctx = ctx,
+                forceRefresh = adScanNonce > 0,
+            )
+        }.getOrNull()
+        if (video.bvid == targetBvid) {
+            isScanningAds = false
+            if (scanResult != null) {
+                detectedAdSegments = scanResult.segments
+                adScanSummary = scanResult.summary
+            }
+        }
+    }
+
+    // Active ad segment at current playback timestamp + optional automatic skip for high-confidence ads
+    val activeAdSegment = remember(detectedAdSegments, positionMs, dismissedAdKeys, aiAdSkipEnabled) {
+        if (!aiAdSkipEnabled || detectedAdSegments.isEmpty()) {
+            null
+        } else {
+            val posSec = (positionMs / 1000L).toInt()
+            detectedAdSegments.firstOrNull { seg ->
+                seg.stableKey !in dismissedAdKeys && posSec in seg.startSec until seg.endSec
+            }
+        }
+    }
+    LaunchedEffect(activeAdSegment?.stableKey, aiAdAutoSkip, isDraggingSlider) {
+        val seg = activeAdSegment ?: return@LaunchedEffect
+        if (!aiAdAutoSkip || isDraggingSlider) return@LaunchedEffect
+        if (seg.confidence < 0.80 || seg.stableKey in autoSkippedAdKeys) return@LaunchedEffect
+        val prevPosMs = positionMs
+        val targetMs = (seg.endSec * 1000L).coerceAtMost((durationMs - 500L).coerceAtLeast(0L))
+        if (targetMs > prevPosMs + 2_000L) {
+            autoSkippedAdKeys = autoSkippedAdKeys + seg.stableKey
+            exoPlayer.seekTo(targetMs)
+            positionMs = targetMs
+            undoAutoSkipBanner = seg to prevPosMs
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    LaunchedEffect(undoAutoSkipBanner) {
+        if (undoAutoSkipBanner != null) {
+            delay(4_500L)
+            undoAutoSkipBanner = null
+        }
+    }
+
     // Lazily gather full video transcript, official chapters, tags, danmaku & hot comments when AI sheet opens
     LaunchedEffect(showAiSheet, video.bvid, video.cid) {
         if (!showAiSheet) return@LaunchedEffect
@@ -844,11 +946,22 @@ fun LittleTvPlayerScreen(
         }
     }
 
-    fun submitVideoAiQuestion(question: String, isSummary: Boolean) {
+    var activeAiCollectionRecordId by remember(video.bvid) { mutableStateOf<String?>(null) }
+
+    fun submitVideoAiQuestion(
+        question: String,
+        isSummary: Boolean,
+        explicitKind: com.bilipure.music.core.ai.AiCollectionKind? = null,
+    ) {
         val clean = question.trim()
         if (clean.isBlank() || isAiThinking) return
         val targetBvid = video.bvid
-        val userMsg = VideoAiChatMessage(id = aiMsgIdSeq++, isUser = true, text = clean)
+        val userVisibleText = when (explicitKind) {
+            com.bilipure.music.core.ai.AiCollectionKind.ANALYSIS -> "AI 分析（简短速览）"
+            com.bilipure.music.core.ai.AiCollectionKind.SUMMARY -> "AI 总结（深度长文）"
+            null -> clean
+        }
+        val userMsg = VideoAiChatMessage(id = aiMsgIdSeq++, isUser = true, text = userVisibleText)
         val historySnapshot = aiMessages
         aiMessages = aiMessages + userMsg
         isAiThinking = true
@@ -876,23 +989,60 @@ fun LittleTvPlayerScreen(
             }
             val activeModelSnapshot = aiModel
             val activeDepthSnapshot = aiThinkingDepth
+            val effectivePrompt = when (explicitKind) {
+                com.bilipure.music.core.ai.AiCollectionKind.ANALYSIS ->
+                    "请做一次【简短的 AI 分析】（控制在 150~220 字内，直接清晰，不要写长篇大论）：\n1) 一句话概括核心主题与看点；\n2) 提炼 2~3 个最关键亮点或信息增量；\n3) 一句话说明适合哪类观众看。"
+                com.bilipure.music.core.ai.AiCollectionKind.SUMMARY ->
+                    "请做一次【全面详尽的 AI 深度总结】（结构清晰、内容充分，约 600~1000 字）：\n1) 核心主旨与背景定位；\n2) 按逻辑分点详细拆解视频的关键内容、论据、步骤或细节干货；\n3) 值得关注的延伸思考、实用结论或避坑提醒。"
+                null -> clean
+            }
             val result = runCatching {
                 aiMusicService.askAboutVideo(
                     ctx = ctx,
                     history = historySnapshot,
-                    question = clean,
-                    isSummaryRequest = isSummary,
+                    question = effectivePrompt,
+                    isSummaryRequest = isSummary || explicitKind == com.bilipure.music.core.ai.AiCollectionKind.SUMMARY,
                     model = activeModelSnapshot,
                     thinkingDepth = activeDepthSnapshot,
                 )
             }
             if (video.bvid == targetBvid) {
                 result.onSuccess { answer ->
+                    val modelTag = "${activeModelSnapshot.shortLabel} · 深度${activeDepthSnapshot.shortLabel}"
+                    val savedKind = explicitKind ?: if (isSummary) com.bilipure.music.core.ai.AiCollectionKind.SUMMARY else null
+                    val cleanAnswer = answer.replace("**", "").trim()
+                    val contextBrief = buildString {
+                        if (ctx.tname.isNotBlank()) append("分区：${ctx.tname}；")
+                        if (ctx.desc.isNotBlank()) append("简介：${ctx.desc.take(360)}；")
+                        if (ctx.subtitles.isNotEmpty()) append("字幕节选：${ctx.subtitles.take(12).joinToString(" ") { it.content }.take(600)}")
+                    }
+                    if (savedKind != null) {
+                        val saved = com.bilipure.music.core.ai.AiCollectionStore.saveOrUpdate(
+                            context = context,
+                            kind = savedKind,
+                            sourceId = video.bvid,
+                            title = video.title,
+                            authorName = video.authorName,
+                            content = cleanAnswer,
+                            contextBrief = contextBrief,
+                            modelLabel = "DeepSeek · $modelTag",
+                            sourceType = "video",
+                        )
+                        activeAiCollectionRecordId = saved.id
+                    } else if (activeAiCollectionRecordId != null) {
+                        com.bilipure.music.core.ai.AiCollectionStore.appendFollowUpTurn(
+                            context = context,
+                            recordId = activeAiCollectionRecordId!!,
+                            userQuestion = clean,
+                            assistantReply = cleanAnswer,
+                        )
+                    }
+                    val badgeSuffix = if (savedKind != null) "\n\n（已自动存入 设置 → AI 收藏 · ${savedKind.labelZh}）" else ""
                     aiMessages = aiMessages + VideoAiChatMessage(
                         id = aiMsgIdSeq++,
                         isUser = false,
-                        text = answer,
-                        modelLabel = "${activeModelSnapshot.shortLabel} · 深度${activeDepthSnapshot.shortLabel}",
+                        text = cleanAnswer + badgeSuffix,
+                        modelLabel = modelTag,
                     )
                 }.onFailure { err ->
                     aiMessages = aiMessages + VideoAiChatMessage(
@@ -1914,7 +2064,7 @@ fun LittleTvPlayerScreen(
                         .background(Color(0xD9151026))
                         .border(
                             width = 1.dp,
-                            color = if (ready) Color(0xFFC084FC) else Color(0x55A78BFA),
+                            color = if (ready) Color(0xFFFF85AF) else Color(0x55FF85AF),
                             shape = RoundedCornerShape(16.dp),
                         )
                         .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -1927,7 +2077,7 @@ fun LittleTvPlayerScreen(
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
                             contentDescription = null,
-                            tint = if (ready) Color(0xFFD8B4FE) else Color(0xFFA855F7),
+                            tint = if (ready) Color(0xFFFFB3CE) else Color(0xFFFF5C93),
                             modifier = Modifier.size(18.dp),
                         )
                         Text(
@@ -1966,7 +2116,7 @@ fun LittleTvPlayerScreen(
                                 .fillMaxWidth(progress)
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(50))
-                                .background(if (ready) Color(0xFFD8B4FE) else Color(0xFFA855F7)),
+                                .background(if (ready) Color(0xFFFFB3CE) else Color(0xFFFF5C93)),
                         )
                     }
                 }
@@ -2057,6 +2207,7 @@ fun LittleTvPlayerScreen(
                     sliderDragFraction = sliderDragFraction,
                     isGestureSeeking = isGestureSeeking,
                     gestureSeekTargetMs = gestureSeekTargetMs,
+                    adSegments = if (aiAdSkipEnabled) detectedAdSegments else emptyList(),
                     onExitLandscape = {
                         hostActivity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                     },
@@ -2522,6 +2673,7 @@ fun LittleTvPlayerScreen(
                             },
                             track = { sliderState ->
                                 val fraction = sliderState.value.coerceIn(0f, 1f)
+                                val totalDurSec = (durationMs / 1000f).coerceAtLeast(1f)
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -2536,11 +2688,149 @@ fun LittleTvPlayerScreen(
                                             .clip(RoundedCornerShape(50))
                                             .background(biliPink),
                                     )
+                                    // Highlight AI-detected sponsor / ad ranges directly on the scrubber track
+                                    if (aiAdSkipEnabled && detectedAdSegments.isNotEmpty() && durationMs > 0L) {
+                                        Canvas(modifier = Modifier.fillMaxSize()) {
+                                            detectedAdSegments.forEach { seg ->
+                                                val sFrac = (seg.startSec / totalDurSec).coerceIn(0f, 1f)
+                                                val eFrac = (seg.endSec / totalDurSec).coerceIn(sFrac, 1f)
+                                                val xStart = size.width * sFrac
+                                                val w = (size.width * (eFrac - sFrac)).coerceAtLeast(4f)
+                                                drawRect(
+                                                    color = Color(0xFFFFB020),
+                                                    topLeft = Offset(xStart, 0f),
+                                                    size = androidx.compose.ui.geometry.Size(w, size.height),
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(28.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Floating AI Ad-Skip / Auto-Skip Undo Pill (visible over video even when controls are hidden!)
+            val currentUndoBanner = undoAutoSkipBanner
+            val showAdOverlayPill = aiAdSkipEnabled && (activeAdSegment != null || currentUndoBanner != null)
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showAdOverlayPill,
+                enter = fadeIn(tween(180)) + slideInHorizontally(initialOffsetX = { it / 3 }),
+                exit = fadeOut(tween(180)) + slideOutHorizontally(targetOffsetX = { it / 3 }),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(
+                        end = if (isLandscape) 24.dp else 12.dp,
+                        bottom = if (showControls) (if (isLandscape) 118.dp else 58.dp) else (if (isLandscape) 28.dp else 14.dp),
+                    ),
+            ) {
+                if (currentUndoBanner != null) {
+                    val (skippedSeg, prevPosMs) = currentUndoBanner
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xD910141E))
+                            .border(0.9.dp, Color(0x88FFB020), RoundedCornerShape(50))
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FastForward,
+                            contentDescription = null,
+                            tint = Color(0xFFFFB020),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "已自动跳过广告 · ${skippedSeg.label}",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Color(0x33FFFFFF))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    dismissedAdKeys = dismissedAdKeys + skippedSeg.stableKey
+                                    undoAutoSkipBanner = null
+                                    exoPlayer.seekTo(prevPosMs.coerceAtLeast(0L))
+                                    positionMs = prevPosMs.coerceAtLeast(0L)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 4.dp),
+                        ) {
+                            Text(
+                                text = "撤销",
+                                color = Color(0xFFFFD166),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
+                    }
+                } else if (activeAdSegment != null) {
+                    val seg = activeAdSegment
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xE010141E))
+                            .border(1.dp, Color(0xAAFFB020), RoundedCornerShape(50))
+                            .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val targetMs = (seg.endSec * 1000L).coerceAtMost((durationMs - 500L).coerceAtLeast(0L))
+                                    dismissedAdKeys = dismissedAdKeys + seg.stableKey
+                                    exoPlayer.seekTo(targetMs)
+                                    positionMs = targetMs
+                                    Toast.makeText(
+                                        context,
+                                        "已跳过广告（→ ${formatVideoDuration(seg.endSec)}）",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FastForward,
+                                contentDescription = null,
+                                tint = Color(0xFFFFB020),
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "跳过广告 · ${seg.label} → ${formatVideoDuration(seg.endSec)}",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(Color(0x28FFFFFF))
+                                .clickable {
+                                    dismissedAdKeys = dismissedAdKeys + seg.stableKey
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "×",
+                                color = Color(0xCCFFFFFF),
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
                             )
                         }
                     }
@@ -3177,6 +3467,47 @@ fun LittleTvPlayerScreen(
                 LittleTvSheetRow(Icons.Rounded.AspectRatio, "画面比例（当前：${aspectMode.label}）") {
                     showMoreSheet = false
                     showAspectSheet = true
+                }
+                LittleTvSheetRow(
+                    icon = Icons.Rounded.FastForward,
+                    label = when {
+                        !aiAdSkipEnabled -> "AI 识别跳广告（已关闭 · 点击开启）"
+                        isScanningAds -> "AI 识别跳广告（正在分析字幕与弹幕…）"
+                        detectedAdSegments.isNotEmpty() ->
+                            "AI 识别跳广告（发现 ${detectedAdSegments.size} 段 · ${if (aiAdAutoSkip) "自动跳过" else "一键跳过"}）"
+                        adScanSummary.isNotBlank() -> "AI 识别跳广告（$adScanSummary）"
+                        else -> "AI 识别跳广告（${if (aiAdAutoSkip) "自动跳过已开" else "手动点击跳过"}）"
+                    },
+                ) {
+                    if (!aiAdSkipEnabled) {
+                        preferences.setAiAdSkipEnabled(true)
+                        Toast.makeText(context, "已开启 AI 视频广告识别", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val nextAuto = !aiAdAutoSkip
+                        preferences.setAiAdAutoSkip(nextAuto)
+                        Toast.makeText(
+                            context,
+                            if (nextAuto) "已切换为高置信度广告自动跳过" else "已切换为广告浮窗一键跳过",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    }
+                }
+                if (aiAdSkipEnabled && !video.isAcFun && !video.isYouTube) {
+                    LittleTvSheetRow(
+                        icon = Icons.Rounded.AutoAwesome,
+                        label = if (isScanningAds) "正在用 DeepSeek 重新识别本视频广告…" else "重新用 DeepSeek 识别本视频广告片段",
+                    ) {
+                        if (!isDeepSeekConfigured) {
+                            showMoreSheet = false
+                            onOpenDeepSeekConfig()
+                        } else if (!isScanningAds) {
+                            dismissedAdKeys = emptySet()
+                            autoSkippedAdKeys = emptySet()
+                            adScanNonce++
+                            showMoreSheet = false
+                            Toast.makeText(context, "正在通过 DeepSeek 深度分析视频广告片段…", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
                 LittleTvSheetRow(Icons.Rounded.Tune, "弹幕设置（${if (danmakuConfig.enabled) "已开启 · ${danmakuList.size}条" else "已关闭"}）") {
                     showMoreSheet = false
@@ -4079,7 +4410,14 @@ fun LittleTvPlayerScreen(
             onSelectModel = { preferences.setVideoAiModel(it) },
             thinkingDepth = aiThinkingDepth,
             onSelectThinkingDepth = { preferences.setVideoAiThinkingDepth(it) },
-            onAskQuestion = { q, isSummary -> submitVideoAiQuestion(q, isSummary) },
+            onAskQuestion = { q, isSummary -> submitVideoAiQuestion(q, isSummary, null) },
+            onRequestAiMode = { kind ->
+                submitVideoAiQuestion(
+                    question = kind.labelZh,
+                    isSummary = kind == com.bilipure.music.core.ai.AiCollectionKind.SUMMARY,
+                    explicitKind = kind,
+                )
+            },
             onRecommendRelated = { recommendRelatedViaAi() },
             onClearChat = {
                 aiRequestJob?.cancel()
@@ -4128,8 +4466,8 @@ fun LittleTvPlayerScreen(
                     .align(Alignment.CenterEnd)
                     .width(landscapeSplitPanelWidth)
                     .fillMaxHeight()
-                    .background(Color(0xFF121215))
-                    .border(width = 0.6.dp, color = Color(0x22FFFFFF)),
+                    .background(if (palette.isDark) Color(0xFF121215) else Color(0xFFF6FAFF))
+                    .border(width = 0.6.dp, color = palette.divider),
             ) {
                 VideoCommentsSheet(
                     track = video.toAudioTrack(),
@@ -4181,6 +4519,7 @@ private fun LandscapePlayerControlsOverlay(
     sliderDragFraction: Float,
     isGestureSeeking: Boolean,
     gestureSeekTargetMs: Long,
+    adSegments: List<com.bilipure.music.core.ai.VideoAdSegment> = emptyList(),
     onExitLandscape: () -> Unit,
     onUnlockScreen: () -> Unit,
     onLockScreen: () -> Unit,
@@ -4203,7 +4542,8 @@ private fun LandscapePlayerControlsOverlay(
     onSliderFinished: () -> Unit,
 ) {
     val haptic = LocalHapticFeedback.current
-    val accentPurple = Color(0xFFA855F7)
+    val palette = LocalBiliPurePalette.current
+    val accentPurple = palette.brandAccent
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Landscape Lock-Only Overlay (when locked, show only unlock button on tap)
@@ -4220,7 +4560,7 @@ private fun LandscapePlayerControlsOverlay(
                     .size(42.dp)
                     .clip(CircleShape)
                     .background(Color(0x88000000))
-                    .border(1.dp, Color(0x66A855F7), CircleShape)
+                    .border(1.dp, Color(0x66FF5C93), CircleShape)
                     .clickable {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onUnlockScreen()
@@ -4230,7 +4570,7 @@ private fun LandscapePlayerControlsOverlay(
                 Icon(
                     imageVector = Icons.Rounded.Lock,
                     contentDescription = "解除锁定",
-                    tint = Color(0xFFC084FC),
+                    tint = Color(0xFFFF85AF),
                     modifier = Modifier.size(21.dp),
                 )
             }
@@ -4553,10 +4893,11 @@ private fun LandscapePlayerControlsOverlay(
                         },
                         track = { sliderState ->
                             val fraction = sliderState.value.coerceIn(0f, 1f)
+                            val totalDurSec = (durationMs / 1000f).coerceAtLeast(1f)
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(3.6.dp)
+                                    .height(4.2.dp)
                                     .clip(RoundedCornerShape(50))
                                     .background(Color(0xD9FFFFFF)),
                             ) {
@@ -4567,6 +4908,21 @@ private fun LandscapePlayerControlsOverlay(
                                         .clip(RoundedCornerShape(50))
                                         .background(accentPurple),
                                 )
+                                if (adSegments.isNotEmpty() && durationMs > 0L) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        adSegments.forEach { seg ->
+                                            val sFrac = (seg.startSec / totalDurSec).coerceIn(0f, 1f)
+                                            val eFrac = (seg.endSec / totalDurSec).coerceIn(sFrac, 1f)
+                                            val xStart = size.width * sFrac
+                                            val w = (size.width * (eFrac - sFrac)).coerceAtLeast(6f)
+                                            drawRect(
+                                                color = Color(0xFFFFB800),
+                                                topLeft = Offset(xStart, 0f),
+                                                size = androidx.compose.ui.geometry.Size(w, size.height),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         },
                         modifier = Modifier
@@ -4669,7 +5025,7 @@ private fun LandscapePlayerControlsOverlay(
                             Row(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(Color(0xFF8B5CF6))
+                                    .background(palette.accentFill)
                                     .clickable {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onOpenAiAnalysis()
@@ -4781,7 +5137,7 @@ private fun LandscapePlayerControlsOverlay(
                         ) {
                             Text(
                                 text = if (playbackSpeed == 1.0f) "倍速" else "${playbackSpeed}x",
-                                color = if (playbackSpeed != 1.0f) Color(0xFFD8B4FE) else Color.White,
+                                color = if (playbackSpeed != 1.0f) Color(0xFFFFB3CE) else Color.White,
                                 fontSize = 13.5.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier
@@ -5248,7 +5604,7 @@ private fun TripleActionRingAndStars(
                 val alpha = (1f - burstT).coerceIn(0f, 1f)
                 val starColors = listOf(
                     accentColor,
-                    Color(0xFFC084FC),
+                    Color(0xFFFF85AF),
                     Color(0xFFFDE047),
                     Color(0xFFE879F9),
                     Color(0xFFFFFFFF),

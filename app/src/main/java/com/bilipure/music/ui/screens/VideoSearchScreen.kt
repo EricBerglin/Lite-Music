@@ -124,28 +124,9 @@ fun VideoSearchScreen(
     onBack: () -> Unit,
 ) {
     val outerPalette = LocalBiliPurePalette.current
-    val palette = remember(outerPalette) {
-        outerPalette.copy(
-            isDark = true,
-            bgCanvas = Color(0xFF060608),
-            bgSurface = Color(0xFF15151B),
-            bgElevated = Color(0xFF1D1D25),
-            glassSurface = Color(0xFF14141A),
-            glassBorder = Color(0x38A855F7),
-            accent = Color(0xFFA855F7),
-            accentSecondary = Color(0xFFC084FC),
-            accentSoft = Color(0x33A855F7),
-            roseChipText = Color(0xFFD8B4FE),
-            onAccent = Color.White,
-            onAccentPill = Color.White,
-            textPrimary = Color(0xFFF5F5F7),
-            textSecondary = Color(0xFFB5B5BD),
-            textMuted = Color(0xFF82828C),
-            divider = Color(0x24FFFFFF),
-            accentFill = Color(0xFF8B5CF6),
-            onAccentFill = Color.White,
-            brandAccentOverride = Color(0xFFA855F7),
-        )
+    val isSunny = com.bilipure.music.ui.theme.LocalVideoSunnyMode.current
+    val palette = remember(isSunny) {
+        com.bilipure.music.ui.theme.videoFloorPalette(isSunny)
     }
     val context = LocalContext.current
     val hostActivity = remember(context) {
@@ -156,11 +137,11 @@ fun VideoSearchScreen(
         }
         c as? Activity
     }
-    LaunchedEffect(hostActivity) {
+    LaunchedEffect(hostActivity, isSunny) {
         val win = hostActivity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(win, win.decorView)
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
+        controller.isAppearanceLightStatusBars = isSunny
+        controller.isAppearanceLightNavigationBars = isSunny
     }
     DisposableEffect(hostActivity, outerPalette.isDark) {
         onDispose {
@@ -248,15 +229,7 @@ fun VideoSearchScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0xFF050507),
-                        Color(0xFF0E0E14),
-                        Color(0xFF1B1A24),
-                    ),
-                ),
-            )
+            .background(com.bilipure.music.ui.theme.videoFloorVerticalGradient(isSunny))
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
@@ -276,7 +249,7 @@ fun VideoSearchScreen(
                         .pressableScale()
                         .clip(CircleShape)
                         .background(palette.bgSurface)
-                        .border(0.8.dp, Color(0x28FFFFFF), CircleShape)
+                        .border(0.8.dp, if (isSunny) Color(0x261D8BFF) else Color(0x28FFFFFF), CircleShape)
                         .clickable {
                             keyboard?.hide()
                             onBack()
@@ -496,7 +469,7 @@ fun VideoSearchScreen(
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(50))
-                                        .background(Color(0xFF8B5CF6))
+                                        .background(palette.accentFill)
                                         .clickable { triggerSearch(tag) }
                                         .padding(horizontal = 14.dp, vertical = 8.dp),
                                 ) {

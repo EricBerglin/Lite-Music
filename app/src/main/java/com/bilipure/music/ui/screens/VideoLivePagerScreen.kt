@@ -2,7 +2,28 @@ package com.bilipure.music.ui.screens
 
 import android.app.Activity
 import android.content.ContextWrapper
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import com.bilipure.music.core.live.FollowedLiveRailController
+import com.bilipure.music.core.message.BiliMessageCenterController
+import com.bilipure.music.core.message.BiliMessageUnreadSummary
+import com.bilipure.music.ui.components.FOLLOWED_LIVE_RAIL_HEIGHT
+import com.bilipure.music.ui.components.FollowedLiveCapsuleRow
+import com.bilipure.music.ui.components.FrostedEdge
+import com.bilipure.music.ui.components.MikuBottomNavTab
+import com.bilipure.music.ui.components.MikuBottomNavigationBar
+import com.bilipure.music.ui.components.MikuDrawerActionRegistry
+import com.bilipure.music.ui.components.MikuMoreDrawer
+import com.bilipure.music.ui.components.ProgressiveFrostedBackdrop
 import androidx.core.view.WindowCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
@@ -108,6 +129,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -147,35 +169,10 @@ fun DarkPurpleThemeScope(
     content: @Composable () -> Unit,
 ) {
     val outerPalette = LocalBiliPurePalette.current
+    val isSunny = com.bilipure.music.ui.theme.LocalVideoSunnyMode.current
     val context = LocalContext.current
-    val darkPurplePalette = remember {
-        BiliPurePalette(
-            id = AppThemeId.DARK,
-            isDark = true,
-            bgCanvas = Color(0xFF07070A),
-            bgSurface = Color(0xFF111115),
-            bgElevated = Color(0xFF1A1A20),
-            glassSurface = Color(0xFF121216),
-            glassBorder = Color(0x2EA855F7),
-            accent = Color(0xFFA855F7),
-            accentSecondary = Color(0xFFC084FC),
-            accentSoft = Color(0x389333EA),
-            goldSoft = Color(0x38F59E0B),
-            roseChipText = Color(0xFFD8B4FE),
-            onAccent = Color.White,
-            onAccentPill = Color.White,
-            textPrimary = Color(0xFFF5F5F7),
-            textSecondary = Color(0xFFB5B5BD),
-            textMuted = Color(0xFF82828C),
-            divider = Color(0x29A855F7),
-            danger = Color(0xFFFF6B8A),
-            success = Color(0xFF4ADE80),
-            ambientTop = Color(0xFF0A0A0C),
-            ambientBottom = Color(0xFF000000),
-            accentFill = Color(0xFF8B5CF6),
-            onAccentFill = Color.White,
-            brandAccentOverride = Color(0xFFA855F7),
-        )
+    val floorPalette = remember(isSunny) {
+        com.bilipure.music.ui.theme.videoFloorPalette(isSunny)
     }
     val hostActivity = remember(context) {
         var c = context
@@ -185,11 +182,11 @@ fun DarkPurpleThemeScope(
         }
         c as? Activity
     }
-    LaunchedEffect(hostActivity) {
+    LaunchedEffect(hostActivity, isSunny) {
         val win = hostActivity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(win, win.decorView)
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
+        controller.isAppearanceLightStatusBars = isSunny
+        controller.isAppearanceLightNavigationBars = isSunny
     }
     DisposableEffect(hostActivity, outerPalette.isDark) {
         onDispose {
@@ -200,7 +197,7 @@ fun DarkPurpleThemeScope(
             }
         }
     }
-    CompositionLocalProvider(LocalBiliPurePalette provides darkPurplePalette) {
+    CompositionLocalProvider(LocalBiliPurePalette provides floorPalette) {
         content()
     }
 }
@@ -228,7 +225,11 @@ fun VideoLivePagerScreen(
     twitchAuthManager: TwitchAuthManager? = null,
     preferences: AppPreferences? = null,
     reserveManager: ContentReserveManager? = null,
+    followedLiveRailController: FollowedLiveRailController? = null,
+    biliMessageController: BiliMessageCenterController? = null,
     initialPage: Int = 0,
+    initialShowMoreDrawer: Boolean = false,
+    onConsumedInitialMoreDrawer: () -> Unit = {},
     onPageChanged: (Int) -> Unit = {},
     initialSelectedVideoTab: LittleTvTab = LittleTvTab.HOME,
     onSelectVideoTab: (LittleTvTab) -> Unit = {},
@@ -242,8 +243,17 @@ fun VideoLivePagerScreen(
     onOpenVideoSearch: () -> Unit,
     onOpenLiveSearch: () -> Unit,
     onOpenArticleSearch: () -> Unit = {},
-    articleColumnContent: (@Composable (topContentPadding: androidx.compose.ui.unit.Dp, fullTopClearance: androidx.compose.ui.unit.Dp, onTopHeaderVisibilityChange: (Boolean) -> Unit) -> Unit)? = null,
+    articleColumnContent: (@Composable (topContentPadding: androidx.compose.ui.unit.Dp, fullTopClearance: androidx.compose.ui.unit.Dp, headerRevealFraction: Float, bottomBarClearance: androidx.compose.ui.unit.Dp, isActivePage: Boolean, activeTabRetapSeq: Int, onTopHeaderVisibilityChange: (Boolean) -> Unit) -> Unit)? = null,
+    onOpenMessageCenter: () -> Unit = {},
+    onOpenAiAssistant: () -> Unit = {},
+    onOpenAuthorProfile: (Long) -> Unit = {},
+    onOpenAnchorWebUrl: (String, String) -> Unit = { _, _ -> },
+    onOpenLiveRoomFromCapsule: ((LiveRoom) -> Unit)? = null,
+    onOpenSettings: () -> Unit = {},
+    onOpenHistory: () -> Unit = {},
+    onOpenBiliFavList: () -> Unit = {},
     onOpenMyProfile: () -> Unit,
+    onOpenMikuProfile: () -> Unit = onOpenMyProfile,
     onOpenAnimeHub: () -> Unit,
     onOpenQrLogin: () -> Unit,
     onOpenVideo: (BiliVideoItem) -> Unit,
@@ -266,41 +276,16 @@ fun VideoLivePagerScreen(
     onExitToMusic: () -> Unit,
 ) {
     val outerPalette = LocalBiliPurePalette.current
+    val isSunny = com.bilipure.music.ui.theme.LocalVideoSunnyMode.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
-    val palette = remember {
-        BiliPurePalette(
-            id = AppThemeId.DARK,
-            isDark = true,
-            bgCanvas = Color(0xFF07070A),       // Deep OLED black canvas
-            bgSurface = Color(0xFF111115),      // Deep jet-black card surface
-            bgElevated = Color(0xFF1A1A20),     // Elevated dark-black chip/pill
-            glassSurface = Color(0xFF121216),   // Deep black glass
-            glassBorder = Color(0x2EA855F7),    // Subtle purple card rim
-            accent = Color(0xFFA855F7),         // Luminous purple accent
-            accentSecondary = Color(0xFFC084FC),// Soft lavender highlight
-            accentSoft = Color(0x389333EA),     // Subtle purple accent tint
-            goldSoft = Color(0x38F59E0B),
-            roseChipText = Color(0xFFD8B4FE),
-            onAccent = Color.White,
-            onAccentPill = Color.White,
-            textPrimary = Color(0xFFF5F5F7),    // Crisp white primary text
-            textSecondary = Color(0xFFB5B5BD),  // Cool grey secondary text
-            textMuted = Color(0xFF82828C),      // Muted metadata
-            divider = Color(0x29A855F7),        // Subtle dark-purple hairline border
-            danger = Color(0xFFFF6B8A),
-            success = Color(0xFF4ADE80),
-            ambientTop = Color(0xFF0A0A0C),
-            ambientBottom = Color(0xFF000000),
-            accentFill = Color(0xFF8B5CF6),     // Solid purple fill for all accent buttons
-            onAccentFill = Color.White,
-            brandAccentOverride = Color(0xFFA855F7),
-        )
+    val palette = remember(isSunny) {
+        com.bilipure.music.ui.theme.videoFloorPalette(isSunny)
     }
 
-    // Lock system status bar & navigation bar icons to light (white) on the dark-purple 2nd floor
+    // Match system status bar & navigation bar icons to 暗夜黑粉 (dark) or 晴天白蓝 (sunny light)
     val hostActivity = remember(context) {
         var c = context
         while (c is ContextWrapper) {
@@ -309,11 +294,11 @@ fun VideoLivePagerScreen(
         }
         c as? Activity
     }
-    LaunchedEffect(hostActivity) {
+    LaunchedEffect(hostActivity, isSunny) {
         val win = hostActivity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(win, win.decorView)
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
+        controller.isAppearanceLightStatusBars = isSunny
+        controller.isAppearanceLightNavigationBars = isSunny
     }
     DisposableEffect(hostActivity, outerPalette.isDark) {
         onDispose {
@@ -335,8 +320,9 @@ fun VideoLivePagerScreen(
         pageCount = { totalPages },
     )
     var activeTabRetapSeq by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+    var postsTabRetapSeq by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var isTopHeaderVisible by remember { mutableStateOf(true) }
-    var showMorePanel by remember { mutableStateOf(false) }
+    var showMorePanel by remember { mutableStateOf(initialShowMoreDrawer) }
     var loginDialogPlatform by remember { mutableStateOf<LivePlatform?>(null) }
     var showYouTubeLiveLoginDialog by remember { mutableStateOf(false) }
     val isInternationalAvailable by NetworkRegionDetector.isInternationalAvailable.collectAsState()
@@ -344,6 +330,54 @@ fun VideoLivePagerScreen(
     val youTubeLiveAccount by YouTubeAuthManager.account.collectAsState()
     val algorithmProfile by com.bilipure.music.core.recommendation.AlgorithmCardStore.profile.collectAsState()
     val isDoubleColumn by LittleTvLayoutStore.isDoubleColumn.collectAsState()
+
+    val showFollowedLiveCapsulesFlow = preferences?.showFollowedLiveCapsules
+    val showFollowedLiveCapsules = if (showFollowedLiveCapsulesFlow != null) {
+        showFollowedLiveCapsulesFlow.collectAsState().value
+    } else true
+    val followedLiveState = followedLiveRailController?.uiState?.collectAsState()?.value
+        ?: com.bilipure.music.core.live.FollowedLiveUiState()
+    val messageCenterState = biliMessageController?.uiState?.collectAsState()?.value
+    val unreadSummary = messageCenterState?.unread ?: BiliMessageUnreadSummary()
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleResumed by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner, followedLiveRailController) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    isLifecycleResumed = false
+                    followedLiveRailController?.onVisibilityChanged(false)
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            followedLiveRailController?.onVisibilityChanged(false)
+        }
+    }
+
+    val isVideoOrPostsPage = pagerState.currentPage == 0 || pagerState.currentPage == 2
+    LaunchedEffect(showFollowedLiveCapsules, followedLiveRailController) {
+        followedLiveRailController?.setFeatureEnabled(showFollowedLiveCapsules)
+    }
+    LaunchedEffect(isLifecycleResumed, isVideoOrPostsPage, showFollowedLiveCapsules, isBiliLoggedIn, isInternationalAvailable, followedLiveRailController) {
+        followedLiveRailController?.onVisibilityChanged(isLifecycleResumed && isVideoOrPostsPage && showFollowedLiveCapsules)
+    }
+    LaunchedEffect(isLifecycleResumed, isBiliLoggedIn, biliMessageController) {
+        biliMessageController?.syncAccountScope()
+        if (isLifecycleResumed && isBiliLoggedIn) {
+            biliMessageController?.refreshUnreadIfStale(force = false)
+        }
+    }
+
+    // Shared horizontal scroll state for Followed Live Capsules across Video <-> Posts
+    val liveCapsuleListState = rememberLazyListState()
+    val supportsRealBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val pagerBackdropLayer = rememberGraphicsLayer()
 
     LaunchedEffect(Unit) {
         LittleTvLayoutStore.ensureInitialized(context)
@@ -391,38 +425,74 @@ fun VideoLivePagerScreen(
     val liveFraction = (pagerState.currentPage + pagerState.currentPageOffsetFraction).coerceIn(0f, 1f)
     val isLivePage = pagerState.currentPage == 1
     val isArticlePage = pagerState.currentPage == 2
-    // Upper status bar = 100% transparent; lower channel/menu bar = semi-transparent black
-    val channelBarBg = Color(0x88000000)
+    // Unified frosted translucent glass surface shared by 1st-row and 2nd-row bars
+    val channelBarBg = Color(0x9E0B0B10)
+    val channelBarFrostedSheen = remember {
+        Brush.verticalGradient(
+            listOf(Color(0x18FFFFFF), Color(0x08FFFFFF)),
+        )
+    }
 
     val smoothHeaderEasing = remember { CubicBezierEasing(0.22f, 1f, 0.36f, 1f) }
-    val showSearchHeader = isTopHeaderVisible || showMorePanel
-    val searchHeaderHeight by animateDpAsState(
-        targetValue = if (showSearchHeader) 46.dp else 0.dp,
-        animationSpec = tween(durationMillis = 240, easing = smoothHeaderEasing),
-        label = "videoSearchHeaderHeight",
-    )
-    val searchHeaderAlpha by animateFloatAsState(
-        targetValue = if (showSearchHeader) 1f else 0f,
-        animationSpec = tween(durationMillis = 200, easing = smoothHeaderEasing),
-        label = "videoSearchHeaderAlpha",
-    )
     val reducedMotion = LocalReducedMotion.current
+    val showSearchHeader = isTopHeaderVisible || showMorePanel
+    val hasVisibleLiveRail = isVideoOrPostsPage && showFollowedLiveCapsules && followedLiveState.items.isNotEmpty()
+    val liveRailFullHeight = if (hasVisibleLiveRail) FOLLOWED_LIVE_RAIL_HEIGHT else 0.dp
+    val chromeRevealFraction by animateFloatAsState(
+        targetValue = if (showSearchHeader) 1f else 0f,
+        animationSpec = if (reducedMotion) {
+            tween(durationMillis = BiliPureMotion.REDUCED_FADE_MS)
+        } else {
+            tween(
+                durationMillis = if (showSearchHeader) 240 else 200,
+                easing = smoothHeaderEasing,
+            )
+        },
+        label = "videoChromeRevealFraction",
+    )
+    val searchHeaderHeight = 46.dp * chromeRevealFraction
+    val searchHeaderAlpha = chromeRevealFraction
+    val liveRailHeight = liveRailFullHeight * chromeRevealFraction
+    val bottomBarClearanceForFeeds = 60.dp
     val statusBarTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
-    val drawerWidthDp = (screenWidthDp * 0.80f).coerceIn(268f, 340f).dp
+    val maxSafeDrawerDp = minOf(360f, (screenWidthDp - 40).coerceAtLeast(240).toFloat())
+    val drawerWidthDp = (screenWidthDp * 0.82f).coerceIn(minOf(280f, maxSafeDrawerDp), maxSafeDrawerDp).dp
     val drawerWidthPx = with(androidx.compose.ui.platform.LocalDensity.current) { drawerWidthDp.toPx() }
-    val drawerProgress = remember { Animatable(0f) }
+    val drawerProgress = remember { Animatable(if (initialShowMoreDrawer) 1f else 0f) }
+    LaunchedEffect(initialShowMoreDrawer) {
+        if (initialShowMoreDrawer) {
+            showMorePanel = true
+            drawerProgress.snapTo(1f)
+            onConsumedInitialMoreDrawer()
+        }
+    }
+    var dragOverrideProgress by remember { mutableStateOf<Float?>(null) }
+    val effectiveDrawerProgress by remember {
+        derivedStateOf { (dragOverrideProgress ?: drawerProgress.value).coerceIn(0f, 1f) }
+    }
     var drawerAnimJob by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(showMorePanel, reducedMotion) {
         val target = if (showMorePanel) 1f else 0f
         drawerAnimJob?.cancel()
+        val fromDrag = dragOverrideProgress
+        if (fromDrag != null) {
+            drawerProgress.snapTo(fromDrag)
+            dragOverrideProgress = null
+        }
         if (reducedMotion) {
             drawerProgress.animateTo(target, animationSpec = tween(BiliPureMotion.REDUCED_FADE_MS))
         } else {
-            drawerProgress.animateTo(target, animationSpec = BiliPureMotion.drawerSpring())
+            drawerProgress.animateTo(
+                targetValue = target,
+                animationSpec = tween(
+                    durationMillis = if (showMorePanel) 280 else 240,
+                    easing = BiliPureMotion.PageEasing,
+                ),
+            )
         }
     }
-    val isDrawerVisible by remember { derivedStateOf { drawerProgress.value > 0.005f } }
+    val isDrawerVisible by remember { derivedStateOf { effectiveDrawerProgress > 0.005f } }
 
     // System back closes 「更多」 drawer before leaving the screen
     BackHandler(enabled = showMorePanel) {
@@ -437,34 +507,44 @@ fun VideoLivePagerScreen(
             onDragStart = {
                 drawerAnimJob?.cancel()
                 velocityTracker.resetTracking()
-                startProgress = drawerProgress.value.coerceIn(0f, 1f)
+                startProgress = effectiveDrawerProgress
+                dragOverrideProgress = startProgress
                 accDx = 0f
             },
             onHorizontalDrag = { change, dragAmount ->
                 velocityTracker.addPosition(change.uptimeMillis, change.position)
                 accDx += dragAmount
-                val next = (startProgress + accDx / drawerWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                drawerAnimJob?.cancel()
-                drawerAnimJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-                    drawerProgress.snapTo(next)
-                }
+                // Pure float state update — ZERO coroutine allocations during 120Hz finger drag!
+                dragOverrideProgress = (startProgress + accDx / drawerWidthPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
             },
             onDragEnd = {
                 val vx = velocityTracker.calculateVelocity().x
-                val shouldClose = vx < -900f || drawerProgress.value < 0.58f
+                val cur = (dragOverrideProgress ?: drawerProgress.value).coerceIn(0f, 1f)
+                val shouldClose = vx < -900f || cur < 0.58f
                 if (shouldClose) {
                     showMorePanel = false
                 } else {
                     drawerAnimJob?.cancel()
                     drawerAnimJob = scope.launch {
-                        drawerProgress.animateTo(1f, animationSpec = BiliPureMotion.drawerSpring())
+                        drawerProgress.snapTo(cur)
+                        dragOverrideProgress = null
+                        drawerProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = 220, easing = BiliPureMotion.PageEasing),
+                        )
                     }
                 }
             },
             onDragCancel = {
+                val cur = (dragOverrideProgress ?: drawerProgress.value).coerceIn(0f, 1f)
                 drawerAnimJob?.cancel()
                 drawerAnimJob = scope.launch {
-                    drawerProgress.animateTo(if (showMorePanel) 1f else 0f, animationSpec = BiliPureMotion.drawerSpring())
+                    drawerProgress.snapTo(cur)
+                    dragOverrideProgress = null
+                    drawerProgress.animateTo(
+                        targetValue = if (showMorePanel) 1f else 0f,
+                        animationSpec = tween(durationMillis = 220, easing = BiliPureMotion.PageEasing),
+                    )
                 }
             },
         )
@@ -474,23 +554,34 @@ fun VideoLivePagerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            // Pure black semi-transparent backdrop (~88% opaque, subtle translucency)
-            .background(Color(0xE0050507)),
+            .background(if (isSunny) Color(0xFFF2F8FF) else Color(0xE0050507)),
     ) {
-        // Main Video + Live Content + Floating Top Bar — pushed smoothly to the right in pure GPU graphicsLayer!
+        // Main Video + Live Content + Floating Top Bar + Bottom Nav — pushed smoothly to the right in pure GPU graphicsLayer!
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    translationX = drawerWidthPx * drawerProgress.value
+                    translationX = drawerWidthPx * effectiveDrawerProgress
                 },
         ) {
-        // Full-bleed edge-to-edge HorizontalPager (swipe disabled so horizontal video card swiping never jumps to Live!)
+        // Full-bleed edge-to-edge HorizontalPager recorded into shared GPU GraphicsLayer for frosted glass chrome!
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
             userScrollEnabled = false,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (supportsRealBlur) {
+                        Modifier.drawWithContent {
+                            pagerBackdropLayer.record {
+                                drawRect(palette.bgCanvas)
+                                this@drawWithContent.drawContent()
+                            }
+                            drawLayer(pagerBackdropLayer)
+                        }
+                    } else Modifier,
+                ),
         ) { page ->
             if (page == 0) {
                 LittleTvFeedScreen(
@@ -520,7 +611,8 @@ fun VideoLivePagerScreen(
                     embeddedInPager = true,
                     isActiveInPager = pagerState.currentPage == 0 && !showMorePanel,
                     activeTabRetapSeq = activeTabRetapSeq,
-                    topContentPadding = statusBarTopPad + 46.dp,
+                    topContentPadding = statusBarTopPad + 46.dp + liveRailFullHeight,
+                    bottomBarClearance = bottomBarClearanceForFeeds,
                     onTopHeaderVisibilityChange = { vis ->
                         if (pagerState.currentPage == 0) isTopHeaderVisible = vis
                     },
@@ -826,16 +918,32 @@ fun VideoLivePagerScreen(
                 }
             } else {
                 articleColumnContent?.invoke(
-                    statusBarTopPad + searchHeaderHeight,
-                    statusBarTopPad + 46.dp,
+                    statusBarTopPad + searchHeaderHeight + liveRailHeight,
+                    statusBarTopPad + 46.dp + liveRailFullHeight,
+                    chromeRevealFraction,
+                    bottomBarClearanceForFeeds,
+                    pagerState.currentPage == 2 && !showMorePanel,
+                    postsTabRetapSeq,
                 ) { vis ->
                     if (pagerState.currentPage == 2) isTopHeaderVisible = vis
                 }
             }
         }
 
-        // Top Overlay Bar:
-        // Both upper status bar & lower channel/menu bar share the same sleek semi-transparent black glass
+        // Unified Top Progressive Frosted Glass Backdrop (for Video Home & Live Hall; Posts page draws its own full-height frosted glass!)
+        if (!isArticlePage && chromeRevealFraction > 0.02f) {
+            ProgressiveFrostedBackdrop(
+                edge = FrostedEdge.TOP,
+                totalHeight = statusBarTopPad + searchHeaderHeight + liveRailHeight + 18.dp * chromeRevealFraction,
+                featherHeight = 18.dp * chromeRevealFraction,
+                isDark = !isSunny,
+                backdropLayer = if (supportsRealBlur) pagerBackdropLayer else null,
+                revealFraction = chromeRevealFraction,
+                modifier = Modifier.align(Alignment.TopCenter),
+            )
+        }
+
+        // Top Overlay Bar + Cross-Platform Followed Live Capsules
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -844,14 +952,12 @@ fun VideoLivePagerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(channelBarBg)
                     .statusBarsPadding(),
             )
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(searchHeaderHeight)
-                    .background(channelBarBg)
                     .clipToBounds(),
                 contentAlignment = Alignment.BottomCenter,
             ) {
@@ -882,7 +988,7 @@ fun VideoLivePagerScreen(
                         Icon(
                             imageVector = Icons.Rounded.Menu,
                             contentDescription = "更多菜单",
-                            tint = if (showMorePanel) biliPink else Color(0xEBFFFFFF),
+                            tint = if (showMorePanel) biliPink else if (isSunny) Color(0xFF0F172A) else Color(0xEBFFFFFF),
                             modifier = Modifier.size(24.dp),
                         )
                     }
@@ -998,7 +1104,11 @@ fun VideoLivePagerScreen(
                                     text = entry.label,
                                     fontSize = if (entry.selected) 16.5.sp else 15.5.sp,
                                     fontWeight = if (entry.selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (entry.selected) Color.White else Color(0x9EFFFFFF),
+                                    color = if (entry.selected) {
+                                        if (isSunny) Color(0xFF0F172A) else Color.White
+                                    } else {
+                                        if (isSunny) Color(0xFF64748B) else Color(0x9EFFFFFF)
+                                    },
                                     maxLines = 1,
                                     softWrap = false,
                                 )
@@ -1008,7 +1118,7 @@ fun VideoLivePagerScreen(
                                         .width(if (entry.selected) 22.dp else 0.dp)
                                         .height(2.6.dp)
                                         .clip(RoundedCornerShape(50))
-                                        .background(if (entry.selected) Color(0xFFA855F7) else Color.Transparent),
+                                        .background(if (entry.selected) biliPink else Color.Transparent),
                                 )
                             }
                         }
@@ -1034,24 +1144,131 @@ fun VideoLivePagerScreen(
                         Icon(
                             imageVector = Icons.Rounded.Search,
                             contentDescription = "搜索",
-                            tint = Color(0xEBFFFFFF),
+                            tint = if (isSunny) Color(0xFF0F172A) else Color(0xEBFFFFFF),
                             modifier = Modifier.size(24.dp),
                         )
                     }
                 }
             }
-            if (searchHeaderHeight > 1.dp) {
-                HorizontalDivider(color = Color(0x1CFFFFFF), thickness = 0.5.dp)
+            // Row 2: X-Style Cross-Platform Followed Live Capsules (strictly collapsed to 0dp when empty or disabled!)
+            if (hasVisibleLiveRail && liveRailHeight > 0.5.dp) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(liveRailHeight)
+                        .clipToBounds()
+                        .graphicsLayer {
+                            alpha = chromeRevealFraction
+                            translationY = -(1f - chromeRevealFraction) * 10f
+                        },
+                ) {
+                    FollowedLiveCapsuleRow(
+                        items = followedLiveState.items,
+                        isDark = !isSunny,
+                        isAnimationActive = isLifecycleResumed && !showMorePanel && chromeRevealFraction > 0.5f,
+                        listState = liveCapsuleListState,
+                        onCapsuleClick = { item ->
+                            scope.launch {
+                                val stillLive = followedLiveRailController?.verifyStillLiveBeforeEnter(item) ?: true
+                                if (!stillLive) {
+                                    android.widget.Toast.makeText(context, "主播刚刚下播了", android.widget.Toast.LENGTH_SHORT).show()
+                                } else {
+                                    (onOpenLiveRoomFromCapsule ?: onOpenLiveRoom).invoke(item.room)
+                                }
+                            }
+                        },
+                        onOpenRecommendedRoom = { room ->
+                            (onOpenLiveRoomFromCapsule ?: onOpenLiveRoom).invoke(room)
+                        },
+                        onLoadRecommendedRooms = { platform, followedList ->
+                            followedLiveRailController?.fetchRecommendedUnfollowedRooms(
+                                platform = platform,
+                                followedItems = followedList,
+                                limit = 9,
+                            ).orEmpty()
+                        },
+                        onOpenAnchorProfile = { item ->
+                            if (item.platform == LivePlatform.BILIBILI && item.anchorUid > 0L) {
+                                onOpenAuthorProfile(item.anchorUid)
+                            } else {
+                                val url = when (item.platform) {
+                                    LivePlatform.BILIBILI -> "https://live.bilibili.com/${item.roomId}"
+                                    LivePlatform.HUYA -> "https://www.huya.com/${item.roomId}"
+                                    LivePlatform.DOUYU -> "https://www.douyu.com/${item.roomId}"
+                                    LivePlatform.ACFUN -> "https://live.acfun.cn/live/${item.roomId}"
+                                    LivePlatform.TWITCH -> "https://www.twitch.tv/${item.room.channelLogin.ifBlank { item.roomId }}"
+                                    LivePlatform.YOUTUBE -> "https://www.youtube.com/watch?v=${item.roomId}"
+                                    LivePlatform.DOUYIN -> "https://live.douyin.com/${item.roomId}"
+                                }
+                                onOpenAnchorWebUrl(url, "${item.anchorName} · ${item.platform.displayName}")
+                            }
+                        },
+                        onTogglePin = { item ->
+                            followedLiveRailController?.togglePin(item.dedupKey)
+                            android.widget.Toast.makeText(
+                                context,
+                                if (item.isPinned) "已取消置顶" else "已置顶显示 ${item.anchorName}",
+                                android.widget.Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                        onHideTemporarily = { item ->
+                            followedLiveRailController?.hideTemporarily(item.dedupKey)
+                        },
+                    )
+                }
+            }
+            if (searchHeaderHeight > 1.dp && !isArticlePage) {
+                HorizontalDivider(color = if (isSunny) Color(0x181D8BFF) else Color(0x1CFFFFFF), thickness = 0.5.dp)
             }
         }
 
-        // Subtle dim scrim over the pushed-aside main content (tap OR drag left anywhere to close drawer!)
+        // X-Style 5-Icon Frosted Bottom Navigation Bar (Video Home & Posts pages ONLY; NEVER on Live Hall!)
+        if (isVideoOrPostsPage) {
+            MikuBottomNavigationBar(
+                selectedTab = if (isArticlePage) MikuBottomNavTab.POSTS else MikuBottomNavTab.HOME,
+                isVisible = isTopHeaderVisible && !showMorePanel,
+                isDark = !isSunny,
+                accentColor = biliPink,
+                unreadSummary = unreadSummary,
+                isBiliLoggedIn = isBiliLoggedIn,
+                backdropLayer = if (supportsRealBlur) pagerBackdropLayer else null,
+                onTabClick = { tab ->
+                    when (tab) {
+                        MikuBottomNavTab.HOME -> {
+                            isTopHeaderVisible = true
+                            if (pagerState.currentPage == 0 && initialSelectedVideoTab == LittleTvTab.HOME) {
+                                activeTabRetapSeq++
+                            } else {
+                                onSelectVideoTab(LittleTvTab.HOME)
+                                if (pagerState.currentPage != 0) scope.launch { pagerState.animateScrollToPage(0) }
+                            }
+                        }
+                        MikuBottomNavTab.MUSIC -> exitToMusicCleanly()
+                        MikuBottomNavTab.AI_ASSISTANT -> onOpenAiAssistant()
+                        MikuBottomNavTab.POSTS -> {
+                            if (articleColumnContent != null) {
+                                isTopHeaderVisible = true
+                                if (pagerState.currentPage == 2) {
+                                    postsTabRetapSeq++
+                                } else {
+                                    scope.launch { pagerState.animateScrollToPage(2) }
+                                }
+                            }
+                        }
+                        MikuBottomNavTab.NOTIFICATIONS -> onOpenMessageCenter()
+                    }
+                },
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
+
+        // Subtle dim scrim over the pushed-aside main content (blocks stray taps & drags left cleanly!)
         if (isDrawerVisible) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .drawBehind {
-                        drawRect(Color.Black.copy(alpha = 0.36f * drawerProgress.value.coerceIn(0f, 1f)))
+                        drawRect(Color.Black.copy(alpha = 0.42f * effectiveDrawerProgress))
                     }
                     .then(drawerCloseDragModifier)
                     .clickable(
@@ -1062,525 +1279,101 @@ fun VideoLivePagerScreen(
         }
         } // End pushed-aside main content Box
 
-        // Douyin-style Push-Aside Left 「更多」 Drawer (slides in seamlessly & supports finger drag-to-close!)
+        // Stitch-Redesigned Push-Aside Left 「更多」 Personal Hub Drawer
         if (isDrawerVisible) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .width(drawerWidthDp)
-                .fillMaxHeight()
-                .graphicsLayer {
-                    translationX = -drawerWidthPx * (1f - drawerProgress.value)
-                }
-                .then(drawerCloseDragModifier),
-        ) {
             val hasTwitch = isInternationalAvailable && twitchRepository != null && twitchProvider != null && preferences != null
-            val twitchPurple = Color(TWITCH_BRAND_COLOR_HEX)
-            val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            val drawerCardBg = Color(0xFF111018)
-            val drawerCardBorder = Color(0x2EA855F7)
-            val drawerCardShape = RoundedCornerShape(18.dp)
-
-            // Strictly NO Douyin in the Live Platforms strip!
-            val drawerLivePlatforms = buildList {
-                add(Triple(LivePlatform.BILIBILI, "哔哩哔哩", Color(0xFFEC4899)))
-                if (huyaRepository != null) add(Triple(LivePlatform.HUYA, "虎牙", Color(0xFFF59E0B)))
-                if (douyuRepository != null) add(Triple(LivePlatform.DOUYU, "斗鱼", Color(0xFFFF5D23)))
-                if (acFunRepository != null) add(Triple(LivePlatform.ACFUN, "AcFun", Color(0xFFFD4C5D)))
-                if (isInternationalAvailable && youTubeRepository != null) add(Triple(LivePlatform.YOUTUBE, "YouTube", Color(0xFFFF2D20)))
-                if (hasTwitch) add(Triple(LivePlatform.TWITCH, "Twitch", twitchPurple))
+            val availableLivePlatforms = remember(huyaRepository, douyuRepository, acFunRepository, isInternationalAvailable, youTubeRepository, hasTwitch) {
+                buildList {
+                    add(LivePlatform.BILIBILI)
+                    if (huyaRepository != null) add(LivePlatform.HUYA)
+                    if (douyuRepository != null) add(LivePlatform.DOUYU)
+                    if (acFunRepository != null) add(LivePlatform.ACFUN)
+                    if (isInternationalAvailable && youTubeRepository != null) add(LivePlatform.YOUTUBE)
+                    if (hasTwitch) add(LivePlatform.TWITCH)
+                }
+            }
+            val liveCountByPlatform = remember(followedLiveState.items) {
+                followedLiveState.items.groupingBy { it.platform }.eachCount()
+            }
+            val availableActionIds = remember(articleColumnContent) {
+                MikuDrawerActionRegistry.ALL_ACTIONS.map { it.stableId }.toSet()
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFA0B0A11))
-                    .border(
-                        width = 0.6.dp,
-                        color = Color(0x28A855F7),
-                        shape = RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp),
-                    )
-                    .statusBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = navBottomPad + 22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                // 1. Compact Top Brand & 「我的主页」 Pill Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(9.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(12.dp)
-                                .clip(CircleShape)
-                                .background(Color(0xFF9333EA))
-                                .border(2.dp, Color(0x55C084FC), CircleShape),
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                            Text(
-                                text = "MikuMiku",
-                                fontSize = 19.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color(0xFFF5F5F7),
-                            )
-                            Text(
-                                text = "影音探索中心",
-                                fontSize = 11.sp,
-                                color = Color(0xFF8C8C9A),
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier
-                            .pressableScale(0.95f)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color(0xFF171522))
-                            .border(0.8.dp, Color(0x45A855F7), RoundedCornerShape(50))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showMorePanel = false
-                                onOpenMyProfile()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Person,
-                            contentDescription = "我的主页",
-                            tint = Color(0xFFA855F7),
-                            modifier = Modifier.size(15.dp),
-                        )
-                        Text(
-                            text = "我的主页",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFEAEAF2),
-                        )
-                    }
-                }
-
-                // 2. Section 1: Core Discovery & Layout Card (算法推荐 + 单双列切换 + 4列快捷入口)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(drawerCardShape)
-                        .background(drawerCardBg)
-                        .border(0.75.dp, drawerCardBorder, drawerCardShape)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    // Featured 「算法推荐」 Banner
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .pressableScale(0.98f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color(0xFF211834), Color(0xFF171423)),
-                                ),
-                            )
-                            .border(0.8.dp, Color(0x55A855F7), RoundedCornerShape(14.dp))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showMorePanel = false
-                                onOpenAlgorithmCard()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(11.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        listOf(Color(0xFFA855F7), Color(0xFF7C3AED)),
-                                    ),
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
-                                contentDescription = "算法推荐",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            Text(
-                                text = "算法推荐",
-                                fontSize = 14.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                            )
-                            Text(
-                                text = "自定义平台与分区权重",
-                                fontSize = 11.sp,
-                                color = Color(0xFFA8A6B8),
-                                maxLines = 1,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = Color(0xFF9C9CA8),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-
-                    // Single / Double Column Segmented Toggle
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "首页布局",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFFB5B5C2),
-                        )
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(Color(0xFF191822))
-                                .border(0.6.dp, Color(0x28A855F7), RoundedCornerShape(50))
-                                .padding(3.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            listOf(false to "单列", true to "双列").forEach { (doubleCol, label) ->
-                                val active = isDoubleColumn == doubleCol
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (active) Color(0xFF8B5CF6) else Color.Transparent)
-                                        .clickable {
-                                            if (!active) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                LittleTvLayoutStore.setDoubleColumn(context, doubleCol)
-                                                android.widget.Toast.makeText(
-                                                    context,
-                                                    if (doubleCol) "已切换为双列推荐模式" else "已切换为单列预览模式",
-                                                    android.widget.Toast.LENGTH_SHORT,
-                                                ).show()
-                                                showMorePanel = false
-                                            }
-                                        }
-                                        .padding(horizontal = 13.dp, vertical = 5.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = label,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (active) Color.White else Color(0xFF9C9CA8),
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = Color(0x16FFFFFF), thickness = 0.6.dp)
-
-                    // 4-Column Purple Quick Actions: 竖屏视频 | 追番区 | 关注UP | 搜索直播
-                    val quickActions = listOf(
-                        Triple(Icons.Outlined.Smartphone, "竖屏视频") { showMorePanel = false; onOpenVerticalFeed() },
-                        Triple(Icons.Outlined.SmartDisplay, "追番区") { showMorePanel = false; onOpenAnimeHub() },
-                        Triple(Icons.Outlined.FavoriteBorder, "关注UP") {
+            MikuMoreDrawer(
+                outerPalette = palette,
+                drawerPaletteForAvatar = palette,
+                isDrawerVisible = isDrawerVisible,
+                preferences = preferences,
+                isDoubleColumn = isDoubleColumn,
+                showFollowedLiveCapsules = showFollowedLiveCapsules,
+                availableLivePlatforms = availableLivePlatforms,
+                selectedLivePlatform = selectedLivePlatform,
+                isOnLivePage = isLivePage,
+                liveCountByPlatform = liveCountByPlatform,
+                availableActionIds = availableActionIds,
+                onCloseDrawer = { showMorePanel = false },
+                onOpenMikuProfile = onOpenMikuProfile,
+                onOpenAlgorithmCard = onOpenAlgorithmCard,
+                onExecuteAction = { actionId ->
+                    when (actionId) {
+                        MikuDrawerActionRegistry.ID_VERTICAL_VIDEO -> onOpenVerticalFeed()
+                        MikuDrawerActionRegistry.ID_FOLLOWING_UP -> {
                             onSelectVideoTab(LittleTvTab.FOLLOWING)
-                            showMorePanel = false
                             if (pagerState.currentPage != 0) scope.launch { pagerState.animateScrollToPage(0) }
-                        },
-                        Triple(Icons.Outlined.Search, "搜索直播") { showMorePanel = false; onOpenLiveSearch() },
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
-                    ) {
-                        quickActions.forEach { (icon, label, action) ->
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        action()
-                                    }
-                                    .padding(vertical = 4.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(5.dp),
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = label,
-                                    tint = Color(0xFFA855F7),
-                                    modifier = Modifier.size(21.dp),
-                                )
-                                Text(
-                                    text = label,
-                                    fontSize = 11.sp,
-                                    color = Color(0xFFB5B5C2),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
+                        }
+                        MikuDrawerActionRegistry.ID_ANIME_HUB -> onOpenAnimeHub()
+                        MikuDrawerActionRegistry.ID_PLAY_HISTORY -> onOpenHistory()
+                        MikuDrawerActionRegistry.ID_BILI_FAVORITES -> onOpenBiliFavList()
+                        MikuDrawerActionRegistry.ID_AI_PLAYLIST_MATCH -> onOpenAiMatch()
+                        MikuDrawerActionRegistry.ID_NOVEL_READER -> onOpenNovelRouteOne()
+                        MikuDrawerActionRegistry.ID_LIVE_SEARCH -> onOpenLiveSearch()
+                        MikuDrawerActionRegistry.ID_MUSIC_HOME -> exitToMusicCleanly()
+                        MikuDrawerActionRegistry.ID_POSTS_FEED -> {
+                            if (articleColumnContent != null) {
+                                scope.launch { pagerState.animateScrollToPage(2) }
+                            } else {
+                                onOpenArticleColumn()
                             }
                         }
+                        MikuDrawerActionRegistry.ID_MESSAGE_CENTER -> onOpenMessageCenter()
+                        MikuDrawerActionRegistry.ID_VIDEO_SEARCH -> onOpenVideoSearch()
+                        MikuDrawerActionRegistry.ID_LOCAL_NOVEL_SHELF -> onOpenNovel()
+                        MikuDrawerActionRegistry.ID_Z_LIBRARY -> onOpenZLibrary()
+                        MikuDrawerActionRegistry.ID_CHANGHENG_FOCUS -> onOpenChangheng()
+                        MikuDrawerActionRegistry.ID_KOMI_STORE -> onOpenKomiStore()
+                        MikuDrawerActionRegistry.ID_ZHIHU_PLUS -> onOpenZhihuPlus()
+                        MikuDrawerActionRegistry.ID_LIFE_GUIDE -> onOpenLifeGuide()
+                        MikuDrawerActionRegistry.ID_BROWSER -> onOpenBrowser()
                     }
-                }
-
-                // 3. Section 2: Compact 2x2 「直播平台」 Pills (NO Douyin!)
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "直播平台",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFB5B5C2),
-                        )
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showMorePanel = false
-                                    scope.launch { pagerState.animateScrollToPage(1) }
-                                }
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "进入直播",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = Color(0xFFA855F7),
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ChevronRight,
-                                contentDescription = null,
-                                tint = Color(0xFFA855F7),
-                                modifier = Modifier.size(15.dp),
-                            )
-                        }
+                },
+                onSelectLivePlatform = { plat ->
+                    onSelectLivePlatform(plat)
+                    scope.launch { pagerState.animateScrollToPage(1) }
+                },
+                onOpenLiveHall = {
+                    scope.launch { pagerState.animateScrollToPage(1) }
+                },
+                onOpenSettings = onOpenSettings,
+                onSetDoubleColumn = { doubleCol ->
+                    LittleTvLayoutStore.setDoubleColumn(context, doubleCol)
+                    android.widget.Toast.makeText(
+                        context,
+                        if (doubleCol) "已切换为双列瀑布流布局" else "已切换为单列预览布局",
+                        android.widget.Toast.LENGTH_SHORT,
+                    ).show()
+                },
+                onSetShowFollowedLiveCapsules = { enabled ->
+                    preferences?.setShowFollowedLiveCapsules(enabled)
+                    followedLiveRailController?.setFeatureEnabled(enabled)
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(drawerWidthDp)
+                    .graphicsLayer {
+                        translationX = -drawerWidthPx * (1f - effectiveDrawerProgress)
                     }
-
-                    drawerLivePlatforms.chunked(2).forEach { rowPlats ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(9.dp),
-                        ) {
-                            rowPlats.forEach { (plat, title, dotColor) ->
-                                val isSelectedPlat = isLivePage && selectedLivePlatform == plat
-                                Row(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .pressableScale(0.97f)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (isSelectedPlat) Color(0xFF1D172B) else drawerCardBg)
-                                        .border(
-                                            width = 0.75.dp,
-                                            color = if (isSelectedPlat) Color(0x88A855F7) else Color(0x26A855F7),
-                                            shape = RoundedCornerShape(50),
-                                        )
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            onSelectLivePlatform(plat)
-                                            showMorePanel = false
-                                            scope.launch { pagerState.animateScrollToPage(1) }
-                                        }
-                                        .padding(horizontal = 13.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .clip(CircleShape)
-                                            .background(dotColor),
-                                    )
-                                    Text(
-                                        text = title,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = if (isSelectedPlat) FontWeight.Bold else FontWeight.Medium,
-                                        color = Color(0xFFF0F0F5),
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                            if (rowPlats.size == 1) {
-                                Spacer(Modifier.weight(1f))
-                            }
-                        }
-                    }
-                }
-
-                // 4. Section 3: 「音乐 · 阅读 · 效率」 (2x3 Circular Icon Grid)
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "音乐 · 阅读 · 效率",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFB5B5C2),
-                        modifier = Modifier.padding(horizontal = 2.dp),
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(drawerCardShape)
-                            .background(drawerCardBg)
-                            .border(0.75.dp, drawerCardBorder, drawerCardShape)
-                            .padding(horizontal = 8.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                    ) {
-                        val utilityItems = listOf(
-                            Triple(Icons.Rounded.MusicNote, "音乐主页") { showMorePanel = false; exitToMusicCleanly() },
-                            Triple(Icons.Rounded.AutoAwesome, "歌单匹配") { showMorePanel = false; onOpenAiMatch() },
-                            Triple(Icons.AutoMirrored.Outlined.Article, "帖子专栏") {
-                                showMorePanel = false
-                                if (articleColumnContent != null) {
-                                    scope.launch { pagerState.animateScrollToPage(2) }
-                                } else {
-                                    onOpenArticleColumn()
-                                }
-                            },
-                            Triple(Icons.AutoMirrored.Outlined.MenuBook, "小说") { showMorePanel = false; onOpenNovelRouteOne() },
-                            Triple(Icons.Outlined.Explore, "Z-Library") { showMorePanel = false; onOpenZLibrary() },
-                            Triple(Icons.Outlined.Timer, "常恒专注") { showMorePanel = false; onOpenChangheng() },
-                        )
-                        utilityItems.chunked(3).forEach { rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceEvenly,
-                            ) {
-                                rowItems.forEach { (icon, label, action) ->
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                action()
-                                            }
-                                            .padding(vertical = 2.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(38.dp)
-                                                .clip(CircleShape)
-                                                .background(Color(0xFF1C1B26))
-                                                .border(0.6.dp, Color(0x1EFFFFFF), CircleShape),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                imageVector = icon,
-                                                contentDescription = label,
-                                                tint = Color(0xFFEAEAF2),
-                                                modifier = Modifier.size(19.dp),
-                                            )
-                                        }
-                                        Text(
-                                            text = label,
-                                            fontSize = 10.5.sp,
-                                            color = Color(0xFFB8B8C4),
-                                            maxLines = 1,
-                                            softWrap = false,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 5. Section 4: 「扩展挂载」 (Komi Store + 知乎++ + 高性价比人生指南)
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = "扩展挂载",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFFB5B5C2),
-                        modifier = Modifier.padding(horizontal = 2.dp),
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(drawerCardShape)
-                            .background(drawerCardBg)
-                            .border(0.75.dp, drawerCardBorder, drawerCardShape)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(9.dp),
-                    ) {
-                        CompanionDrawerRow(
-                            icon = Icons.Outlined.Explore,
-                            badgeBg = Color(0xFF231B36),
-                            title = "Komi Store",
-                            subtitle = "GitHub 开源商店",
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showMorePanel = false
-                                onOpenKomiStore()
-                            },
-                        )
-                        HorizontalDivider(color = Color(0x14FFFFFF), thickness = 0.6.dp)
-                        CompanionDrawerRow(
-                            icon = Icons.AutoMirrored.Outlined.Article,
-                            badgeBg = Color(0xFF231B36),
-                            title = "知乎++",
-                            subtitle = "知乎纯净免费版",
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showMorePanel = false
-                                onOpenZhihuPlus()
-                            },
-                        )
-                        HorizontalDivider(color = Color(0x14FFFFFF), thickness = 0.6.dp)
-                        CompanionDrawerRow(
-                            icon = Icons.AutoMirrored.Outlined.MenuBook,
-                            badgeBg = Color(0xFF231B36),
-                            title = "高性价比人生指南",
-                            subtitle = "HowToLiveBetter",
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showMorePanel = false
-                                onOpenLifeGuide()
-                            },
-                        )
-                    }
-                }
-            }
-        }
+                    .then(drawerCloseDragModifier),
+            )
         }
     }
 
@@ -1615,13 +1408,13 @@ private fun LivePlatformSwitchCard(
     modifier: Modifier = Modifier,
 ) {
     val (gradStart, gradEnd, subtitle) = when (platform) {
-        LivePlatform.BILIBILI -> Triple(Color(0xFF0E0E12), Color(0xFF171322), "热门分区 · 实时弹幕 · 关注开播同步")
-        LivePlatform.DOUYIN -> Triple(Color(0xFF0E0E12), Color(0xFF171322), "原画蓝光 · 热门分区 · 支持账号登录")
-        LivePlatform.HUYA -> Triple(Color(0xFF0E0E12), Color(0xFF171322), "蓝光高清 · 多线路秒开 · 电竞热门")
-        LivePlatform.DOUYU -> Triple(Color(0xFF0E0E12), Color(0xFF171322), "原画 2K60 · 全分区直播 · 多 CDN")
-        LivePlatform.ACFUN -> Triple(Color(0xFF0E0E12), Color(0xFF171322), "虚拟偶像 · 蓝光 8M · 免登录畅看")
-        LivePlatform.YOUTUBE -> Triple(Color(0xFF0E0E12), Color(0xFF171322), "全球直播 · 官方播放器 · 同步账号登录")
-        LivePlatform.TWITCH -> Triple(Color(0xFF0E0E12), Color(0xFF171322), "国际直播 · 官方嵌入 · 实时聊天室")
+        LivePlatform.BILIBILI -> Triple(Color(0xFF0E0E12), Color(0xFF1C1017), "热门分区 · 实时弹幕 · 关注开播同步")
+        LivePlatform.DOUYIN -> Triple(Color(0xFF0E0E12), Color(0xFF1C1017), "原画蓝光 · 热门分区 · 支持账号登录")
+        LivePlatform.HUYA -> Triple(Color(0xFF0E0E12), Color(0xFF1C1017), "蓝光高清 · 多线路秒开 · 电竞热门")
+        LivePlatform.DOUYU -> Triple(Color(0xFF0E0E12), Color(0xFF1C1017), "原画 2K60 · 全分区直播 · 多 CDN")
+        LivePlatform.ACFUN -> Triple(Color(0xFF0E0E12), Color(0xFF1C1017), "虚拟偶像 · 蓝光 8M · 免登录畅看")
+        LivePlatform.YOUTUBE -> Triple(Color(0xFF0E0E12), Color(0xFF1C1017), "全球直播 · 官方播放器 · 同步账号登录")
+        LivePlatform.TWITCH -> Triple(Color(0xFF0E0E12), Color(0xFF1C1017), "国际直播 · 官方嵌入 · 实时聊天室")
     }
     val shape = RoundedCornerShape(16.dp)
 
@@ -1636,7 +1429,7 @@ private fun LivePlatformSwitchCard(
             )
             .clip(shape)
             .background(Brush.horizontalGradient(listOf(gradStart, gradEnd)))
-            .border(1.dp, Color(0x38A855F7), shape)
+            .border(1.dp, Color(0x38FF5C93), shape)
             .padding(horizontal = 16.dp, vertical = 13.dp),
     ) {
         Column(
@@ -1656,7 +1449,7 @@ private fun LivePlatformSwitchCard(
                         modifier = Modifier
                             .size(8.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFFA855F7)),
+                            .background(Color(0xFFFF5C93)),
                     )
                     Text(
                         text = "${platform.displayName}直播",
@@ -1672,10 +1465,10 @@ private fun LivePlatformSwitchCard(
                     modifier = Modifier
                         .pressableScale(0.94f)
                         .clip(RoundedCornerShape(50))
-                        .background(if (isLoggedIn) Color(0x478B5CF6) else Color(0xFF8B5CF6))
+                        .background(if (isLoggedIn) Color(0x47E84A85) else Color(0xFFE84A85))
                         .border(
                             width = 0.8.dp,
-                            color = if (isLoggedIn) Color(0x70C084FC) else Color(0x88FFFFFF),
+                            color = if (isLoggedIn) Color(0x70FF85AF) else Color(0x88FFFFFF),
                             shape = RoundedCornerShape(50),
                         )
                         .clickable(onClick = onLoginClick)
@@ -1743,14 +1536,14 @@ private fun DouyinDrawerTopAction(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (highlighted) Color(0xFFA855F7) else Color(0xFFF0F0F4),
+            tint = if (highlighted) Color(0xFFFF5C93) else Color(0xFFF0F0F4),
             modifier = Modifier.size(25.dp),
         )
         Text(
             text = label,
             fontSize = 12.sp,
             fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
-            color = if (highlighted) Color(0xFFD8B4FE) else Color(0xFFC8C8D0),
+            color = if (highlighted) Color(0xFFFFB3CE) else Color(0xFFC8C8D0),
             maxLines = 1,
             softWrap = false,
         )
@@ -1850,7 +1643,7 @@ private fun CompanionDrawerRow(
         Icon(
             imageVector = Icons.Rounded.ChevronRight,
             contentDescription = null,
-            tint = Color(0xFFC084FC),
+            tint = Color(0xFFFF85AF),
             modifier = Modifier.size(19.dp),
         )
     }
@@ -1890,7 +1683,7 @@ private fun LiveHeroPreviewCard(
         modifier = modifier
             .clip(cardShape)
             .background(Color(0xFF111116))
-            .border(0.8.dp, Color(0x33A855F7), cardShape)
+            .border(0.8.dp, Color(0x33FF5C93), cardShape)
             .clickable(enabled = room != null) {
                 room?.let(onOpenRoom)
             },
@@ -1967,7 +1760,7 @@ private fun LiveHeroPreviewCard(
                         .background(Color(0x8A0B0B0F))
                         .border(
                             width = 0.7.dp,
-                            color = if (danmakuEnabled) Color(0x99A855F7) else Color(0x33FFFFFF),
+                            color = if (danmakuEnabled) Color(0x99FF5C93) else Color(0x33FFFFFF),
                             shape = CircleShape,
                         )
                         .clickable(onClick = onToggleDanmaku),
@@ -1977,7 +1770,7 @@ private fun LiveHeroPreviewCard(
                         text = if (danmakuEnabled) "弹" else "禁",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (danmakuEnabled) Color(0xFFD8B4FE) else Color(0xAAFFFFFF),
+                        color = if (danmakuEnabled) Color(0xFFFFB3CE) else Color(0xAAFFFFFF),
                     )
                 }
                 Box(
@@ -1992,7 +1785,7 @@ private fun LiveHeroPreviewCard(
                     Icon(
                         imageVector = if (isMuted) androidx.compose.material.icons.Icons.Rounded.VolumeOff else androidx.compose.material.icons.Icons.Rounded.VolumeUp,
                         contentDescription = if (isMuted) "开启声音" else "静音",
-                        tint = if (isMuted) Color(0xDDFFFFFF) else Color(0xFFD8B4FE),
+                        tint = if (isMuted) Color(0xDDFFFFFF) else Color(0xFFFFB3CE),
                         modifier = Modifier.size(16.dp),
                     )
                 }
@@ -2013,7 +1806,7 @@ private fun LiveHeroPreviewCard(
                     .size(32.dp)
                     .clip(CircleShape)
                     .background(Color(0xFF1D1D25))
-                    .border(1.2.dp, Color(0xFFA855F7), CircleShape),
+                    .border(1.2.dp, Color(0xFFFF5C93), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 if (room != null && room.anchorAvatar.isNotBlank()) {

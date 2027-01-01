@@ -1,8 +1,10 @@
 package com.bilipure.music.core.live.huya
 
-import android.util.Base64
+import com.bilipure.music.BuildConfig
+import com.bilipure.music.core.live.HuyaDanmakuSessionInfo
 import com.bilipure.music.core.live.LiveAnchor
 import com.bilipure.music.core.live.LiveCategory
+import com.bilipure.music.core.live.LiveDanmakuAuth
 import com.bilipure.music.core.live.LiveDanmakuClient
 import com.bilipure.music.core.live.LivePlatform
 import com.bilipure.music.core.live.LivePlayInfo
@@ -203,6 +205,40 @@ class HuyaLiveProvider(
         val realRoomId = profile?.str("profileRoom").orEmpty().ifBlank { cleanId }
         val nick = profile?.str("nick").orEmpty().ifBlank { liveData?.str("nick").orEmpty() }.ifBlank { "虎牙主播" }
         val title = liveData?.str("introduction").orEmpty().ifBlank { liveData?.str("roomName").orEmpty() }.ifBlank { "$nick 的直播间" }
+
+        val firstBaseStream = data["stream"]?.jsonObject
+            ?.get("baseSteamInfoList")?.jsonArray
+            ?.firstOrNull()?.let { runCatching { it.jsonObject }.getOrNull() }
+
+        val presenterUid = firstBaseStream?.longVal("lPresenterUid")?.takeIf { it > 0L }
+            ?: profile?.longVal("uid")?.takeIf { it > 0L }
+            ?: liveData?.longVal("uid")?.takeIf { it > 0L }
+            ?: 0L
+        val ayyuid = profile?.longVal("yyid")?.takeIf { it > 0L }
+            ?: liveData?.longVal("yyid")?.takeIf { it > 0L }
+            ?: presenterUid
+        val topChannelId = firstBaseStream?.longVal("lChannelId")?.takeIf { it > 0L }
+            ?: data.longVal("chTopId").takeIf { it > 0L }
+            ?: liveData?.longVal("channel")?.takeIf { it > 0L }
+            ?: 0L
+        val subChannelId = firstBaseStream?.longVal("lSubChannelId")?.takeIf { it > 0L }
+            ?: data.longVal("subChannelId").takeIf { it > 0L }
+            ?: topChannelId
+        val identitySource = when {
+            firstBaseStream != null && topChannelId > 0L -> "stream_base"
+            topChannelId > 0L && presenterUid > 0L -> "profile_liveData"
+            presenterUid > 0L -> "profile_only"
+            else -> "incomplete"
+        }
+        val sessionInfo = HuyaDanmakuSessionInfo(
+            inputRoomId = cleanId,
+            profileRoomId = realRoomId,
+            presenterUid = presenterUid,
+            ayyuid = ayyuid,
+            topChannelId = topChannelId,
+            subChannelId = subChannelId,
+            identitySource = identitySource,
+        )
         LiveRoomDetail(
             platform = LivePlatform.HUYA,
             roomId = realRoomId,
@@ -210,13 +246,22 @@ class HuyaLiveProvider(
             title = title,
             description = liveData?.str("gameFullName").orEmpty(),
             coverUrl = normalizeUrl(liveData?.str("screenshot").orEmpty()),
-            anchorUid = profile?.longVal("uid") ?: 0L,
+            anchorUid = presenterUid,
             anchorName = nick,
             anchorAvatar = normalizeUrl(profile?.str("avatar180").orEmpty()),
             areaName = liveData?.str("gameFullName").orEmpty(),
             popularity = liveData?.longVal("totalCount") ?: 0L,
             status = status,
             roomUrl = "https://www.huya.com/$realRoomId",
+            danmakuAuth = if (sessionInfo.isComplete) {
+                LiveDanmakuAuth(
+                    realRoomId = realRoomId.toLongOrNull() ?: sessionInfo.effectiveTopSid,
+                    uid = sessionInfo.effectiveAyyuid,
+                    token = sessionInfo.effectiveTopSid.toString(),
+                    buvid = sessionInfo.effectiveSubSid.toString(),
+                    huyaSession = sessionInfo,
+                )
+            } else null,
         )
     }
 
@@ -330,7 +375,8 @@ class HuyaLiveProvider(
     override suspend fun getLiveStatus(roomId: String): LiveRoomStatus =
         runCatching { getRoomDetail(roomId).status }.getOrDefault(LiveRoomStatus.UNKNOWN)
 
-    override fun createDanmakuClient(): LiveDanmakuClient = NoOpLiveDanmakuClient()
+    override fun createDanmakuClient(): LiveDanmakuClient =
+        HuyaLiveDanmakuClient(httpClient = httpClient, debugLoggingEnabled = BuildConfig.DEBUG)
 
     override fun parseRoomIdFromInput(rawInput: String): String? {
         val trimmed = rawInput.trim()
@@ -380,7 +426,7 @@ class HuyaLiveProvider(
         val qs = parseQueryString(antiCode)
         val fmEncoded = qs["fm"] ?: return ""
         val fmDecoded = runCatching {
-            String(Base64.decode(URLDecoder.decode(fmEncoded, "UTF-8"), Base64.DEFAULT), Charsets.UTF_8)
+            String(java.util.Base64.getDecoder().decode(URLDecoder.decode(fmEncoded, "UTF-8")), Charsets.UTF_8)
         }.getOrNull() ?: return ""
         val wsSecretPrefix = fmDecoded.substringBefore("_")
         val nowMs = System.currentTimeMillis()

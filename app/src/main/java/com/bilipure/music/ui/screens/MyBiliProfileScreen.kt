@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -108,6 +109,7 @@ import java.util.Date
 import java.util.Locale
 
 enum class MyBiliProfileTab(val label: String, val enLabel: String) {
+    WORKS("作品", "Works"),
     HISTORY("历史记录", "History"),
     FAV_FOLDERS("收藏夹", "Favorites"),
     ARTICLE_FAVS("图文收藏夹", "Articles"),
@@ -140,6 +142,8 @@ fun MyBiliProfileScreen(
     onBack: () -> Unit,
 ) {
     val palette = LocalBiliPurePalette.current
+    val isSunny = com.bilipure.music.ui.theme.LocalVideoSunnyMode.current
+    val spaceBg = userSpaceBgColor(isSunny)
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptic = LocalHapticFeedback.current
@@ -149,6 +153,15 @@ fun MyBiliProfileScreen(
 
     val userMid = currentUser?.mid ?: 0L
     var profileMeta by remember(userMid) { mutableStateOf<BiliUserProfileMeta?>(null) }
+
+    // Tab 0: Own Published Works state
+    var myWorks by remember(userMid) { mutableStateOf<List<Track>>(emptyList()) }
+    var myWorksLoadedOnce by remember(userMid) { mutableStateOf(false) }
+    var myWorksLoading by remember(userMid) { mutableStateOf(false) }
+    var myWorksLoadingMore by remember(userMid) { mutableStateOf(false) }
+    var myWorksHasMore by remember(userMid) { mutableStateOf(true) }
+    var myWorksPage by remember(userMid) { mutableIntStateOf(1) }
+    var myWorksSeq by remember(userMid) { mutableIntStateOf(0) }
 
     // Tab 1: Watch History state
     var historyItems by remember(userMid) { mutableStateOf<List<BiliWatchHistoryItem>>(emptyList()) }
@@ -205,10 +218,51 @@ fun MyBiliProfileScreen(
                     sign = fresh.sign.ifBlank { prev.sign },
                     followingCount = if (fresh.followingCount > 0L || prev.followingCount <= 0L) fresh.followingCount else prev.followingCount,
                     followerCount = if (fresh.followerCount > 0L || prev.followerCount <= 0L) fresh.followerCount else prev.followerCount,
+                    topPhotoUrl = fresh.topPhotoUrl.ifBlank { prev.topPhotoUrl },
+                    likesCount = if (fresh.likesCount > 0L || prev.likesCount <= 0L) fresh.likesCount else prev.likesCount,
                 )
             } else {
                 fresh
             }
+        }
+    }
+
+    fun loadMyWorks(reset: Boolean, silent: Boolean = false) {
+        if (currentUser == null || userMid <= 0L) return
+        if (!reset && (myWorksLoading || myWorksLoadingMore || !myWorksHasMore)) return
+        if (silent && (myWorksLoading || myWorksLoadingMore)) return
+        val reqId = if (reset) ++myWorksSeq else myWorksSeq
+        val nextPage = if (reset) 1 else myWorksPage + 1
+        if (reset) {
+            if (!silent || myWorks.isEmpty()) myWorksLoading = true
+            myWorksLoadingMore = false
+            if (!silent) {
+                myWorksPage = 1
+                myWorksHasMore = true
+            }
+        } else {
+            myWorksLoadingMore = true
+        }
+        scope.launch {
+            val (batch, hasMore) = biliApi.getArtistVideosPage(
+                mid = userMid,
+                page = nextPage,
+                fallbackArtistName = currentUser.name,
+                pageSize = 30,
+            )
+            if (reqId != myWorksSeq) return@launch
+            if (reset) {
+                myWorks = batch
+                myWorksPage = 1
+            } else {
+                val existing = myWorks.map { it.bvid }.toSet()
+                myWorks = myWorks + batch.filterNot { it.bvid in existing }
+                myWorksPage = nextPage
+            }
+            myWorksHasMore = hasMore && batch.isNotEmpty()
+            myWorksLoadedOnce = true
+            myWorksLoading = false
+            myWorksLoadingMore = false
         }
     }
 
@@ -424,6 +478,7 @@ fun MyBiliProfileScreen(
         if (userMid <= 0L) return
         syncProfileMeta()
         when (selectedTab) {
+            MyBiliProfileTab.WORKS -> loadMyWorks(reset = true, silent = silent && myWorks.isNotEmpty())
             MyBiliProfileTab.HISTORY -> loadHistory(reset = true, silent = silent && historyItems.isNotEmpty())
             MyBiliProfileTab.FAV_FOLDERS -> loadFavFolders(forceRefresh = true, silent = silent && favFolders.isNotEmpty())
             MyBiliProfileTab.ARTICLE_FAVS -> loadArticleFavs(reset = true, silent = silent && articleFavs.isNotEmpty())
@@ -440,6 +495,13 @@ fun MyBiliProfileScreen(
     LaunchedEffect(userMid, selectedTab) {
         if (userMid <= 0L) return@LaunchedEffect
         when (selectedTab) {
+            MyBiliProfileTab.WORKS -> {
+                if (!myWorksLoadedOnce && !myWorksLoading) {
+                    loadMyWorks(reset = true, silent = false)
+                } else {
+                    loadMyWorks(reset = true, silent = true)
+                }
+            }
             MyBiliProfileTab.HISTORY -> {
                 if (!historyLoadedOnce && !historyLoading) {
                     loadHistory(reset = true, silent = false)
@@ -498,6 +560,7 @@ fun MyBiliProfileScreen(
     val curFolderId by rememberUpdatedState(selectedFolderId)
     val curCanLoadMore by rememberUpdatedState(
         when (selectedTab) {
+            MyBiliProfileTab.WORKS -> !myWorksLoading && !myWorksLoadingMore && myWorksHasMore && myWorks.isNotEmpty()
             MyBiliProfileTab.HISTORY -> !historyLoading && !historyLoadingMore && historyHasMore && historyItems.isNotEmpty()
             MyBiliProfileTab.FAV_FOLDERS -> !folderVideosLoading && !folderVideosLoadingMore && folderVideosHasMore && folderVideos.isNotEmpty() && selectedFolderId > 0L
             MyBiliProfileTab.ARTICLE_FAVS -> !articleFavsLoading && !articleFavsLoadingMore && articleFavsHasMore && articleFavs.isNotEmpty()
@@ -514,6 +577,7 @@ fun MyBiliProfileScreen(
             .collect {
                 if (curCanLoadMore) {
                     when (curTabState) {
+                        MyBiliProfileTab.WORKS -> loadMyWorks(reset = false)
                         MyBiliProfileTab.HISTORY -> loadHistory(reset = false)
                         MyBiliProfileTab.FAV_FOLDERS -> loadFolderVideos(curFolderId, reset = false)
                         MyBiliProfileTab.ARTICLE_FAVS -> loadArticleFavs(reset = false)
@@ -525,8 +589,7 @@ fun MyBiliProfileScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(pageBg)
-            .comicPaperBackground(palette)
+            .background(spaceBg)
             .navigationBarsPadding(),
     ) {
         LazyColumn(
@@ -534,227 +597,102 @@ fun MyBiliProfileScreen(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = bottomContentPadding.calculateBottomPadding() + 28.dp),
         ) {
-        // 1. Personal Profile Header (consistent with ArtistDetailScreen)
+        // 1. Personal Profile Header (unified Douyin-style dark hero consistent with ArtistDetailScreen)
         item(key = "my_bili_profile_header") {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Brush.verticalGradient(listOf(palette.ambientTop, pageBg)))
-                    .statusBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 14.dp),
-            ) {
+            if (currentUser != null) {
+                val displayAvatar = profileMeta?.avatarUrl?.ifBlank { currentUser.avatarUrl } ?: currentUser.avatarUrl
+                val displayName = profileMeta?.name?.ifBlank { currentUser.name } ?: currentUser.name
+                val displaySign = profileMeta?.sign?.ifBlank { currentUser.sign } ?: currentUser.sign
+                val displayLevel = profileMeta?.level ?: 0
+                val displayTopPhoto = profileMeta?.topPhotoUrl.orEmpty()
+                val meta = profileMeta
+
                 Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(spaceBg),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    UserSpaceHeroBanner(
+                        displayName = displayName,
+                        mid = userMid,
+                        avatarUrl = displayAvatar,
+                        topPhotoUrl = displayTopPhoto,
+                        level = displayLevel,
+                        vipLabel = if (currentUser.isVip) currentUser.vipLabel else "",
+                        onBack = onBack,
+                        onOpenBilibili = { openBilibiliAppExternal(context, userMid) },
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 10.dp, bottom = 14.dp),
                     ) {
-                        IconButton(onClick = onBack) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "返回",
-                                tint = palette.textPrimary,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier
-                                .height(34.dp)
-                                .pressableScale(0.95f)
-                                .clip(RoundedCornerShape(50))
-                                .background(biliPink.copy(alpha = if (palette.isDark) 0.18f else 0.11f))
-                                .border(
-                                    width = 0.8.dp,
-                                    color = biliPink.copy(alpha = if (palette.isDark) 0.42f else 0.28f),
-                                    shape = RoundedCornerShape(50),
-                                )
-                                .clickable {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    openBilibiliAppExternal(context, userMid)
-                                }
-                                .padding(horizontal = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            BiliPinkLittleTvIcon(
-                                size = 20.dp,
-                                pinkColor = biliPink,
-                            )
-                            Text(
-                                text = "小电视",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = biliPink,
-                                maxLines = 1,
-                                softWrap = false,
-                            )
-                        }
-                    }
-
-                    if (currentUser != null) {
-                        val displayAvatar = profileMeta?.avatarUrl?.ifBlank { currentUser.avatarUrl } ?: currentUser.avatarUrl
-                        val displayName = profileMeta?.name?.ifBlank { currentUser.name } ?: currentUser.name
-                        val displaySign = profileMeta?.sign?.ifBlank { currentUser.sign } ?: currentUser.sign
-                        val displayLevel = profileMeta?.level ?: 0
-                        val displayPendant = profileMeta?.pendantUrl.orEmpty()
-                        val displayOfficial = profileMeta?.officialType ?: -1
-
-                        BiliAuthorAvatarWithFrame(
-                            avatarUrl = displayAvatar,
-                            pendantUrl = displayPendant,
-                            officialType = displayOfficial,
-                            fallbackInitial = displayName.take(1).ifBlank { "B" },
-                            avatarSize = 84.dp,
+                        UserSpaceStatsRow(
+                            likesCount = meta?.likesCount ?: 0L,
+                            followingCount = meta?.followingCount ?: 0L,
+                            followerCount = meta?.followerCount ?: 0L,
+                            onClickFollowing = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenFollowings()
+                            },
+                            onClickFollower = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onOpenFollowers()
+                            },
                         )
-                        Spacer(Modifier.height(10.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                text = displayName,
-                                style = MaterialTheme.typography.headlineSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = palette.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            if (displayLevel > 0) {
-                                BiliLevelBadge(level = displayLevel)
-                            }
-                            if (currentUser.isVip && currentUser.vipLabel.isNotBlank()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .background(biliPink)
-                                        .padding(horizontal = 5.dp, vertical = 1.5.dp),
-                                ) {
-                                    Text(
-                                        text = currentUser.vipLabel,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-
                         if (displaySign.isNotBlank()) {
-                            Spacer(Modifier.height(4.dp))
+                            Spacer(Modifier.height(10.dp))
                             Text(
                                 text = displaySign,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = palette.textSecondary,
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = if (isSunny) Color(0xFF475569) else Color(0xFFD2D2DA),
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(horizontal = 24.dp),
                             )
                         }
-
-                        val meta = profileMeta
-                        val followingText = Formatters.formatPlayCount(meta?.followingCount ?: 0L).ifBlank { "0" }
-                        val followerText = Formatters.formatPlayCount(meta?.followerCount ?: 0L).ifBlank { "0" }
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .pressableScale(0.95f)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(palette.softPillBg)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenFollowings()
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = "关注",
-                                    fontSize = 12.sp,
-                                    color = palette.textSecondary,
-                                )
-                                Text(
-                                    text = followingText,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.textPrimary,
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .pressableScale(0.95f)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(palette.softPillBg)
-                                    .clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onOpenFollowers()
-                                    }
-                                    .padding(horizontal = 12.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text(
-                                    text = "粉丝",
-                                    fontSize = 12.sp,
-                                    color = palette.textSecondary,
-                                )
-                                Text(
-                                    text = followerText,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.textPrimary,
-                                )
-                            }
-                        }
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(82.dp)
-                                .clip(CircleShape)
-                                .background(palette.accentSoft)
-                                .border(1.dp, biliPink.copy(alpha = 0.28f), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            BiliPinkLittleTvIcon(size = 42.dp, pinkColor = biliPink)
-                        }
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = tr("未登录 B 站账号", "Not Signed in to Bilibili"),
-                            style = MaterialTheme.typography.headlineSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = palette.textPrimary,
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = tr("登录后即可同步你的历史观看记录、收藏夹与图文收藏夹", "Sign in to sync watch history, video folders, and saved articles"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.textSecondary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 24.dp),
-                        )
-                        Spacer(Modifier.height(14.dp))
-                        Button(
-                            onClick = onOpenQrLogin,
-                            shape = RoundedCornerShape(50),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = biliPink,
-                                contentColor = Color.White,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 9.dp),
-                        ) {
-                            Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(tr("扫码登录 B 站", "Sign in with Bilibili"), fontWeight = FontWeight.SemiBold)
-                        }
                     }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(spaceBg),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    UserSpaceHeroBanner(
+                        displayName = tr("未登录 B 站账号", "Not Signed in to Bilibili"),
+                        mid = 0L,
+                        avatarUrl = "",
+                        topPhotoUrl = "",
+                        level = 0,
+                        onBack = onBack,
+                        onOpenBilibili = { openBilibiliAppExternal(context, 0L) },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = tr("登录后即可同步你的投稿作品、历史观看记录与收藏夹", "Sign in to sync your uploads, watch history, and favorites"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isSunny) Color(0xFF64748B) else Color(0xFFA0A0AC),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 24.dp),
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = onOpenQrLogin,
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = UserSpaceFollowPinkColor,
+                            contentColor = Color.White,
+                        ),
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                    ) {
+                        Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(tr("扫码登录 B 站", "Sign in with Bilibili"), fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.height(14.dp))
                 }
             }
         }
@@ -828,6 +766,83 @@ fun MyBiliProfileScreen(
             }
         } else {
             when (selectedTab) {
+                MyBiliProfileTab.WORKS -> {
+                    if (myWorksLoading && myWorks.isEmpty()) {
+                        item(key = "my_works_loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 52.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WhiteCardRefreshLoader(badgeSize = 38.dp, iconSize = 20.dp, tint = UserSpaceFollowPinkColor)
+                            }
+                        }
+                    } else if (myWorks.isEmpty()) {
+                        item(key = "my_works_empty") {
+                            ProfileErrorOrEmptyBlock(
+                                message = "你还没有公开发布的视频作品",
+                                actionLabel = "刷新试试",
+                                accent = UserSpaceFollowPinkColor,
+                                onAction = { loadMyWorks(reset = true) },
+                            )
+                        }
+                    } else {
+                        val rows = myWorks.chunked(3)
+                        itemsIndexed(
+                            items = rows,
+                            key = { idx, row -> "my_works_grid_${idx}_${row.firstOrNull()?.uniqueKey.orEmpty()}" },
+                        ) { _, rowTracks ->
+                            UserSpaceVideoGridRow(
+                                rowTracks = rowTracks,
+                                cleanTitleEnabled = false,
+                                onClickTrack = { track ->
+                                    onOpenVideo(
+                                        BiliVideoItem(
+                                            bvid = track.bvid,
+                                            aid = track.aid,
+                                            cid = track.cid,
+                                            title = track.title,
+                                            coverUrl = track.coverUrl,
+                                            authorName = currentUser.name,
+                                            authorMid = userMid,
+                                            authorAvatar = currentUser.avatarUrl,
+                                            durationSec = track.durationSec,
+                                            viewCount = track.playCount,
+                                        ),
+                                    )
+                                },
+                                onLongClickTrack = { track ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    moreMenuVideo = BiliVideoItem(
+                                        bvid = track.bvid,
+                                        aid = track.aid,
+                                        cid = track.cid,
+                                        title = track.title,
+                                        coverUrl = track.coverUrl,
+                                        authorName = currentUser.name,
+                                        authorMid = userMid,
+                                        authorAvatar = currentUser.avatarUrl,
+                                        durationSec = track.durationSec,
+                                        viewCount = track.playCount,
+                                    )
+                                },
+                            )
+                        }
+                        if (myWorksLoadingMore) {
+                            item(key = "my_works_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 14.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WhiteCardRefreshLoader(badgeSize = 28.dp, iconSize = 15.dp, tint = UserSpaceFollowPinkColor)
+                                }
+                            }
+                        }
+                    }
+                }
                 MyBiliProfileTab.HISTORY -> {
                     if (historyLoading && historyItems.isEmpty()) {
                         item(key = "hist_loading") {

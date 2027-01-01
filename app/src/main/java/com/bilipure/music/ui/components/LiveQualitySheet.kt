@@ -50,9 +50,12 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.bilipure.music.BuildConfig
 import com.bilipure.music.core.live.LiveDanmakuConfig
+import com.bilipure.music.core.live.LiveDanmakuConnectionState
 import com.bilipure.music.core.live.LivePlayQuality
 import com.bilipure.music.core.live.LiveStreamLine
+import com.bilipure.music.core.live.huya.HuyaDanmakuDiagnostics
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import kotlin.math.roundToInt
 
@@ -182,6 +185,9 @@ fun LiveDanmakuSettingsSheet(
     config: LiveDanmakuConfig,
     onUpdateConfig: (LiveDanmakuConfig) -> Unit,
     onDismiss: () -> Unit,
+    connectionStateLabel: String? = null,
+    onReconnectDanmaku: (() -> Unit)? = null,
+    huyaDiagnostics: HuyaDanmakuDiagnostics? = null,
 ) {
     val palette = LocalBiliPurePalette.current
     var kwDraft by remember { mutableStateOf("") }
@@ -202,7 +208,77 @@ fun LiveDanmakuSettingsSheet(
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("直播弹幕设置", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("直播弹幕设置", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
+                if (onReconnectDanmaku != null) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(palette.accentSoft)
+                            .border(0.8.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(50))
+                            .clickable { onReconnectDanmaku() }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text(
+                            text = "重新连接弹幕",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.accent,
+                        )
+                    }
+                }
+            }
+            if (!connectionStateLabel.isNullOrBlank()) {
+                Text(
+                    text = "当前状态：$connectionStateLabel（仅重连弹幕，不中断视频播放）",
+                    fontSize = 11.5.sp,
+                    color = palette.textMuted,
+                )
+            }
+            if (BuildConfig.DEBUG && huyaDiagnostics != null) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(palette.bgElevated)
+                        .border(0.7.dp, palette.divider, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = "虎牙弹幕诊断（Debug）",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.accent,
+                    )
+                    Text(
+                        text = "阶段：${huyaDiagnostics.stage.labelZh} · 身份完整=${huyaDiagnostics.identityComplete} (${huyaDiagnostics.roomIdentityType}) · 订阅确认=${huyaDiagnostics.registerAckReceived}",
+                        fontSize = 10.5.sp,
+                        color = palette.textSecondary,
+                    )
+                    Text(
+                        text = "帧数：二进制=${huyaDiagnostics.binaryFramesReceived} / 聊天=${huyaDiagnostics.validChatCount} / 非聊天=${huyaDiagnostics.nonChatFrameCount} / 异常=${huyaDiagnostics.parseFailureCount + huyaDiagnostics.inflateFailureCount}",
+                        fontSize = 10.5.sp,
+                        color = palette.textSecondary,
+                    )
+                    Text(
+                        text = "分发：Flow=${huyaDiagnostics.sharedFlowEmitSuccessCount}(丢=${huyaDiagnostics.sharedFlowEmitDroppedCount}) · 聊天室=${huyaDiagnostics.chatRoomReceivedCount} · 画面=${huyaDiagnostics.overlayRenderedCount}/${huyaDiagnostics.overlayReceivedCount}",
+                        fontSize = 10.5.sp,
+                        color = palette.textSecondary,
+                    )
+                    if (huyaDiagnostics.lastFailureSummary.isNotBlank()) {
+                        Text(
+                            text = "最近异常：[${huyaDiagnostics.lastFailureStage}] ${huyaDiagnostics.lastFailureSummary}",
+                            fontSize = 10.sp,
+                            color = Color(0xFFF59E0B),
+                        )
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

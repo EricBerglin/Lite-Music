@@ -81,6 +81,10 @@ class BiliAiMusicService(
             legacyEngine = recommendationEngine,
             aiCalibrator = aiRecommendationCalibrator,
         )
+
+    fun isAiConfigured(): Boolean = deepSeek.isConfigured()
+
+    val videoAdDetector: VideoAdDetector = VideoAdDetector(deepSeek)
     @Volatile private var lastVideoAiEnhanceMs: Long = 0L
     @Volatile private var lastArticleAiEnhanceMs: Long = 0L
 
@@ -1889,6 +1893,10 @@ class BiliAiMusicService(
         targetCount: Int = COLUMN_PAGE_SIZE,
         isAppend: Boolean = false,
         isBackgroundPrefetch: Boolean = false,
+        markSessionDispatch: Boolean = true,
+        includeCommunityDynamics: Boolean = true,
+        allowOptionalAi: Boolean = true,
+        dropSingleKeywordSpam: Boolean = true,
     ): ArticleCurationResult = coroutineScope {
         recommendationEngine.ensureInitialized()
 
@@ -1905,7 +1913,8 @@ class BiliAiMusicService(
         val interestAuthorMids = recommendationEngine.getTopInterestAuthorMids(limit = 8)
 
         fun passesUserFilters(item: BiliArticleItem): Boolean {
-            if (isLowQualityArticle(item)) return false
+            if (dropSingleKeywordSpam && isLowQualityArticle(item)) return false
+            if (!dropSingleKeywordSpam && item.title.trim().length < 2 && item.imageUrls.isEmpty() && item.fullBodyText.isBlank()) return false
             if (!ArticleRelevance.accepts(topic, item)) return false
             if (item.id in hiddenIds || item.id in activeFeedIds) return false
             if (item.authorName.lowercase() in blockedAuthors) return false
@@ -2021,7 +2030,7 @@ class BiliAiMusicService(
                     aiReason = item.aiReason.ifBlank { buildLocalArticleReason(item) },
                 )
             }
-            if (!isBackgroundPrefetch) {
+            if (!isBackgroundPrefetch && markSessionDispatch) {
                 recommendationEngine.markDispatchedBatch(
                     RecContentType.ARTICLE,
                     finalDyn.map { it.canonicalRecId to it.secondaryRecId },
@@ -2089,16 +2098,31 @@ class BiliAiMusicService(
                 val extraChannelDeferred = async {
                     withTimeoutOrNull(5_500L) {
                         when {
-                            // On Home (ALL), mix similar UP / space dynamics channel on alternate waves
-                            topic == ArticleTopicTab.ALL && !isBackgroundPrefetch && (interestAuthorMids.isNotEmpty() || seedDynamicMids.isNotEmpty()) && waveIdx == 0 -> {
-                                val mids = (interestAuthorMids + seedDynamicMids).distinct().take(6)
+                            // On Home (ALL), always mix harvested rotating UP space dynamics + live Topic dynamics (polite batch during background prefetch too!)
+                            includeCommunityDynamics && topic == ArticleTopicTab.ALL && waveIdx == 0 -> {
+                                val mids = (interestAuthorMids + seedDynamicMids).distinct().take(8)
                                 runCatching {
                                     biliApi.getSpaceDynamicsFeed(
                                         seedMids = mids,
-                                        page = ((safePage - 1) % 10) + 1,
+                                        page = ((safePage - 1) % 24) + 1,
                                         dynamicOffset = "",
-                                        spaceCreatorBatchSize = 3,
+                                        spaceCreatorBatchSize = if (isBackgroundPrefetch) 2 else 4,
                                     ).first
+                                }.getOrDefault(emptyList())
+                            }
+                            // On Daily / Game / Tech / Food / Pets tabs, blend everyday Bilibili users' Topic Dynamics on Wave 0!
+                            includeCommunityDynamics && waveIdx == 0 && (topic == ArticleTopicTab.DAILY || topic == ArticleTopicTab.GAME_ZONE || topic == ArticleTopicTab.GAME || topic == ArticleTopicTab.TECH || topic == ArticleTopicTab.FOOD || topic == ArticleTopicTab.PETS) -> {
+                                val hint = when (topic) {
+                                    ArticleTopicTab.DAILY, ArticleTopicTab.FOOD, ArticleTopicTab.PETS -> "daily"
+                                    ArticleTopicTab.GAME_ZONE, ArticleTopicTab.GAME -> "game"
+                                    else -> "tech"
+                                }
+                                runCatching {
+                                    biliApi.getTopicDynamicsFeed(
+                                        page = ((safePage - 1) % 20) + 1,
+                                        topicBatchSize = 1,
+                                        categoryHint = hint,
+                                    )
                                 }.getOrDefault(emptyList())
                             }
                             waveIdx >= 1 || (safePage == 1 && !isAppend && topic == ArticleTopicTab.GAME_ZONE) -> {
@@ -2264,13 +2288,14 @@ class BiliAiMusicService(
 
         // Optional lightweight DeepSeek curation enhancement (strictly throttled, never runs on routine refresh or prefetch!)
         val nowMs = System.currentTimeMillis()
-        val allowOptionalAi = !isBackgroundPrefetch &&
+        val optionalAiAllowed = allowOptionalAi &&
+            !isBackgroundPrefetch &&
             !isGuestMode &&
             deepSeek.isConfigured() &&
             finalArticles.size >= 8 &&
             (nowMs - lastArticleAiEnhanceMs >= RecommendationConfig.OPTIONAL_AI_COOLDOWN_MS)
 
-        if (allowOptionalAi) {
+        if (optionalAiAllowed) {
             lastArticleAiEnhanceMs = nowMs
             val candidateLines = finalArticles.take(18).mapIndexed { idx, a ->
                 val imgFlag = if (a.imageUrls.size >= 3) "多图" else if (a.coverUrl.isNotBlank()) "有图" else "纯文"
@@ -2299,7 +2324,7 @@ class BiliAiMusicService(
         }
 
         // Foreground delivery marks State 2 (dispatched in this session), NOT persistent exposure!
-        if (!isBackgroundPrefetch) {
+        if (!isBackgroundPrefetch && markSessionDispatch) {
             recommendationEngine.markDispatchedBatch(
                 RecContentType.ARTICLE,
                 finalArticles.map { it.canonicalRecId to it.secondaryRecId },

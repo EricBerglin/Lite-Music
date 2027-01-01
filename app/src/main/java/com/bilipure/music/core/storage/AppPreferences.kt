@@ -107,6 +107,86 @@ class AppPreferences(context: Context) {
     private val _reducedMotionEnabled = MutableStateFlow(prefs.getBoolean(KEY_REDUCED_MOTION, false))
     val reducedMotionEnabled: StateFlow<Boolean> = _reducedMotionEnabled.asStateFlow()
 
+    private val _showFollowedLiveCapsules = MutableStateFlow(prefs.getBoolean(KEY_SHOW_FOLLOWED_LIVE_CAPSULES, true))
+    val showFollowedLiveCapsules: StateFlow<Boolean> = _showFollowedLiveCapsules.asStateFlow()
+
+    fun setShowFollowedLiveCapsules(enabled: Boolean) {
+        _showFollowedLiveCapsules.value = enabled
+        prefs.edit().putBoolean(KEY_SHOW_FOLLOWED_LIVE_CAPSULES, enabled).apply()
+    }
+
+    // First-launch 5-card Stitch Feature Onboarding flag
+    private val _hasSeenFeatureOnboarding = MutableStateFlow(prefs.getBoolean(KEY_HAS_SEEN_FEATURE_ONBOARDING, false))
+    val hasSeenFeatureOnboarding: StateFlow<Boolean> = _hasSeenFeatureOnboarding.asStateFlow()
+
+    fun setHasSeenFeatureOnboarding(seen: Boolean) {
+        _hasSeenFeatureOnboarding.value = seen
+        prefs.edit().putBoolean(KEY_HAS_SEEN_FEATURE_ONBOARDING, seen).apply()
+    }
+
+    // 2nd-Floor Video Zone Sunny Day Mode (白蓝色) vs Dark Mode (黑粉色)
+    private val _videoSunnyMode = MutableStateFlow(prefs.getBoolean(KEY_VIDEO_SUNNY_MODE, false))
+    val videoSunnyMode: StateFlow<Boolean> = _videoSunnyMode.asStateFlow()
+
+    fun setVideoSunnyMode(enabled: Boolean) {
+        _videoSunnyMode.value = enabled
+        prefs.edit().putBoolean(KEY_VIDEO_SUNNY_MODE, enabled).apply()
+    }
+
+    fun toggleVideoSunnyMode() {
+        setVideoSunnyMode(!_videoSunnyMode.value)
+    }
+
+    // AI In-Video Ad / Sponsor Detection & Skipping
+    private val _aiAdSkipEnabled = MutableStateFlow(prefs.getBoolean(KEY_AI_AD_SKIP_ENABLED, true))
+    val aiAdSkipEnabled: StateFlow<Boolean> = _aiAdSkipEnabled.asStateFlow()
+
+    fun setAiAdSkipEnabled(enabled: Boolean) {
+        _aiAdSkipEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_AI_AD_SKIP_ENABLED, enabled).apply()
+    }
+
+    private val _aiAdAutoSkip = MutableStateFlow(prefs.getBoolean(KEY_AI_AD_AUTO_SKIP, false))
+    val aiAdAutoSkip: StateFlow<Boolean> = _aiAdAutoSkip.asStateFlow()
+
+    fun setAiAdAutoSkip(enabled: Boolean) {
+        _aiAdAutoSkip.value = enabled
+        prefs.edit().putBoolean(KEY_AI_AD_AUTO_SKIP, enabled).apply()
+    }
+
+    private val _pinnedLiveCapsuleKeys = MutableStateFlow(
+        prefs.getStringSet(KEY_PINNED_LIVE_CAPSULES, emptySet())?.toSet() ?: emptySet(),
+    )
+    val pinnedLiveCapsuleKeys: StateFlow<Set<String>> = _pinnedLiveCapsuleKeys.asStateFlow()
+
+    fun togglePinnedLiveCapsule(dedupKey: String) {
+        if (dedupKey.isBlank()) return
+        val next = _pinnedLiveCapsuleKeys.value.toMutableSet()
+        if (!next.add(dedupKey)) next.remove(dedupKey)
+        _pinnedLiveCapsuleKeys.value = next.toSet()
+        prefs.edit().putStringSet(KEY_PINNED_LIVE_CAPSULES, next).apply()
+    }
+
+    private fun loadDrawerQuickActionIds(): List<String>? {
+        if (!prefs.contains(KEY_DRAWER_QUICK_ACTIONS)) return null
+        val raw = prefs.getString(KEY_DRAWER_QUICK_ACTIONS, null) ?: return null
+        return runCatching { json.decodeFromString<List<String>>(raw) }.getOrNull()
+    }
+
+    private val _drawerQuickActionIds = MutableStateFlow<List<String>?>(loadDrawerQuickActionIds())
+    val drawerQuickActionIds: StateFlow<List<String>?> = _drawerQuickActionIds.asStateFlow()
+
+    fun setDrawerQuickActionIds(ids: List<String>) {
+        val clean = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(8)
+        _drawerQuickActionIds.value = clean
+        prefs.edit().putString(KEY_DRAWER_QUICK_ACTIONS, json.encodeToString(clean)).apply()
+    }
+
+    fun resetDrawerQuickActionIds() {
+        _drawerQuickActionIds.value = null
+        prefs.edit().remove(KEY_DRAWER_QUICK_ACTIONS).apply()
+    }
+
     private val _splashDurationMs = MutableStateFlow(
         run {
             if (!prefs.getBoolean(KEY_MIGRATED_SPLASH_2200_V1, false)) {
@@ -189,7 +269,10 @@ class AppPreferences(context: Context) {
     private val _playlistOrder = MutableStateFlow(loadPlaylistOrder())
     val playlistOrder: StateFlow<List<String>> = _playlistOrder.asStateFlow()
 
-    private val _articleFeedback = MutableStateFlow(loadArticleFeedback())
+    @Volatile
+    private var activeArticleFeedbackOwnerMid: Long = 0L
+
+    private val _articleFeedback = MutableStateFlow(loadArticleFeedbackFor(0L))
     val articleFeedback: StateFlow<ArticleFeedbackProfile> = _articleFeedback.asStateFlow()
 
     private val _videoAspectMode = MutableStateFlow(
@@ -659,18 +742,64 @@ class AppPreferences(context: Context) {
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
     }
 
-    private fun loadArticleFeedback(): ArticleFeedbackProfile {
-        val raw = prefs.getString(KEY_ARTICLE_FEEDBACK, null) ?: return ArticleFeedbackProfile()
+    private fun articleFeedbackKeyFor(ownerMid: Long): String =
+        "${KEY_ARTICLE_FEEDBACK_SCOPED_PREFIX}${ownerMid.coerceAtLeast(0L)}"
+
+    /**
+     * Switches the active StateFlow view of [articleFeedback] to the specified Bilibili account scope
+     * (guest = 0L). Legacy global [KEY_ARTICLE_FEEDBACK] is NEVER auto-copied across accounts and is
+     * never deleted, preventing cross-account preference leakage.
+     */
+    fun switchArticleFeedbackAccount(ownerMid: Long): ArticleFeedbackProfile {
+        val cleanOwner = ownerMid.coerceAtLeast(0L)
+        activeArticleFeedbackOwnerMid = cleanOwner
+        val loaded = loadArticleFeedbackFor(cleanOwner)
+        _articleFeedback.value = loaded
+        return loaded
+    }
+
+    fun articleFeedbackFor(ownerMid: Long): ArticleFeedbackProfile =
+        loadArticleFeedbackFor(ownerMid.coerceAtLeast(0L))
+
+    /**
+     * Safe legacy migration helper: if the user explicitly claims legacy global feedback for a verified
+     * owner account (only once, never copied to other accounts), moves it into that owner's scope
+     * while preserving the legacy backup key on disk.
+     */
+    fun migrateLegacyArticleFeedbackToOwnerIfEmpty(ownerMid: Long): Boolean {
+        val cleanOwner = ownerMid.coerceAtLeast(0L)
+        if (prefs.getBoolean(KEY_ARTICLE_FEEDBACK_LEGACY_CLAIMED, false)) return false
+        val scopedKey = articleFeedbackKeyFor(cleanOwner)
+        if (prefs.contains(scopedKey)) return false
+        val legacyRaw = prefs.getString(KEY_ARTICLE_FEEDBACK, null) ?: return false
+        val parsed = runCatching { json.decodeFromString<ArticleFeedbackProfile>(legacyRaw) }.getOrNull()
+            ?: return false
+        prefs.edit()
+            .putString(scopedKey, json.encodeToString(parsed))
+            .putBoolean(KEY_ARTICLE_FEEDBACK_LEGACY_CLAIMED, true)
+            .apply()
+        if (activeArticleFeedbackOwnerMid == cleanOwner) {
+            _articleFeedback.value = parsed
+        }
+        return true
+    }
+
+    private fun loadArticleFeedbackFor(ownerMid: Long): ArticleFeedbackProfile {
+        val raw = prefs.getString(articleFeedbackKeyFor(ownerMid), null) ?: return ArticleFeedbackProfile()
         return runCatching { json.decodeFromString<ArticleFeedbackProfile>(raw) }
             .getOrDefault(ArticleFeedbackProfile())
     }
 
-    private fun persistArticleFeedback(profile: ArticleFeedbackProfile) {
-        _articleFeedback.value = profile
-        prefs.edit().putString(KEY_ARTICLE_FEEDBACK, json.encodeToString(profile)).apply()
+    private fun persistArticleFeedbackFor(ownerMid: Long, profile: ArticleFeedbackProfile) {
+        val cleanOwner = ownerMid.coerceAtLeast(0L)
+        prefs.edit().putString(articleFeedbackKeyFor(cleanOwner), json.encodeToString(profile)).apply()
+        if (activeArticleFeedbackOwnerMid == cleanOwner) {
+            _articleFeedback.value = profile
+        }
     }
 
-    fun applyArticleFeedback(
+    fun applyArticleFeedbackFor(
+        ownerMid: Long,
         hideArticleId: Long? = null,
         hideGlobalId: String? = null,
         addLikedTags: List<String> = emptyList(),
@@ -680,8 +809,9 @@ class AppPreferences(context: Context) {
         addDislikedReasons: List<String> = emptyList(),
         addMutedKeyword: String? = null,
         addReducedPlatform: String? = null,
-    ) {
-        val cur = _articleFeedback.value
+    ): ArticleFeedbackProfile {
+        val cleanOwner = ownerMid.coerceAtLeast(0L)
+        val cur = loadArticleFeedbackFor(cleanOwner)
         val cleanLikedTags = addLikedTags.map { it.trim() }.filter { it.isNotBlank() }
         val cleanLikedAuthors = addLikedAuthors.map { it.trim() }.filter { it.isNotBlank() }
         val cleanDislikedTags = addDislikedTags.map { it.trim() }.filter { it.isNotBlank() }
@@ -700,18 +830,43 @@ class AppPreferences(context: Context) {
         val newHiddenGlobals = (listOfNotNull(hideGlobalId?.takeIf { it.isNotBlank() }) + cur.hiddenGlobalIds).distinct().take(240)
         val newReducedPlatforms = (listOfNotNull(cleanReducedPlat) + cur.reducedPlatforms).distinct().take(8)
 
-        persistArticleFeedback(
-            ArticleFeedbackProfile(
-                likedTags = newLikedTags,
-                likedAuthors = newLikedAuthors,
-                dislikedTags = newDislikedTags,
-                dislikedAuthors = newDislikedAuthors,
-                mutedKeywords = newKeywords,
-                dislikedReasons = newReasons,
-                hiddenArticleIds = newHidden,
-                hiddenGlobalIds = newHiddenGlobals,
-                reducedPlatforms = newReducedPlatforms,
-            )
+        val updated = ArticleFeedbackProfile(
+            likedTags = newLikedTags,
+            likedAuthors = newLikedAuthors,
+            dislikedTags = newDislikedTags,
+            dislikedAuthors = newDislikedAuthors,
+            mutedKeywords = newKeywords,
+            dislikedReasons = newReasons,
+            hiddenArticleIds = newHidden,
+            hiddenGlobalIds = newHiddenGlobals,
+            reducedPlatforms = newReducedPlatforms,
+        )
+        persistArticleFeedbackFor(cleanOwner, updated)
+        return updated
+    }
+
+    fun applyArticleFeedback(
+        hideArticleId: Long? = null,
+        hideGlobalId: String? = null,
+        addLikedTags: List<String> = emptyList(),
+        addLikedAuthors: List<String> = emptyList(),
+        addDislikedTags: List<String> = emptyList(),
+        addDislikedAuthors: List<String> = emptyList(),
+        addDislikedReasons: List<String> = emptyList(),
+        addMutedKeyword: String? = null,
+        addReducedPlatform: String? = null,
+    ) {
+        applyArticleFeedbackFor(
+            ownerMid = activeArticleFeedbackOwnerMid,
+            hideArticleId = hideArticleId,
+            hideGlobalId = hideGlobalId,
+            addLikedTags = addLikedTags,
+            addLikedAuthors = addLikedAuthors,
+            addDislikedTags = addDislikedTags,
+            addDislikedAuthors = addDislikedAuthors,
+            addDislikedReasons = addDislikedReasons,
+            addMutedKeyword = addMutedKeyword,
+            addReducedPlatform = addReducedPlatform,
         )
     }
 
@@ -720,9 +875,12 @@ class AppPreferences(context: Context) {
         dislikedTag: String? = null,
         dislikedAuthor: String? = null,
         mutedKeyword: String? = null,
+        ownerMid: Long = activeArticleFeedbackOwnerMid,
     ) {
-        val cur = _articleFeedback.value
-        persistArticleFeedback(
+        val cleanOwner = ownerMid.coerceAtLeast(0L)
+        val cur = loadArticleFeedbackFor(cleanOwner)
+        persistArticleFeedbackFor(
+            cleanOwner,
             cur.copy(
                 likedTags = if (likedTag != null) cur.likedTags.filterNot { it == likedTag } else cur.likedTags,
                 dislikedTags = if (dislikedTag != null) cur.dislikedTags.filterNot { it == dislikedTag } else cur.dislikedTags,
@@ -732,8 +890,8 @@ class AppPreferences(context: Context) {
         )
     }
 
-    fun clearArticleFeedback() {
-        persistArticleFeedback(ArticleFeedbackProfile())
+    fun clearArticleFeedback(ownerMid: Long = activeArticleFeedbackOwnerMid) {
+        persistArticleFeedbackFor(ownerMid, ArticleFeedbackProfile())
     }
 
     // Persistent sliding window of recently seen Bilibili column / dynamic IDs (prevents repeat posts!)
@@ -1185,6 +1343,8 @@ class AppPreferences(context: Context) {
         private const val KEY_DEEPSEEK_CUSTOM_MODEL = "deepseek_custom_model"
         private const val KEY_EXTERNAL_SESSION_PREFIX = "external_music_session_"
         private const val KEY_ARTICLE_FEEDBACK = "bili_article_feedback_profile"
+        private const val KEY_ARTICLE_FEEDBACK_SCOPED_PREFIX = "bili_article_feedback_v2_owner_"
+        private const val KEY_ARTICLE_FEEDBACK_LEGACY_CLAIMED = "bili_article_feedback_legacy_claimed_v2"
         private const val KEY_SEEN_ARTICLE_IDS = "bili_seen_article_ids_v1"
         private const val KEY_STREAM_CACHE_LIMIT_MB = "stream_cache_limit_mb_v1"
         private const val KEY_VIDEO_ASPECT_MODE = "little_tv_video_aspect_mode_v1"
@@ -1224,6 +1384,13 @@ class AppPreferences(context: Context) {
         private const val KEY_TWITCH_LAST_MUTED = "twitch_last_muted_v1"
         private const val KEY_NOVEL_READER_CONFIG = "mikumi_novel_reader_config_v1"
         private const val KEY_NOVEL_WEB_SITES = "mikumi_novel_web_sites_v1"
+        private const val KEY_SHOW_FOLLOWED_LIVE_CAPSULES = "show_followed_live_capsules_v1"
+        private const val KEY_HAS_SEEN_FEATURE_ONBOARDING = "has_seen_feature_onboarding_v1"
+        private const val KEY_VIDEO_SUNNY_MODE = "video_floor_sunny_mode_v1"
+        private const val KEY_AI_AD_SKIP_ENABLED = "video_ai_ad_skip_enabled_v1"
+        private const val KEY_AI_AD_AUTO_SKIP = "video_ai_ad_auto_skip_v1"
+        private const val KEY_PINNED_LIVE_CAPSULES = "pinned_live_capsule_keys_v1"
+        private const val KEY_DRAWER_QUICK_ACTIONS = "drawer_quick_action_ids_v1"
         const val DEFAULT_BG_PRELOAD_INTERVAL_HOURS = 2
         const val DEFAULT_STREAM_CACHE_LIMIT_MB = 500
         const val DEFAULT_DEEPSEEK_BASE_URL = "https://api.deepseek.com"

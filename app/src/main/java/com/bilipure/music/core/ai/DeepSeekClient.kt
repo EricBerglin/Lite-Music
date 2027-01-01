@@ -318,7 +318,8 @@ class DeepSeekClient(
             }
         }
 
-        // Map known model aliases for a given model choice without silently swapping to a different model tier
+        // Map known model aliases for official DeepSeek / SiliconFlow so V4 alias names fall back cleanly
+        // to live production endpoints (`deepseek-chat` / `deepseek-reasoner`) if an alias is not yet enabled.
         val candidateModels = buildList {
             if (isSiliconFlow && overrideModel != null) {
                 when (overrideModel) {
@@ -334,7 +335,21 @@ class DeepSeekClient(
                 }
             } else {
                 add(requestedModelId)
-                if (requestedModelId == "deepseek-flash") add("deepseek-v4-flash")
+                if (isOfficialDeepSeek) {
+                    when (requestedModelId.lowercase()) {
+                        "deepseek-flash" -> {
+                            add("deepseek-v4-flash")
+                            add("deepseek-chat")
+                        }
+                        "deepseek-v4-flash", "deepseek-v4.1-flash" -> {
+                            add("deepseek-chat")
+                        }
+                        "deepseek-v4-pro" -> {
+                            add("deepseek-reasoner")
+                            add("deepseek-chat")
+                        }
+                    }
+                }
             }
         }.distinct()
 
@@ -437,15 +452,43 @@ class DeepSeekClient(
             baseUrl.endsWith("/chat/completions") -> baseUrl
             else -> "$baseUrl/chat/completions"
         }
+        val isOfficialDeepSeek = baseUrl.contains("deepseek.com", ignoreCase = true)
 
-        fun buildPayload(includeJsonFormat: Boolean): String = buildJsonObject {
-            put("model", modelId)
-            if (isOpenAiReasoning) {
+        val candidateModels = buildList {
+            add(modelId)
+            if (isOfficialDeepSeek) {
+                when (lowerModel) {
+                    "deepseek-flash" -> {
+                        add("deepseek-v4-flash")
+                        add("deepseek-chat")
+                    }
+                    "deepseek-v4-flash", "deepseek-v4.1-flash" -> {
+                        add("deepseek-chat")
+                    }
+                    "deepseek-v4-pro" -> {
+                        add("deepseek-reasoner")
+                        add("deepseek-chat")
+                    }
+                }
+            }
+        }.distinct()
+
+        fun buildPayload(targetModelId: String, includeJsonFormat: Boolean): String = buildJsonObject {
+            val lowerTarget = targetModelId.lowercase()
+            val targetIsOpenAiReasoning = lowerTarget.startsWith("o1") ||
+                lowerTarget.startsWith("o3") ||
+                lowerTarget.startsWith("o4")
+            val targetIsReasonerOnly = targetIsOpenAiReasoning ||
+                lowerTarget.contains("reasoner") ||
+                lowerTarget.contains("-r1") ||
+                lowerTarget.endsWith("r1")
+            put("model", targetModelId)
+            if (targetIsOpenAiReasoning) {
                 put("max_completion_tokens", effectiveMaxTokens)
             } else {
                 put("max_tokens", effectiveMaxTokens)
             }
-            if (!isReasonerOnly) {
+            if (!targetIsReasonerOnly) {
                 put("temperature", 0.35)
                 if (includeJsonFormat) {
                     put("response_format", buildJsonObject { put("type", "json_object") })
@@ -466,29 +509,44 @@ class DeepSeekClient(
             )
         }.toString()
 
-        fun executeCall(includeJsonFormat: Boolean): Pair<Int, String> {
+        fun executeCall(targetModelId: String, includeJsonFormat: Boolean): Pair<Int, String> {
             val req = Request.Builder()
                 .url(endpoint)
                 .header("Authorization", "Bearer $apiKey")
                 .header("Content-Type", "application/json")
-                .post(buildPayload(includeJsonFormat).toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .post(buildPayload(targetModelId, includeJsonFormat).toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
             return client.newCall(req).execute().use { resp ->
                 resp.code to resp.body?.string().orEmpty()
             }
         }
 
-        var (httpCode, bodyStr) = executeCall(includeJsonFormat = expectJson)
-        // Auto-fallback for third-party providers (e.g. MiniMax / some Kimi or custom relays)
-        // that reject `response_format: {type: "json_object"}` with HTTP 400
-        if (httpCode == 400 && expectJson &&
-            (bodyStr.contains("response_format", ignoreCase = true) ||
-                bodyStr.contains("json_object", ignoreCase = true) ||
-                bodyStr.contains("invalid", ignoreCase = true))
-        ) {
-            val retry = executeCall(includeJsonFormat = false)
-            httpCode = retry.first
-            bodyStr = retry.second
+        var httpCode = 0
+        var bodyStr = ""
+        for (modelCandidate in candidateModels) {
+            val firstTry = executeCall(modelCandidate, includeJsonFormat = expectJson)
+            httpCode = firstTry.first
+            bodyStr = firstTry.second
+            if (httpCode in 200..299) break
+
+            // Auto-fallback for third-party providers that reject `response_format: {type: "json_object"}`
+            val isModelMissing = (httpCode == 400 || httpCode == 404) && (
+                bodyStr.contains("model not exist", ignoreCase = true) ||
+                    bodyStr.contains("model_not_found", ignoreCase = true) ||
+                    (bodyStr.contains("model", ignoreCase = true) &&
+                        (bodyStr.contains("not exist", ignoreCase = true) || bodyStr.contains("not found", ignoreCase = true)))
+                )
+            if (!isModelMissing && httpCode == 400 && expectJson &&
+                (bodyStr.contains("response_format", ignoreCase = true) ||
+                    bodyStr.contains("json_object", ignoreCase = true) ||
+                    bodyStr.contains("invalid", ignoreCase = true))
+            ) {
+                val retry = executeCall(modelCandidate, includeJsonFormat = false)
+                httpCode = retry.first
+                bodyStr = retry.second
+                if (httpCode in 200..299) break
+            }
+            if (!isModelMissing) break
         }
 
         if (httpCode !in 200..299) {

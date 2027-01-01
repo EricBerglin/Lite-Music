@@ -465,10 +465,10 @@ fun LiveHomeScreen(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(if (selected) Color(0xFF8B5CF6) else Color(0xFF1B1B22))
+                            .background(if (selected) Color(0xFFE84A85) else Color(0xFF1B1B22))
                             .border(
                                 width = 0.6.dp,
-                                color = if (selected) Color(0x66C084FC) else Color(0x1EFFFFFF),
+                                color = if (selected) Color(0x66FF85AF) else Color(0x1EFFFFFF),
                                 shape = RoundedCornerShape(50),
                             )
                             .clickable {

@@ -99,11 +99,14 @@ android {
     compileSdk = 36
 
     defaultConfig {
+        val accountUrl = providers.gradleProperty("mikuAccountUrl").orNull.orEmpty()
+        require(accountUrl.isEmpty() || accountUrl.matches(Regex("https://[A-Za-z0-9.-]+(/[A-Za-z0-9_-]+)*")))
+        buildConfigField("String", "MIKU_ACCOUNT_URL", "\"$accountUrl\"")
         applicationId = "com.bilipure.music"
         minSdk = 26
         targetSdk = 36
-        versionCode = 6
-        versionName = "1.5.0"
+        versionCode = 7
+        versionName = "1.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         resourceConfigurations += listOf("zh", "zh-rCN", "en")

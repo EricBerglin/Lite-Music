@@ -1,5 +1,6 @@
 package com.bilipure.music.core.network
 
+import com.bilipure.music.core.feed.BiliCreatorPool
 import com.bilipure.music.core.music.MusicCandidate
 import com.bilipure.music.core.util.AvBvConverter
 import com.bilipure.music.core.util.Formatters
@@ -69,6 +70,70 @@ class BiliApiService(
 
     private val userCardCache = ConcurrentHashMap<Long, UserCardBrief>()
     private val spaceDynamicOffsets = ConcurrentHashMap<Long, String>()
+    private val followingHistoryOffsets = ConcurrentHashMap<Long, String>()
+    private val topicDynamicOffsets = ConcurrentHashMap<Long, String>()
+    private val postRequests = com.bilipure.music.core.posts.PostRequestCoalescer()
+
+    fun resetSocialPostCursors() {
+        spaceDynamicOffsets.clear()
+        followingHistoryOffsets.clear()
+        topicDynamicOffsets.clear()
+    }
+
+    fun exportSocialPostOffsets(): Pair<Map<Long, String>, Map<Long, String>> =
+        HashMap(spaceDynamicOffsets) to HashMap(topicDynamicOffsets)
+
+    fun importSocialPostOffsets(spaceOffsets: Map<Long, String>, topicOffsets: Map<Long, String>) {
+        spaceOffsets.forEach { (mid, off) ->
+            if (mid > 0L && off.isNotBlank()) spaceDynamicOffsets.putIfAbsent(mid, off)
+        }
+        topicOffsets.forEach { (tid, off) ->
+            if (tid > 0L && off.isNotBlank()) topicDynamicOffsets.putIfAbsent(tid, off)
+        }
+    }
+    private val discoveredTopicIds = ConcurrentHashMap<Long, String>()
+    private val videoAspectCache = ConcurrentHashMap<String, Float>()
+
+    fun peekCachedVideoAspectRatio(bvid: String): Float? = videoAspectCache[bvid]
+
+    fun cacheVideoAspectRatio(bvid: String, ratio: Float) {
+        if (bvid.isNotBlank() && ratio in 0.25f..4.0f) {
+            videoAspectCache[bvid] = ratio
+        }
+    }
+
+    private fun extractEffectiveDimension(dim: JsonObject?): Pair<Int, Int> {
+        if (dim == null) return 0 to 0
+        val rawW = dim.int("width", 0)
+        val rawH = dim.int("height", 0)
+        if (rawW <= 0 || rawH <= 0) return 0 to 0
+        val rotate = dim.int("rotate", 0)
+        return if (rotate == 90 || rotate == 270) (rawH to rawW) else (rawW to rawH)
+    }
+
+    suspend fun resolveVideoAspectRatio(bvid: String): Float? {
+        if (bvid.isBlank()) return null
+        videoAspectCache[bvid]?.let { return it }
+        return runCatching {
+            val root = http.getBiliJson(
+                baseUrl = "https://api.bilibili.com/x/web-interface/view",
+                params = mapOf("bvid" to bvid),
+                signed = false,
+            )
+            val data = root["data"].asObj() ?: return@runCatching null
+            val (w, h) = extractEffectiveDimension(data["dimension"].asObj()).let { pair ->
+                if (pair.first > 0 && pair.second > 0) pair
+                else extractEffectiveDimension(data["pages"].asArr()?.firstOrNull()?.asObj()?.get("dimension").asObj())
+            }
+            if (w > 0 && h > 0) {
+                (w.toFloat() / h.toFloat()).coerceIn(0.25f, 4.0f).also {
+                    videoAspectCache[bvid] = it
+                }
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
     @Volatile
     private var cachedDefaultEmotes: List<BiliEmote> = emptyList()
     suspend fun resolveInputToBvid(rawInput: String): String? {
@@ -103,6 +168,16 @@ class BiliApiService(
             )
         }
         val firstCid = data.long("cid").takeIf { it > 0L } ?: pages.firstOrNull()?.cid ?: 0L
+        val (dimW, dimH) = extractEffectiveDimension(data["dimension"].asObj()).let { pair ->
+            if (pair.first > 0 && pair.second > 0) pair
+            else extractEffectiveDimension(data["pages"].asArr()?.firstOrNull()?.asObj()?.get("dimension").asObj())
+        }
+        if (dimW > 0 && dimH > 0) {
+            val resolvedBvid = data.str("bvid").ifBlank { bvid }
+            if (resolvedBvid.isNotBlank()) {
+                videoAspectCache[resolvedBvid] = (dimW.toFloat() / dimH.toFloat()).coerceIn(0.25f, 4.0f)
+            }
+        }
         return VideoDetail(
             bvid = data.str("bvid").ifBlank { bvid },
             aid = data.long("aid"),
@@ -884,48 +959,80 @@ class BiliApiService(
         }.getOrDefault(emptyList())
     }
 
-    suspend fun getArtistProfile(mid: Long, page: Int = 1): ArtistProfile {
-        val infoObj = runCatching {
-            http.getBiliJson(
-                baseUrl = "https://api.bilibili.com/x/space/wbi/acc/info",
-                params = mapOf("mid" to mid.toString()),
-                signed = true,
-            )["data"].asObj()
-        }.getOrNull()
-
-        val tracks = runCatching {
-            val arcRoot = http.getBiliJson(
-                baseUrl = "https://api.bilibili.com/x/space/wbi/arc/search",
-                params = mapOf(
-                    "mid" to mid.toString(),
-                    "pn" to page.toString(),
-                    "ps" to "30",
-                    "order" to "pubdate",
-                ),
-                signed = true,
-            )
-            val vlist = arcRoot["data"].asObj()?.get("list").asObj()?.get("vlist").asArr()
-                ?: return@runCatching emptyList()
-            vlist.mapNotNull { el ->
-                val obj = el.asObj() ?: return@mapNotNull null
-                val bvid = obj.str("bvid")
-                if (bvid.isBlank()) return@mapNotNull null
-                val rawTitle = TitleCleaner.stripHtml(obj.str("title"))
-                val cleaned = TitleCleaner.clean(rawTitle)
-                Track(
-                    bvid = bvid,
-                    aid = obj.long("aid"),
-                    title = rawTitle,
-                    cleanTitle = cleaned.title,
-                    artist = obj.str("author").ifBlank { infoObj?.str("name").orEmpty() },
-                    artistMid = mid,
-                    coverUrl = AvBvConverter.normalizeImageUrl(obj.str("pic")),
-                    durationSec = Formatters.parseBiliDuration(obj.str("length")),
-                    qualityTags = cleaned.tags,
-                    playCount = obj.long("play"),
+    suspend fun getArtistProfile(mid: Long, page: Int = 1): ArtistProfile = coroutineScope {
+        val infoDeferred = async {
+            runCatching {
+                http.getBiliJson(
+                    baseUrl = "https://api.bilibili.com/x/space/wbi/acc/info",
+                    params = mapOf("mid" to mid.toString()),
+                    signed = true,
+                    referer = "https://space.bilibili.com/$mid",
+                )["data"].asObj()
+            }.getOrNull()
+        }
+        val cardDeferred = async {
+            runCatching {
+                http.getBiliJson(
+                    baseUrl = "https://api.bilibili.com/x/web-interface/card",
+                    params = mapOf("mid" to mid.toString(), "photo" to "true"),
+                    signed = false,
+                )["data"].asObj()
+            }.getOrNull()
+        }
+        val relStatDeferred = async {
+            runCatching {
+                val data = http.getBiliJson(
+                    baseUrl = "https://api.bilibili.com/x/relation/stat",
+                    params = mapOf("vmid" to mid.toString()),
+                    signed = false,
+                )["data"].asObj() ?: return@runCatching null
+                data.long("following", -1L) to data.long("follower", -1L)
+            }.getOrNull()
+        }
+        val arcDeferred = async {
+            runCatching {
+                val arcRoot = http.getBiliJson(
+                    baseUrl = "https://api.bilibili.com/x/space/wbi/arc/search",
+                    params = mapOf(
+                        "mid" to mid.toString(),
+                        "pn" to page.toString(),
+                        "ps" to "30",
+                        "order" to "pubdate",
+                    ),
+                    signed = true,
+                    referer = "https://space.bilibili.com/$mid",
                 )
-            }
-        }.getOrDefault(emptyList())
+                val dataObj = arcRoot["data"].asObj()
+                val totalCount = dataObj?.get("page").asObj()?.int("count", 0) ?: 0
+                val vlist = dataObj?.get("list").asObj()?.get("vlist").asArr().orEmpty()
+                val parsed = vlist.mapNotNull { el ->
+                    val obj = el.asObj() ?: return@mapNotNull null
+                    val bvid = obj.str("bvid")
+                    if (bvid.isBlank()) return@mapNotNull null
+                    val rawTitle = TitleCleaner.stripHtml(obj.str("title"))
+                    val cleaned = TitleCleaner.clean(rawTitle)
+                    Track(
+                        bvid = bvid,
+                        aid = obj.long("aid"),
+                        title = rawTitle,
+                        cleanTitle = cleaned.title,
+                        artist = obj.str("author"),
+                        artistMid = mid,
+                        coverUrl = AvBvConverter.normalizeImageUrl(obj.str("pic")),
+                        durationSec = Formatters.parseBiliDuration(obj.str("length")),
+                        qualityTags = cleaned.tags,
+                        playCount = obj.long("play"),
+                    )
+                }
+                parsed to totalCount
+            }.getOrDefault(emptyList<Track>() to 0)
+        }
+
+        val infoObj = infoDeferred.await()
+        val cardRoot = cardDeferred.await()
+        val relStat = relStatDeferred.await()
+        val (rawTracks, arcTotalCount) = arcDeferred.await()
+        val card = cardRoot?.get("card").asObj()
 
         var name = infoObj?.str("name").orEmpty()
         var avatarUrl = AvBvConverter.normalizeImageUrl(infoObj?.str("face"))
@@ -935,32 +1042,44 @@ class BiliApiService(
         val rawOfficial = infoObj?.get("official").asObj()?.int("type", -1) ?: -1
         var officialType = if (rawOfficial in 0..1) rawOfficial else -1
         var isFollowed = infoObj?.bool("is_followed", false) == true
+        var topPhotoUrl = AvBvConverter.normalizeImageUrl(infoObj?.str("top_photo"))
 
-        // Fallback to /x/web-interface/card when acc/info is rate-limited or missing level/pendant/official
-        if (infoObj == null || level <= 0 || avatarUrl.isBlank()) {
-            val cardRoot = runCatching {
-                http.getBiliJson(
-                    baseUrl = "https://api.bilibili.com/x/web-interface/card",
-                    params = mapOf("mid" to mid.toString()),
-                    signed = false,
-                )["data"].asObj()
-            }.getOrNull()
-            val card = cardRoot?.get("card").asObj()
-            if (card != null) {
-                if (name.isBlank()) name = card.str("name")
-                if (avatarUrl.isBlank()) avatarUrl = AvBvConverter.normalizeImageUrl(card.str("face"))
-                if (sign.isBlank()) sign = card.str("sign")
-                if (level <= 0) level = card["level_info"].asObj()?.int("current_level", 0) ?: 0
-                if (pendantUrl.isBlank()) pendantUrl = AvBvConverter.normalizeImageUrl(card["pendant"].asObj()?.str("image"))
-                if (officialType !in 0..1) {
-                    val ov = card["official_verify"].asObj()?.int("type", -1) ?: -1
-                    val of = card["Official"].asObj()?.int("type", -1) ?: -1
-                    officialType = if (ov in 0..1) ov else if (of in 0..1) of else -1
-                }
+        if (card != null) {
+            if (name.isBlank()) name = card.str("name")
+            if (avatarUrl.isBlank()) avatarUrl = AvBvConverter.normalizeImageUrl(card.str("face"))
+            if (sign.isBlank()) sign = card.str("sign")
+            if (level <= 0) level = card["level_info"].asObj()?.int("current_level", 0) ?: 0
+            if (pendantUrl.isBlank()) pendantUrl = AvBvConverter.normalizeImageUrl(card["pendant"].asObj()?.str("image"))
+            if (officialType !in 0..1) {
+                val ov = card["official_verify"].asObj()?.int("type", -1) ?: -1
+                val of = card["Official"].asObj()?.int("type", -1) ?: -1
+                officialType = if (ov in 0..1) ov else if (of in 0..1) of else -1
             }
-            if (!isFollowed && cardRoot?.bool("following", false) == true) {
-                isFollowed = true
-            }
+        }
+        if (topPhotoUrl.isBlank()) {
+            val spaceObj = cardRoot?.get("space").asObj()
+            topPhotoUrl = AvBvConverter.normalizeImageUrl(
+                spaceObj?.str("l_img").orEmpty().ifBlank { spaceObj?.str("s_img").orEmpty() },
+            )
+        }
+        if (!isFollowed && cardRoot?.bool("following", false) == true) {
+            isFollowed = true
+        }
+
+        val likesFromCard = cardRoot?.long("like_num", 0L) ?: 0L
+        val followingFromCard = card?.long("attention", -1L) ?: -1L
+        val followerFromCard = cardRoot?.long("follower", card?.long("fans", -1L) ?: -1L) ?: -1L
+        val bestFollowing = listOfNotNull(relStat?.first, followingFromCard).firstOrNull { it > 0L }
+            ?: listOfNotNull(relStat?.first, followingFromCard).firstOrNull { it >= 0L }
+            ?: 0L
+        val bestFollower = listOfNotNull(relStat?.second, followerFromCard).firstOrNull { it > 0L }
+            ?: listOfNotNull(relStat?.second, followerFromCard).firstOrNull { it >= 0L }
+            ?: 0L
+        val archiveCountFromCard = cardRoot?.int("archive_count", 0) ?: 0
+
+        val resolvedName = name.ifBlank { rawTracks.firstOrNull()?.artist ?: "UP主" }
+        val tracks = rawTracks.map { t ->
+            if (t.artist.isBlank()) t.copy(artist = resolvedName) else t
         }
 
         val cached = userCardCache[mid]
@@ -979,17 +1098,112 @@ class BiliApiService(
             )
         }
 
-        return ArtistProfile(
+        ArtistProfile(
             mid = mid,
-            name = name.ifBlank { tracks.firstOrNull()?.artist ?: "UP主" },
+            name = resolvedName,
             avatarUrl = avatarUrl,
-            sign = sign,
+            sign = sign.trim(),
             tracks = tracks,
             isFollowed = isFollowed,
             level = level,
             pendantUrl = pendantUrl,
             officialType = officialType,
+            topPhotoUrl = topPhotoUrl,
+            likesCount = likesFromCard.coerceAtLeast(0L),
+            followingCount = bestFollowing,
+            followerCount = bestFollower,
+            totalVideoCount = maxOf(arcTotalCount, archiveCountFromCard, tracks.size),
         )
+    }
+
+    /**
+     * Batch-checks live streaming status for up to 40 Bilibili UP UIDs in a single lightweight request
+     * (`https://api.live.bilibili.com/room/v1/Room/get_status_info_by_uids`).
+     * Returns ONLY authors whose `live_status == 1` (actually LIVE right now).
+     */
+    suspend fun getBiliLiveRoomsByUids(uids: Collection<Long>): Map<Long, com.bilipure.music.core.live.LiveRoom> {
+        val cleanUids = uids.asSequence().filter { it > 0L }.distinct().take(40).toList()
+        if (cleanUids.isEmpty()) return emptyMap()
+        return runCatching {
+            val query = cleanUids.joinToString("&") { "uids[]=$it" }
+            val url = "https://api.live.bilibili.com/room/v1/Room/get_status_info_by_uids?$query"
+            val root = http.getBiliJson(
+                baseUrl = url,
+                params = emptyMap(),
+                signed = false,
+                referer = "https://live.bilibili.com/",
+            )
+            val dataObj = root["data"].asObj() ?: return@runCatching emptyMap()
+            val out = LinkedHashMap<Long, com.bilipure.music.core.live.LiveRoom>()
+            for ((uidKey, el) in dataObj) {
+                val obj = el.asObj() ?: continue
+                if (obj.int("live_status", 0) != 1) continue
+                val roomId = obj.long("room_id", 0L)
+                if (roomId <= 0L) continue
+                val uid = obj.long("uid", uidKey.toLongOrNull() ?: 0L)
+                if (uid <= 0L) continue
+                out[uid] = com.bilipure.music.core.live.LiveRoom(
+                    platform = com.bilipure.music.core.live.LivePlatform.BILIBILI,
+                    roomId = roomId.toString(),
+                    shortId = obj.long("short_id", 0L).takeIf { it > 0L }?.toString().orEmpty(),
+                    title = obj.str("title").ifBlank { "${obj.str("uname")}的直播间" },
+                    coverUrl = AvBvConverter.normalizeImageUrl(obj.str("cover_from_user").ifBlank { obj.str("keyframe") }),
+                    anchorName = obj.str("uname").ifBlank { "B站主播" },
+                    anchorAvatar = AvBvConverter.normalizeImageUrl(obj.str("face")),
+                    anchorUid = uid,
+                    areaName = obj.str("area_v2_name").ifBlank { obj.str("area_name") },
+                    parentAreaName = obj.str("area_v2_parent_name"),
+                    status = com.bilipure.music.core.live.LiveRoomStatus.LIVE,
+                )
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun getArtistVideosPage(
+        mid: Long,
+        page: Int,
+        fallbackArtistName: String = "",
+        pageSize: Int = 30,
+    ): Pair<List<Track>, Boolean> {
+        if (mid <= 0L || page < 1) return emptyList<Track>() to false
+        return runCatching {
+            val arcRoot = http.getBiliJson(
+                baseUrl = "https://api.bilibili.com/x/space/wbi/arc/search",
+                params = mapOf(
+                    "mid" to mid.toString(),
+                    "pn" to page.toString(),
+                    "ps" to pageSize.toString(),
+                    "order" to "pubdate",
+                ),
+                signed = true,
+                referer = "https://space.bilibili.com/$mid",
+            )
+            val dataObj = arcRoot["data"].asObj()
+            val totalCount = dataObj?.get("page").asObj()?.int("count", 0) ?: 0
+            val vlist = dataObj?.get("list").asObj()?.get("vlist").asArr().orEmpty()
+            val parsed = vlist.mapNotNull { el ->
+                val obj = el.asObj() ?: return@mapNotNull null
+                val bvid = obj.str("bvid")
+                if (bvid.isBlank()) return@mapNotNull null
+                val rawTitle = TitleCleaner.stripHtml(obj.str("title"))
+                val cleaned = TitleCleaner.clean(rawTitle)
+                Track(
+                    bvid = bvid,
+                    aid = obj.long("aid"),
+                    title = rawTitle,
+                    cleanTitle = cleaned.title,
+                    artist = obj.str("author").ifBlank { fallbackArtistName },
+                    artistMid = mid,
+                    coverUrl = AvBvConverter.normalizeImageUrl(obj.str("pic")),
+                    durationSec = Formatters.parseBiliDuration(obj.str("length")),
+                    qualityTags = cleaned.tags,
+                    playCount = obj.long("play"),
+                )
+            }
+            val hasMore = parsed.isNotEmpty() && (totalCount <= 0 || page * pageSize < totalCount)
+            parsed to hasMore
+        }.getOrDefault(emptyList<Track>() to false)
     }
 
     /**
@@ -1835,9 +2049,13 @@ class BiliApiService(
         dynamicOffset: String = "",
         spaceCreatorBatchSize: Int = 5,
         includeVideo: Boolean = false,
+        includeFollowingFeed: Boolean = true,
+        includeTopicFeed: Boolean = true,
+        excludeMids: Set<Long> = emptySet(),
+        creatorRatios: BiliCreatorPool.BucketRatios = BiliCreatorPool.BucketRatios(),
     ): Pair<List<BiliArticleItem>, String> = coroutineScope {
         val isLoggedIn = http.cookieJar.isLoggedIn()
-        val allFeedDeferred = if (isLoggedIn) {
+        val allFeedDeferred = if (isLoggedIn && includeFollowingFeed) {
             async {
                 withTimeoutOrNull(2500L) {
                     runCatching {
@@ -1868,37 +2086,23 @@ class BiliApiService(
             null
         }
 
-        // Broad 24-creator rotating pool spanning games, ACG, tech, film, photography, knowledge, daily life
-        val curatedFallbackMids = listOf(
-            161775300L,  // 明日方舟
-            401742377L,  // 原神
-            1955897084L, // 鸣潮
-            1340190821L, // 崩坏星穹铁道
-            546195L,     // 老番茄
-            946974L,     // 影视飓风
-            37663924L,   // 硬核的半佛仙人
-            517327498L,  // 罗翔说刑法
-            20165629L,   // 动漫日常
-            777536L,     // LexBurner/ACG
-            122879L,     // 敖厂长
-            163637592L,  // 老师好我叫何同学
-            176037767L,  // 极客湾Geekerwan
-            515993L,     // 黑桐谷歌
-            19642758L,   // 小约翰可汗
-            282994L,     // 渗透之C君
-            927587L,     // 木鱼水心
-            37090048L,   // 绵羊料理
-            423895L,     // 某幻君
-            1577804L,    // 盗月社食遇记
-            433351L,     // 中国BOY超级大猩猩
-            208259L,     // 社区热议
-            326499679L,  // 毕导
-            5970160L,    // 小潮院长
+        val poolBatchCount = spaceCreatorBatchSize.coerceIn(2, 6)
+        val pickedMids = BiliCreatorPool.pickRotatingBatch(
+            preferredMids = seedMids,
+            batchSize = poolBatchCount,
+            page = page,
+            excludeMids = excludeMids,
+            ratios = creatorRatios,
         )
-        val poolMids = (seedMids.filter { it > 0L } + curatedFallbackMids).distinct()
-        val batchCount = spaceCreatorBatchSize.coerceIn(2, 6)
-        val startIdx = ((page - 1).coerceAtLeast(0) * batchCount) % poolMids.size
-        val pickedMids = (0 until batchCount).map { offset -> poolMids[(startIdx + offset) % poolMids.size] }.distinct()
+
+        val topicDeferred = async {
+            if (!includeTopicFeed || http.isInRiskCooldown()) return@async emptyList<BiliArticleItem>()
+            getTopicDynamicsFeed(
+                page = page,
+                topicBatchSize = if (isLoggedIn) 1 else 2,
+                includeVideo = includeVideo,
+            )
+        }
 
         val spaceDeferreds = pickedMids.map { mid ->
             async {
@@ -1908,7 +2112,8 @@ class BiliApiService(
                             "host_mid" to mid.toString(),
                             "features" to "itemOpusStyle",
                         )
-                        val savedOffset = if (page > 1) spaceDynamicOffsets[mid].orEmpty() else ""
+                        // Always continue from the last persisted per-UP cursor so refreshes don't replay the newest 6 posts
+                        val savedOffset = spaceDynamicOffsets[mid].orEmpty()
                         if (savedOffset.isNotBlank()) {
                             params["offset"] = savedOffset
                         }
@@ -1918,25 +2123,43 @@ class BiliApiService(
                             signed = true,
                         )
                         val data = root["data"].asObj()
+                        val hasMoreSpace = data?.bool("has_more", true) ?: false
                         val nextSpaceOffset = data?.str("offset").orEmpty()
-                        if (nextSpaceOffset.isNotBlank()) {
+                        if (hasMoreSpace && nextSpaceOffset.isNotBlank() && nextSpaceOffset != savedOffset && nextSpaceOffset != "0") {
                             spaceDynamicOffsets[mid] = nextSpaceOffset
+                        } else if (!hasMoreSpace || nextSpaceOffset.isBlank() || nextSpaceOffset == savedOffset) {
+                            spaceDynamicOffsets.remove(mid)
                         }
                         data?.get("items").asArr().orEmpty()
-                            .mapNotNull { el -> parseSpaceDynamicItem(el.asObj(), includeVideo = includeVideo) }
+                            .mapNotNull { el ->
+                                val itemObj = el.asObj()
+                                harvestTopicFromDynamicObj(itemObj)
+                                parseSpaceDynamicItem(itemObj, includeVideo = includeVideo)
+                            }
                             .take(6)
-                    }.getOrDefault(emptyList())
-                }.orEmpty()
+                    }.getOrElse {
+                        BiliCreatorPool.recordRequestFailure(mid)
+                        emptyList()
+                    }
+                } ?: run {
+                    BiliCreatorPool.recordRequestFailure(mid)
+                    emptyList()
+                }
             }
         }
 
         val (allItems, nextOffset) = allFeedDeferred?.await() ?: (emptyList<BiliArticleItem>() to "")
+        val topicItems = topicDeferred.await()
         val merged = buildList {
             addAll(allItems)
+            addAll(topicItems)
             spaceDeferreds.forEach { addAll(it.await()) }
         }.distinctBy { it.dynamicId.ifBlank { it.id.toString() } }
 
-        // Guest fallback: Bilibili hides /feed/space items when unauthenticated; fall back to randomized public community posts
+        // Passively record active authors into BiliCreatorPool for future rotating discovery
+        BiliCreatorPool.harvest(merged.mapNotNull { it.authorMid.takeIf { m -> m > 0L } }, tag = "dynamic")
+
+        // Guest fallback: if both topic dynamics and space dynamics yielded empty, fall back to randomized community columns
         if (merged.isEmpty() && !isLoggedIn) {
             val guestCids = listOf(0, 3, 1, 2, 17).shuffled().take(2)
             val guestFallback = guestCids.map { cid ->
@@ -1964,21 +2187,342 @@ class BiliApiService(
         merged to nextOffset
     }
 
-    suspend fun followingPage(offset: String): Pair<List<BiliArticleItem>, String> {
-        val params = linkedMapOf("type" to "all", "features" to "itemOpusStyle")
-        if (offset.isNotBlank()) params["offset"] = offset
-        val root = http.getBiliJson(
-            baseUrl = "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all",
-            params = params, signed = true,
+    private fun harvestTopicFromDynamicObj(obj: JsonObject?) {
+        val modules = obj?.get("modules")?.asObj() ?: return
+        val topicObj = modules["module_dynamic"]?.asObj()?.get("topic")?.asObj() ?: return
+        val tid = topicObj.long("id")
+        val name = topicObj.str("name").trim()
+        if (tid > 0L && name.isNotBlank()) {
+            val authorObj = modules["module_author"]?.asObj()
+            val authorMid = authorObj?.long("mid") ?: 0L
+            val pubTs = authorObj?.long("pub_ts") ?: 0L
+            if (discoveredTopicIds.size < 64) {
+                discoveredTopicIds.putIfAbsent(tid, name)
+            }
+            com.bilipure.music.core.posts.TopicDiscoveryPool.observe(
+                id = tid,
+                name = name,
+                useful = true,
+                authorMid = authorMid,
+                publishTimeSec = pubTs,
+            )
+        }
+    }
+
+    /**
+     * Fetches everyday Bilibili users' public graphic/text space dynamics from verified active
+     * Bilibili Topic Feeds (`/x/topic/web/details/cards` on `api.bilibili.com`, `sort_by=3`).
+     * Works both logged-in and in guest mode, with per-topic cursor pagination and strict politeness caps.
+     *
+     * Round 3 Upgrade:
+     * - Merges dynamically discovered real topics from [TopicDiscoveryPool] into EVERY category branch
+     *   (never confined to the default `else` branch).
+     * - Uses 5-bucket weighted selection & evaluates real post-level quality metrics (not just HTTP 200).
+     */
+    suspend fun getTopicDynamicsFeed(
+        page: Int = 1,
+        topicBatchSize: Int = 1,
+        categoryHint: String = "",
+        includeVideo: Boolean = false,
+        interestKeywords: List<String> = emptyList(),
+        accountTopicPrefs: Map<String, Double> = emptyMap(),
+    ): List<BiliArticleItem> = coroutineScope {
+        if (http.isInRiskCooldown()) return@coroutineScope emptyList()
+
+        val normHint = categoryHint.trim().lowercase()
+        // Live-verified active Bilibili community topics (all checked against /x/topic/web/details/top & /cards sort_by=3)
+        val seedTopics: List<Pair<Long, String>> = when (normHint) {
+            "game" -> listOf(
+                1106519L to "游戏社区",
+                4195L to "抽卡讨论",
+                9999L to "手办返图",
+                66571L to "Top1游戏讨论",
+                5024L to "游戏趣闻",
+            )
+            "daily" -> listOf(
+                1122439L to "日常分享",
+                10001L to "职场前辈有话说",
+                1161909L to "猫猫日常",
+                1284526L to "美食挑战赛",
+                1270615L to "萌宠日常",
+                296661L to "微波炉美食",
+            )
+            "visual" -> listOf(
+                1202322L to "摄影师聊摄影",
+                1230144L to "KiMa摄影社",
+                1017793L to "彩铅手绘画",
+                9999L to "手办返图",
+                1161909L to "猫猫日常",
+                1284526L to "美食挑战赛",
+            )
+            "tech" -> listOf(
+                1082031L to "AI研究所",
+                1202322L to "摄影师聊摄影",
+                1175115L to "学习方法经验",
+                10001L to "职场前辈有话说",
+            )
+            "knowledge" -> listOf(
+                1175115L to "学习方法经验",
+                1082031L to "AI研究所",
+                10001L to "职场前辈有话说",
+                1202322L to "摄影师聊摄影",
+            )
+            "music", "discussion" -> listOf(
+                1122439L to "日常分享",
+                10001L to "职场前辈有话说",
+                1082031L to "AI研究所",
+                1175115L to "学习方法经验",
+                1202322L to "摄影师聊摄影",
+            )
+            else -> listOf(
+                1122439L to "日常分享",
+                1082031L to "AI研究所",
+                1175115L to "学习方法经验",
+                10001L to "职场前辈有话说",
+                1202322L to "摄影师聊摄影",
+                1161909L to "猫猫日常",
+                1284526L to "美食挑战赛",
+                1106519L to "游戏社区",
+                1230144L to "KiMa摄影社",
+                1017793L to "彩铅手绘画",
+                9999L to "手办返图",
+                66571L to "Top1游戏讨论",
+                296661L to "微波炉美食",
+            )
+        }
+
+        // Merge dynamically discovered real topics matching THIS category (works in EVERY branch!)
+        val discoveredForCategory = com.bilipure.music.core.posts.TopicDiscoveryPool.discoveredPairsForCategory(
+            category = normHint,
+            limit = 8,
+            interestKeywords = interestKeywords,
+            accountTopicPrefs = accountTopicPrefs,
         )
-        val data = requireNotNull(root["data"].asObj())
-        val next = data.str("offset").takeIf { data.bool("has_more", true) && it != offset && it != "0" }.orEmpty()
-        return data["items"].asArr().orEmpty().mapNotNull { el ->
-            val obj = el.asObj() ?: return@mapNotNull null
-            val author = obj["modules"].asObj()?.get("module_author").asObj()
-            if (author?.get("following")?.toString() == "false" || author?.str("type") == "AUTHOR_TYPE_PGC") null
-            else parseSpaceDynamicItem(obj, includeVideo = true)
-        } to next
+        val liveSessionDiscovered = discoveredTopicIds.entries
+            .filter { (_, name) ->
+                normHint.isBlank() || com.bilipure.music.core.posts.TopicDiscoveryPool.inferCategory(name) == normHint
+            }
+            .take(8)
+            .map { it.key to it.value }
+
+        val verifiedTopics = (discoveredForCategory + liveSessionDiscovered + seedTopics).distinctBy { it.first }
+        if (verifiedTopics.isEmpty()) return@coroutineScope emptyList()
+
+        val count = topicBatchSize.coerceIn(1, 2)
+        val chosen = com.bilipure.music.core.posts.TopicDiscoveryPool.selectTopics(
+            candidates = verifiedTopics,
+            count = count,
+            page = page,
+            interestKeywords = interestKeywords,
+            accountTopicPrefs = accountTopicPrefs,
+        )
+        val owner = http.cookieJar.dedeUserId()
+
+        val items = chosen.map { (tid, label) ->
+            async {
+                withTimeoutOrNull(3_000L) {
+                    runCatching {
+                        val savedOffset = topicDynamicOffsets[tid].orEmpty()
+                        val reqKey = com.bilipure.music.core.posts.PostRequestCoalescer.key(
+                            ownerMid = owner,
+                            endpoint = "topic_cards",
+                            params = "$tid:$includeVideo",
+                            cursor = savedOffset,
+                        )
+                        postRequests.run(reqKey) {
+                            val params = linkedMapOf(
+                                "topic_id" to tid.toString(),
+                                "sort_by" to "3",
+                                "page_size" to "20",
+                                "source" to "Web",
+                                "features" to "itemOpusStyle",
+                            )
+                            if (savedOffset.isNotBlank()) {
+                                params["offset"] = savedOffset
+                            }
+                            val root = http.getBiliJson(
+                                baseUrl = "https://api.bilibili.com/x/topic/web/details/cards",
+                                params = params,
+                                signed = false,
+                            )
+                            val cardList = root["data"].asObj()?.get("topic_card_list").asObj() ?: return@run emptyList()
+                            val hasMoreTopic = cardList.bool("has_more", false)
+                            val nextOff = cardList.str("offset")
+                            if (hasMoreTopic && nextOff.isNotBlank() && nextOff != savedOffset && nextOff != "0") {
+                                topicDynamicOffsets[tid] = nextOff
+                            } else {
+                                topicDynamicOffsets.remove(tid)
+                            }
+                            val rawParsed = cardList["items"].asArr().orEmpty().mapNotNull { el ->
+                                val dynObj = el.asObj()?.get("dynamic_card_item").asObj() ?: return@mapNotNull null
+                                harvestTopicFromDynamicObj(dynObj)
+                                parseSpaceDynamicItem(dynObj, includeVideo = includeVideo)?.let { parsed ->
+                                    parsed.copy(
+                                        categoryName = parsed.categoryName.ifBlank { label },
+                                        aiTag = parsed.aiTag.ifBlank { label },
+                                    )
+                                }
+                            }
+                            val seenKeys = HashSet<String>()
+                            val evaluated = ArrayList<com.bilipure.music.core.posts.TopicDiscoveryPool.EvaluatedTopicPost>(rawParsed.size)
+                            val distinctParsed = ArrayList<BiliArticleItem>(10)
+                            for (raw in rawParsed) {
+                                val k = raw.dynamicId.ifBlank { raw.id.toString() }
+                                val isDup = !seenKeys.add(k)
+                                val classified = com.bilipure.music.core.posts.SocialPostClassifier.classify(
+                                    item = raw,
+                                    source = com.bilipure.music.core.posts.PostSource.DAILY,
+                                )
+                                val q = com.bilipure.music.core.posts.PostQualityScorer.score(classified)
+                                evaluated += com.bilipure.music.core.posts.TopicDiscoveryPool.EvaluatedTopicPost(
+                                    authorMid = raw.authorMid,
+                                    useful = q.tier != com.bilipure.music.core.posts.PostQualityScorer.ContentTier.C && q.contentQuality >= 0.45,
+                                    highQuality = q.tier == com.bilipure.music.core.posts.PostQualityScorer.ContentTier.S ||
+                                        q.tier == com.bilipure.music.core.posts.PostQualityScorer.ContentTier.A,
+                                    original = !classified.isPlainForwardWithoutComment && q.originality >= 0.65,
+                                    marketing = q.tier == com.bilipure.music.core.posts.PostQualityScorer.ContentTier.C || q.risk >= 0.40,
+                                    duplicate = isDup,
+                                    publishTimeSec = raw.publishTimeSec,
+                                )
+                                if (!isDup && distinctParsed.size < 10) {
+                                    distinctParsed += raw
+                                }
+                            }
+                            com.bilipure.music.core.posts.TopicDiscoveryPool.recordTopicBatch(
+                                id = tid,
+                                name = label,
+                                posts = evaluated,
+                                categoryHint = normHint,
+                                recallSucceeded = distinctParsed.isNotEmpty(),
+                            )
+                            distinctParsed
+                        }
+                    }.getOrDefault(emptyList())
+                }.orEmpty()
+            }
+        }.flatMap { it.await() }
+            .distinctBy { it.dynamicId.ifBlank { it.id.toString() } }
+
+        BiliCreatorPool.harvest(items.mapNotNull { it.authorMid.takeIf { m -> m > 0L } }, tag = normHint.ifBlank { "topic" })
+        items
+    }
+
+    suspend fun followingPage(offset: String): Pair<List<BiliArticleItem>, String> {
+        if (http.isInRiskCooldown()) return emptyList<BiliArticleItem>() to offset
+        val owner = http.cookieJar.dedeUserId()
+        val key = com.bilipure.music.core.posts.PostRequestCoalescer.key(owner, "following", "all", offset)
+        return postRequests.run(key) {
+            val params = linkedMapOf("type" to "all", "features" to "itemOpusStyle")
+            if (offset.isNotBlank()) params["offset"] = offset
+            val root = http.getBiliJson(
+                baseUrl = "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all",
+                params = params, signed = true,
+            )
+            val data = requireNotNull(root["data"].asObj())
+            val next = data.str("offset").takeIf { data.bool("has_more", true) && it != offset && it != "0" }.orEmpty()
+            data["items"].asArr().orEmpty().mapNotNull { el ->
+                val obj = el.asObj() ?: return@mapNotNull null
+                harvestTopicFromDynamicObj(obj)
+                val author = obj["modules"].asObj()?.get("module_author").asObj()
+                val authorType = author?.str("type").orEmpty()
+                val authorMid = author?.long("mid") ?: 0L
+                val followingField = author?.get("following")?.toString()?.trim('"')
+                if (followingField == "false" || authorType == "AUTHOR_TYPE_PGC" || authorType == "AUTHOR_TYPE_AD") {
+                    null
+                } else {
+                    // Never assume missing `following` field is followed unless it's explicitly true or user's own post
+                    val explicitFollowed = followingField == "true" || (owner > 0L && authorMid == owner)
+                    parseSpaceDynamicItem(obj, includeVideo = true)?.copy(isAuthorFollowed = explicitFollowed)
+                }
+            } to next
+        }
+    }
+
+    /**
+     * Strict historical supplement for 「只看关注」:
+     * Fetches older dynamics ONLY from confirmed followed creator MIDs (NEVER falls back to public/stranger mids),
+     * preserving true original `publishTimeSec` and marking `isAuthorFollowed = true`.
+     */
+    suspend fun getFollowedCreatorsSpaceHistory(
+        followedMids: List<Long>,
+        page: Int = 1,
+        excludeIds: Set<Long> = emptySet(),
+    ): List<BiliArticleItem> = coroutineScope {
+        val cleanMids = followedMids.filter { it > 0L }.distinct()
+        if (cleanMids.isEmpty() || !http.cookieJar.isLoggedIn()) return@coroutineScope emptyList()
+        val batchSize = 5.coerceAtMost(cleanMids.size)
+        val startIdx = ((page - 1).coerceAtLeast(0) * batchSize) % cleanMids.size
+        val picked = (0 until batchSize).map { cleanMids[(startIdx + it) % cleanMids.size] }.distinct()
+        picked.map { mid ->
+            async {
+                withTimeoutOrNull(3_000L) {
+                    runCatching {
+                        val params = linkedMapOf(
+                            "host_mid" to mid.toString(),
+                            "features" to "itemOpusStyle",
+                        )
+                        val savedOffset = if (page > 1) followingHistoryOffsets[mid].orEmpty() else ""
+                        if (savedOffset.isNotBlank()) params["offset"] = savedOffset
+                        val root = http.getBiliJson(
+                            baseUrl = "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/space",
+                            params = params,
+                            signed = true,
+                        )
+                        val data = root["data"].asObj()
+                        val nextSpaceOffset = data?.str("offset").orEmpty()
+                        if (nextSpaceOffset.isNotBlank()) {
+                            followingHistoryOffsets[mid] = nextSpaceOffset
+                        }
+                        data?.get("items").asArr().orEmpty()
+                            .mapNotNull { el -> parseSpaceDynamicItem(el.asObj(), includeVideo = true) }
+                            .map { it.copy(isAuthorFollowed = true, isSupplementalDynamic = true) }
+                            .take(6)
+                    }.getOrElse {
+                        BiliCreatorPool.recordRequestFailure(mid)
+                        emptyList()
+                    }
+                } ?: run {
+                    BiliCreatorPool.recordRequestFailure(mid)
+                    emptyList()
+                }
+            }
+        }.flatMap { it.await() }
+            .filterNot { it.id in excludeIds }
+            .distinctBy { it.dynamicId.ifBlank { it.id.toString() } }
+            .sortedByDescending { it.publishTimeSec }
+    }
+
+    /**
+     * Bounded batch avatar resolver so the 2F social feed warms missing author avatars
+     * in one controlled batch instead of firing uncontrolled per-item card requests.
+     */
+    suspend fun batchResolveAuthorFaces(mids: List<Long>): Map<Long, String> = coroutineScope {
+        val uniqueMids = mids.filter { it > 0L }.distinct()
+        if (uniqueMids.isEmpty()) return@coroutineScope emptyMap()
+        val result = LinkedHashMap<Long, String>()
+        val missing = ArrayList<Long>()
+        for (mid in uniqueMids) {
+            val cached = cachedAuthorFace(0L, mid)
+            if (cached.isNotBlank()) {
+                result[mid] = cached
+            } else {
+                missing += mid
+            }
+        }
+        if (missing.isEmpty() || isRiskControlActive()) return@coroutineScope result
+        missing.take(6).map { mid ->
+            async {
+                avatarLookup.withPermit {
+                    withTimeoutOrNull(2_500L) {
+                        val face = runCatching { fetchUserCardBrief(mid)?.face.orEmpty() }.getOrDefault("")
+                        if (face.isNotBlank()) mid to AvBvConverter.normalizeImageUrl(face) else null
+                    }
+                }
+            }
+        }.mapNotNull { it.await() }.forEach { (mid, face) ->
+            result[mid] = face
+        }
+        result
     }
 
     /**
@@ -2043,6 +2587,15 @@ class BiliApiService(
         val authorName = author?.str("name").orEmpty().ifBlank { "B站用户" }
         val authorMid = author?.long("mid") ?: 0L
         val authorFace = AvBvConverter.normalizeImageUrl(author?.str("face"))
+        if (authorMid > 0L && authorFace.isNotBlank() && userCardCache[authorMid]?.face.isNullOrBlank()) {
+            val prev = userCardCache[authorMid]
+            userCardCache[authorMid] = UserCardBrief(
+                level = prev?.level ?: 0,
+                face = authorFace,
+                pendantUrl = prev?.pendantUrl.orEmpty(),
+                officialType = prev?.officialType ?: -1,
+            )
+        }
         val authorPendant = AvBvConverter.normalizeImageUrl(author?.get("pendant").asObj()?.str("image"))
         val authorOfficialType = author?.get("official_verify").asObj()?.int("type", -1) ?: -1
         val pubTs = author?.long("pub_ts") ?: 0L
@@ -2056,24 +2609,69 @@ class BiliApiService(
         val draw = major?.get("draw").asObj()
         val articleMajor = major?.get("article").asObj()
 
+        val isForward = dynType == "DYNAMIC_TYPE_FORWARD"
         val origObj = obj["orig"].asObj()
+        val origType = origObj?.str("type").orEmpty()
         val origModules = origObj?.get("modules").asObj()
-        val origAuthorName = origModules?.get("module_author").asObj()?.str("name").orEmpty().trim()
+        val origAuthor = origModules?.get("module_author").asObj()
+        val origAuthorName = origAuthor?.str("name").orEmpty().trim()
+        val origAuthorMid = origAuthor?.long("mid") ?: 0L
+        val origAuthorAvatar = AvBvConverter.normalizeImageUrl(origAuthor?.str("face"))
+        if (origAuthorMid > 0L && origAuthorAvatar.isNotBlank() && userCardCache[origAuthorMid]?.face.isNullOrBlank()) {
+            val prev = userCardCache[origAuthorMid]
+            userCardCache[origAuthorMid] = UserCardBrief(
+                level = prev?.level ?: 0,
+                face = origAuthorAvatar,
+                pendantUrl = prev?.pendantUrl.orEmpty(),
+                officialType = prev?.officialType ?: -1,
+            )
+        }
+        val origPublishTimeSec = origAuthor?.long("pub_ts") ?: 0L
         val origDyn = origModules?.get("module_dynamic").asObj()
         val origMajor = origDyn?.get("major").asObj()
         val origOpus = origMajor?.get("opus").asObj()
         val origDraw = origMajor?.get("draw").asObj()
         val origArchive = origMajor?.get("archive").asObj()
+        val origArticle = origMajor?.get("article").asObj()
+        val origUnavailable = isForward && (
+            origObj == null ||
+                origType == "DYNAMIC_TYPE_NONE" ||
+                origMajor?.get("none") != null
+            )
 
         val ownDesc = dyn?.get("desc").asObj()?.str("text").orEmpty()
             .ifBlank { opus?.get("summary").asObj()?.str("text").orEmpty() }
             .ifBlank { articleMajor?.str("desc").orEmpty() }
             .trim()
+        val origTitle = origArchive?.str("title").orEmpty()
+            .ifBlank { origOpus?.str("title").orEmpty() }
+            .ifBlank { origArticle?.str("title").orEmpty() }
+            .trim()
         val origDesc = origDyn?.get("desc").asObj()?.str("text").orEmpty()
             .ifBlank { origOpus?.get("summary").asObj()?.str("text").orEmpty() }
-            .ifBlank { origArchive?.str("title").orEmpty() }
+            .ifBlank { origArticle?.str("desc").orEmpty() }
+            .ifBlank { origArchive?.str("desc").orEmpty() }
+            .ifBlank { origTitle }
             .trim()
-        val rawDesc = if (dynType == "DYNAMIC_TYPE_FORWARD" && origDesc.isNotBlank()) {
+        val origVideoBvid = origArchive?.str("bvid").orEmpty().trim()
+        val origVideoDuration = origArchive?.str("duration_text").orEmpty().trim()
+        val origImages = buildList {
+            AvBvConverter.normalizeImageUrl(origArchive?.str("cover")).takeIf { it.isNotBlank() }?.let { add(it) }
+            origOpus?.get("pics").asArr().orEmpty().forEach { picEl ->
+                AvBvConverter.normalizeImageUrl(picEl.asObj()?.str("url")).takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            origDraw?.get("items").asArr().orEmpty().forEach { picEl ->
+                AvBvConverter.normalizeImageUrl(picEl.asObj()?.str("src")).takeIf { it.isNotBlank() }?.let { add(it) }
+            }
+            origArticle?.get("covers").asArr().orEmpty().forEach { picEl ->
+                runCatching { picEl.toString().trim('"') }.getOrNull()
+                    ?.let { AvBvConverter.normalizeImageUrl(it) }
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { add(it) }
+            }
+        }.distinct()
+
+        val rawDesc = if (isForward && origDesc.isNotBlank()) {
             val prefix = if (origAuthorName.isNotBlank()) "//@$origAuthorName: $origDesc" else origDesc
             if (ownDesc.isNotBlank()) "$ownDesc\n$prefix" else prefix
         } else {
@@ -2081,38 +2679,71 @@ class BiliApiService(
         }
         val opusTitle = video?.str("title").orEmpty().ifBlank { opus?.str("title").orEmpty() }
             .ifBlank { articleMajor?.str("title").orEmpty() }
-            .ifBlank { if (dynType == "DYNAMIC_TYPE_FORWARD") origArchive?.str("title").orEmpty().ifBlank { origOpus?.str("title").orEmpty() } else "" }
+            .ifBlank { if (isForward) origTitle else "" }
             .trim()
 
+        val (videoEffW, videoEffH) = extractEffectiveDimension(video?.get("dimension").asObj())
+        if (videoEffW > 0 && videoEffH > 0 && bvid.isNotBlank()) {
+            videoAspectCache[bvid] = (videoEffW.toFloat() / videoEffH.toFloat()).coerceIn(0.25f, 4.0f)
+        }
+        val imgDims = ArrayList<String>()
         val imgs = buildList {
-            AvBvConverter.normalizeImageUrl(video?.str("cover")).takeIf { it.isNotBlank() }?.let { add(it) }
+            val videoCover = AvBvConverter.normalizeImageUrl(video?.str("cover"))
+            if (videoCover.isNotBlank()) {
+                add(videoCover)
+                imgDims += if (videoEffW > 0 && videoEffH > 0) "${videoEffW}x${videoEffH}" else ""
+            }
             opus?.get("pics").asArr().orEmpty().forEach { picEl ->
-                AvBvConverter.normalizeImageUrl(picEl.asObj()?.str("url")).takeIf { it.isNotBlank() }?.let { add(it) }
+                val pObj = picEl.asObj()
+                val u = AvBvConverter.normalizeImageUrl(pObj?.str("url"))
+                if (u.isNotBlank()) {
+                    add(u)
+                    val pw = pObj?.int("width", 0) ?: 0
+                    val ph = pObj?.int("height", 0) ?: 0
+                    imgDims += if (pw > 0 && ph > 0) "${pw}x${ph}" else ""
+                }
             }
             draw?.get("items").asArr().orEmpty().forEach { picEl ->
-                AvBvConverter.normalizeImageUrl(picEl.asObj()?.str("src")).takeIf { it.isNotBlank() }?.let { add(it) }
+                val pObj = picEl.asObj()
+                val u = AvBvConverter.normalizeImageUrl(pObj?.str("src"))
+                if (u.isNotBlank()) {
+                    add(u)
+                    val pw = pObj?.int("width", 0) ?: 0
+                    val ph = pObj?.int("height", 0) ?: 0
+                    imgDims += if (pw > 0 && ph > 0) "${pw}x${ph}" else ""
+                }
             }
             articleMajor?.get("covers").asArr().orEmpty().forEach { picEl ->
                 runCatching { picEl.toString().trim('"') }.getOrNull()
                     ?.let { AvBvConverter.normalizeImageUrl(it) }
                     ?.takeIf { it.isNotBlank() }
-                    ?.let { add(it) }
+                    ?.let {
+                        add(it)
+                        imgDims += ""
+                    }
             }
-            if (isEmpty() && dynType == "DYNAMIC_TYPE_FORWARD") {
-                AvBvConverter.normalizeImageUrl(origArchive?.str("cover")).takeIf { it.isNotBlank() }?.let { add(it) }
-                origOpus?.get("pics").asArr().orEmpty().forEach { picEl ->
-                    AvBvConverter.normalizeImageUrl(picEl.asObj()?.str("url")).takeIf { it.isNotBlank() }?.let { add(it) }
-                }
-                origDraw?.get("items").asArr().orEmpty().forEach { picEl ->
-                    AvBvConverter.normalizeImageUrl(picEl.asObj()?.str("src")).takeIf { it.isNotBlank() }?.let { add(it) }
+            if (isEmpty() && isForward) {
+                origImages.forEach {
+                    add(it)
+                    imgDims += ""
                 }
             }
-        }.distinct()
+        }
+        val dedupImgs = ArrayList<String>(imgs.size)
+        val dedupDims = ArrayList<String>(imgs.size)
+        val seenImg = HashSet<String>()
+        imgs.forEachIndexed { idx, url ->
+            if (seenImg.add(url)) {
+                dedupImgs += url
+                dedupDims += imgDims.getOrElse(idx) { "" }
+            }
+        }
 
-        // Must have meaningful text or images
-        if (opusTitle.isBlank() && rawDesc.length < 4 && imgs.isEmpty()) return null
+        // Must have meaningful text, images, or forward content
+        if (opusTitle.isBlank() && rawDesc.length < 2 && dedupImgs.isEmpty() && !origUnavailable) return null
 
         val firstLine = rawDesc.lineSequence().map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+        val isSynthesizedTitle = opusTitle.isBlank()
         val title = opusTitle.ifBlank {
             if (firstLine.length > 34) firstLine.take(34) + "…" else firstLine
         }.ifBlank { "${authorName}的图文动态" }
@@ -2134,18 +2765,20 @@ class BiliApiService(
         val videoDurationText = video?.str("duration_text").orEmpty().trim()
         val videoPlayCount = parseBiliStatCount(videoStat?.str("play"))
         val videoDanmakuCount = parseBiliStatCount(videoStat?.str("danmaku"))
+        val isVideoPortrait = videoEffH > videoEffW && videoEffW > 0
 
         val origContentId = origObj?.str("id_str").orEmpty().trim().ifBlank {
-            origMajor?.get("archive").asObj()?.str("bvid").orEmpty().trim()
-                .ifBlank { origMajor?.get("article").asObj()?.long("id", 0L)?.takeIf { it > 0L }?.toString().orEmpty() }
+            origVideoBvid.ifBlank {
+                origArticle?.long("id", 0L)?.takeIf { it > 0L }?.toString().orEmpty()
+            }
         }
 
         return BiliArticleItem(
             id = idLong,
             title = title,
             summary = cleanArticleSummary(summary),
-            coverUrl = imgs.firstOrNull().orEmpty(),
-            imageUrls = imgs,
+            coverUrl = dedupImgs.firstOrNull().orEmpty(),
+            imageUrls = dedupImgs,
             authorName = authorName,
             authorMid = authorMid,
             authorAvatar = authorFace,
@@ -2157,7 +2790,7 @@ class BiliApiService(
             replyCount = commentObj?.long("count") ?: 0L,
             favoriteCount = favObj?.long("count") ?: 0L,
             publishTimeSec = pubTs,
-            isOriginal = dynType != "DYNAMIC_TYPE_FORWARD",
+            isOriginal = !isForward,
             tags = if (topicName.isNotBlank()) listOf(topicName) else emptyList(),
             isLiked = likeObj?.bool("status", false) == true,
             isFavorited = favObj?.bool("status", false) == true,
@@ -2171,6 +2804,21 @@ class BiliApiService(
             videoDurationText = videoDurationText,
             danmakuCount = videoDanmakuCount,
             pubActionText = pubAction,
+            isSynthesizedTitle = isSynthesizedTitle,
+            isForwardDynamic = isForward,
+            forwardCommentText = ownDesc,
+            origAuthorName = origAuthorName,
+            origAuthorMid = origAuthorMid,
+            origAuthorAvatar = origAuthorAvatar,
+            origPublishTimeSec = origPublishTimeSec,
+            origTitle = origTitle,
+            origBodyText = origDesc,
+            origImageUrls = origImages,
+            origVideoBvid = origVideoBvid,
+            origVideoDurationText = origVideoDuration,
+            origUnavailable = origUnavailable,
+            imageDimensions = dedupDims,
+            isVideoPortrait = isVideoPortrait,
         )
     }
 
@@ -2297,6 +2945,7 @@ class BiliApiService(
         val cleaned = TitleCleaner.clean(rawTitle)
         val owner = obj["owner"].asObj()
         val stat = obj["stat"].asObj()
+        val mid = owner?.long("mid") ?: 0L
         Track(
             bvid = bvid,
             cid = obj.long("cid"),
@@ -2304,12 +2953,14 @@ class BiliApiService(
             title = rawTitle,
             cleanTitle = cleaned.title,
             artist = owner?.str("name").orEmpty(),
-            artistMid = owner?.long("mid") ?: 0L,
+            artistMid = mid,
             coverUrl = AvBvConverter.normalizeImageUrl(obj.str("pic")),
             durationSec = obj.int("duration"),
             qualityTags = cleaned.tags,
             playCount = stat?.long("view") ?: 0L,
         )
+    }.also { list ->
+        BiliCreatorPool.harvest(list.mapNotNull { it.artistMid.takeIf { m -> m > 0L } }, tag = "archive")
     }
 
     private fun parseFeedArchives(arr: JsonArray): List<Track> = arr.mapNotNull { el ->
@@ -2320,18 +2971,21 @@ class BiliApiService(
         val cleaned = TitleCleaner.clean(rawTitle)
         val author = obj["author"].asObj()
         val stat = obj["stat"].asObj()
+        val mid = author?.long("mid") ?: 0L
         Track(
             bvid = bvid,
             aid = obj.long("aid"),
             title = rawTitle,
             cleanTitle = cleaned.title,
             artist = author?.str("name").orEmpty(),
-            artistMid = author?.long("mid") ?: 0L,
+            artistMid = mid,
             coverUrl = AvBvConverter.normalizeImageUrl(obj.str("cover")),
             durationSec = Formatters.parseBiliDuration(obj.str("duration")),
             qualityTags = cleaned.tags,
             playCount = stat?.long("view") ?: 0L,
         )
+    }.also { list ->
+        BiliCreatorPool.harvest(list.mapNotNull { it.artistMid.takeIf { m -> m > 0L } }, tag = "feed")
     }
 
     // =========================================================================
@@ -2358,6 +3012,8 @@ class BiliApiService(
         val rows = data.asArr() ?: data.asObj()?.get("articles").asArr() ?: data.asObj()?.get("list").asArr()
         return rows.orEmpty().mapNotNull { el ->
             parseRecommendArticle(el.asObj()?.get("article").asObj() ?: el.asObj())
+        }.also { list ->
+            BiliCreatorPool.harvest(list.mapNotNull { it.authorMid.takeIf { m -> m > 0L } }, tag = "article")
         }
     }
 
@@ -2401,7 +3057,7 @@ class BiliApiService(
             val imgs = obj["image_urls"].asArr().orEmpty()
                 .mapNotNull { it.asObj()?.str("url") ?: runCatching { it.toString().trim('"') }.getOrNull() }
                 .map { AvBvConverter.normalizeImageUrl(it) }
-                .filter { it.isNotBlank() }
+                .filter { it.isNotBlank() && !com.bilipure.music.core.posts.SocialPostClassifier.isAutoGeneratedBannerUrl(it) }
                 .distinct()
             BiliArticleItem(
                 id = id,
@@ -2656,9 +3312,11 @@ class BiliApiService(
             val viewImgs = extractStringList(viewData["origin_image_urls"].asArr())
                 .ifEmpty { extractStringList(viewData["image_urls"].asArr()) }
                 .map { AvBvConverter.normalizeImageUrl(it) }
-                .filter { it.isNotBlank() }
+                .filter { it.isNotBlank() && !com.bilipure.music.core.posts.SocialPostClassifier.isAutoGeneratedBannerUrl(it) }
             originImages.addAll(viewImgs)
             val banner = AvBvConverter.normalizeImageUrl(viewData.str("banner_url"))
+                .takeUnless { com.bilipure.music.core.posts.SocialPostClassifier.isAutoGeneratedBannerUrl(it) }
+                .orEmpty()
             if (banner.isNotBlank()) originImages.add(banner)
 
             val viewTags = viewData["tags"].asArr().orEmpty()
@@ -2672,9 +3330,12 @@ class BiliApiService(
             val isOrig = viewData.int("original", if (enrichedItem.isOriginal) 1 else 0) == 1 ||
                 viewData.int("reprint", 1) == 0
 
+            val cleanExistingCover = enrichedItem.coverUrl
+                .takeUnless { com.bilipure.music.core.posts.SocialPostClassifier.isAutoGeneratedBannerUrl(it) }
+                .orEmpty()
             enrichedItem = enrichedItem.copy(
                 title = TitleCleaner.stripHtml(viewData.str("title")).ifBlank { enrichedItem.title },
-                coverUrl = enrichedItem.coverUrl.ifBlank { banner.ifBlank { viewImgs.firstOrNull().orEmpty() } },
+                coverUrl = cleanExistingCover.ifBlank { banner.ifBlank { viewImgs.firstOrNull().orEmpty() } },
                 imageUrls = originImages.toList(),
                 authorName = authorObj?.str("name").orEmpty().ifBlank { enrichedItem.authorName },
                 authorMid = authorObj?.long("mid")?.takeIf { it > 0L } ?: enrichedItem.authorMid,
@@ -2718,15 +3379,20 @@ class BiliApiService(
             val infoImgs = extractStringList(infoData["origin_image_urls"].asArr())
                 .ifEmpty { extractStringList(infoData["image_urls"].asArr()) }
                 .map { AvBvConverter.normalizeImageUrl(it) }
-                .filter { it.isNotBlank() }
+                .filter { it.isNotBlank() && !com.bilipure.music.core.posts.SocialPostClassifier.isAutoGeneratedBannerUrl(it) }
             originImages.addAll(infoImgs)
             val banner = AvBvConverter.normalizeImageUrl(infoData.str("banner_url"))
+                .takeUnless { com.bilipure.music.core.posts.SocialPostClassifier.isAutoGeneratedBannerUrl(it) }
+                .orEmpty()
             if (banner.isNotBlank()) originImages.add(banner)
 
             val infoLoc = infoData.str("location").removePrefix("IP属地：").trim()
+            val cleanExistingCover2 = enrichedItem.coverUrl
+                .takeUnless { com.bilipure.music.core.posts.SocialPostClassifier.isAutoGeneratedBannerUrl(it) }
+                .orEmpty()
             enrichedItem = enrichedItem.copy(
                 title = TitleCleaner.stripHtml(infoData.str("title")).ifBlank { enrichedItem.title },
-                coverUrl = enrichedItem.coverUrl.ifBlank { banner.ifBlank { infoImgs.firstOrNull().orEmpty() } },
+                coverUrl = cleanExistingCover2.ifBlank { banner.ifBlank { infoImgs.firstOrNull().orEmpty() } },
                 imageUrls = originImages.toList(),
                 authorName = infoData.str("author_name").ifBlank { enrichedItem.authorName },
                 authorMid = infoData.long("mid").takeIf { it > 0L } ?: enrichedItem.authorMid,
@@ -2976,11 +3642,13 @@ class BiliApiService(
         val statsObj = obj["stats"].asObj()
         val catObj = obj["category"].asObj()
         val banner = AvBvConverter.normalizeImageUrl(obj.str("banner_url"))
+            .takeUnless { com.bilipure.music.core.posts.SocialPostClassifier.isAutoGeneratedBannerUrl(it) }
+            .orEmpty()
         val imgs = buildList {
             if (banner.isNotBlank()) add(banner)
             extractStringList(obj["image_urls"].asArr())
                 .map { AvBvConverter.normalizeImageUrl(it) }
-                .filter { it.isNotBlank() }
+                .filter { it.isNotBlank() && !com.bilipure.music.core.posts.SocialPostClassifier.isAutoGeneratedBannerUrl(it) }
                 .forEach { add(it) }
         }.distinct()
         return BiliArticleItem(
@@ -3916,6 +4584,11 @@ class BiliApiService(
                         )
                     }.orEmpty()
                     val vUrl = ranked.firstOrNull() ?: return@forEach
+                    val streamW = vo.int("width", 0)
+                    val streamH = vo.int("height", 0)
+                    if (streamW > 0 && streamH > 0 && videoAspectCache[bvid] == null) {
+                        videoAspectCache[bvid] = (streamW.toFloat() / streamH.toFloat()).coerceIn(0.25f, 4.0f)
+                    }
                     val opt = BiliVideoQualityOption(
                         qn = qn,
                         label = qnLabelOf(qn),
@@ -3925,6 +4598,8 @@ class BiliApiService(
                         audioBackups = audioRanked.drop(1),
                         mimeType = vo.str("mimeType").ifBlank { vo.str("mime_type").ifBlank { "video/mp4" } },
                         isMuxedDurl = false,
+                        width = streamW,
+                        height = streamH,
                     )
                     val existing = byQn[qn]
                     if (existing == null || codecPriority > existing.first) {
@@ -4342,17 +5017,28 @@ class BiliApiService(
                 acc
             }
 
-        // Sample up to 36 informative danmakus evenly across the video timeline
-        val informativeDanmaku = danmakus.filter { it.text.length in 4..48 }
-        val sampledDanmaku = if (informativeDanmaku.size <= 36) {
-            informativeDanmaku.map { (it.timeMs / 1000L).toInt() to it.text }
+        // Sample informative danmakus across the timeline while ALWAYS keeping sponsor/airdrop cues
+        // so DeepSeek video Q&A and AI in-video ad detection see exact community timestamps.
+        val informativeDanmaku = danmakus.filter { it.text.length in 2..48 }
+        val adCueRegex = Regex("""恰饭|金主|广告|赞助|空降|小连招|硬广|软广|推广|商单|蓝链|领券|广告结束|正片""")
+        val adCueSamples = informativeDanmaku
+            .filter { adCueRegex.containsMatchIn(it.text) }
+            .sortedBy { it.timeMs }
+            .take(24)
+            .map { (it.timeMs / 1000L).toInt() to it.text }
+        val generalSource = informativeDanmaku.filter { it.text.length >= 4 }
+        val generalSamples = if (generalSource.size <= 32) {
+            generalSource.map { (it.timeMs / 1000L).toInt() to it.text }
         } else {
-            val step = informativeDanmaku.size.toFloat() / 36f
-            (0 until 36).map { i ->
-                val dm = informativeDanmaku[(i * step).toInt().coerceIn(0, informativeDanmaku.lastIndex)]
+            val step = generalSource.size.toFloat() / 32f
+            (0 until 32).map { i ->
+                val dm = generalSource[(i * step).toInt().coerceIn(0, generalSource.lastIndex)]
                 (dm.timeMs / 1000L).toInt() to dm.text
             }
         }
+        val sampledDanmaku = (adCueSamples + generalSamples)
+            .distinctBy { "${it.first}:${it.second}" }
+            .sortedBy { it.first }
 
         BiliVideoAiContext(
             bvid = video.bvid,
@@ -4571,16 +5257,20 @@ class BiliApiService(
                 runCatching {
                     val root = http.getBiliJson(
                         baseUrl = "https://api.bilibili.com/x/web-interface/card",
-                        params = mapOf("mid" to mid.toString()),
+                        params = mapOf("mid" to mid.toString(), "photo" to "true"),
                         signed = false,
                     )
                     val data = root["data"].asObj() ?: return@runCatching null
                     val card = data["card"].asObj() ?: return@runCatching null
+                    val space = data["space"].asObj()
                     val level = card["level_info"].asObj()?.int("current_level", 0) ?: 0
                     val pendant = AvBvConverter.normalizeImageUrl(card["pendant"].asObj()?.str("image"))
                     val officialVerify = card["official_verify"].asObj()?.int("type", -1) ?: -1
                     val officialFallback = card["Official"].asObj()?.int("type", -1) ?: -1
                     val officialType = if (officialVerify in 0..1) officialVerify else if (officialFallback in 0..1) officialFallback else -1
+                    val topPhoto = AvBvConverter.normalizeImageUrl(
+                        space?.str("l_img").orEmpty().ifBlank { space?.str("s_img").orEmpty() },
+                    )
                     BiliUserProfileMeta(
                         mid = mid,
                         name = card.str("name"),
@@ -4591,6 +5281,8 @@ class BiliApiService(
                         sign = card.str("sign").trim(),
                         followerCount = data.long("follower", card.long("fans", 0L)),
                         followingCount = card.long("attention", 0L),
+                        topPhotoUrl = topPhoto,
+                        likesCount = data.long("like_num", 0L).coerceAtLeast(0L),
                     )
                 }.getOrNull()
             }
@@ -4903,8 +5595,11 @@ class BiliApiService(
             val stats = obj["stats"].asObj()
             val imgs = extractStringList(obj["image_urls"].asArr())
                 .map { AvBvConverter.normalizeImageUrl(it) }
-                .filter { it.isNotBlank() }
-            val cover = AvBvConverter.normalizeImageUrl(obj.str("banner_url")).ifBlank { imgs.firstOrNull().orEmpty() }
+                .filter { it.isNotBlank() && !com.bilipure.music.core.posts.SocialPostClassifier.isAutoGeneratedBannerUrl(it) }
+            val cover = AvBvConverter.normalizeImageUrl(obj.str("banner_url"))
+                .takeUnless { com.bilipure.music.core.posts.SocialPostClassifier.isAutoGeneratedBannerUrl(it) }
+                .orEmpty()
+                .ifBlank { imgs.firstOrNull().orEmpty() }
             BiliArticleItem(
                 id = cvId,
                 title = TitleCleaner.stripHtml(obj.str("title")).ifBlank { "收藏专栏" },

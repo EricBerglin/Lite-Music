@@ -110,6 +110,7 @@ data class RecommendationProfile(
     val cooldownCompleteDays: Int = 60,       // 1..180
     val aiCalibrationMode: AiCalibrationMode = AiCalibrationMode.STANDARD,
     val aiCalibrationStrength: Int = 60,      // 0..100
+    val postAiCalibrationEnabled: Boolean = false, // Explicit opt-in for 2F Posts AI enhancement (default OFF)
     val autoLearnBehavior: Boolean = true,
 ) {
     companion object {
@@ -236,6 +237,7 @@ data class RecommendationProfile(
         put("cooldownCompleteDays", cooldownCompleteDays)
         put("aiCalibrationMode", aiCalibrationMode.name)
         put("aiCalibrationStrength", aiCalibrationStrength)
+        put("postAiCalibrationEnabled", postAiCalibrationEnabled)
         put("autoLearnBehavior", autoLearnBehavior)
     }
 }
@@ -433,10 +435,13 @@ object RecommendationProfileStore {
 
     // Single-step undo buffer per profile
     private val undoSnapshots = HashMap<String, RecommendationProfile>()
+    private var appContext: Context? = null
+    internal var onLocalConfigMutated: ((Context, String) -> Unit)? = null
 
     fun ensureInitialized(context: Context) {
         if (prefs != null) return
         val appCtx = context.applicationContext
+        appContext = appCtx
         val sp = appCtx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs = sp
         val raw = sp.getString(KEY_STATE_JSON, null)
@@ -446,6 +451,15 @@ object RecommendationProfileStore {
             migrateFromLegacyStore(appCtx)
         }
         syncLegacyFacade()
+    }
+
+    internal fun resetForTest() {
+        prefs = null
+        undoSnapshots.clear()
+        val defaults = RecommendationProfilePresets.allPresets()
+        _profiles.value = defaults
+        _activeProfileId.value = RecommendationProfile.PRESET_DEFAULT_ID
+        _activeProfile.value = defaults.first()
     }
 
     private val jsonCodec = Json { ignoreUnknownKeys = true; isLenient = true; prettyPrint = true }
@@ -512,7 +526,7 @@ object RecommendationProfileStore {
         _profiles.value = presets
         _activeProfileId.value = targetActiveId
         _activeProfile.value = presets.firstOrNull { it.id == targetActiveId } ?: presets.first()
-        persist()
+        persist(triggerCloudSync = false)
     }
 
     fun selectProfile(context: Context, profileId: String) {
@@ -629,11 +643,50 @@ object RecommendationProfileStore {
         imported
     }
 
+    /** Export entire Algorithm Studio state (active profile + all platform/zone/keyword configs) for MikuMiku cloud sync. */
+    fun exportCloudStateJson(context: Context): String {
+        ensureInitialized(context)
+        val root = buildJsonObject {
+            put("schemaVersion", RecommendationProfile.CURRENT_SCHEMA_VERSION)
+            put("activeProfileId", _activeProfileId.value)
+            put("profiles", buildJsonArray {
+                _profiles.value.forEach { add(it.toExportJson()) }
+            })
+        }
+        return root.toString()
+    }
+
+    /** Restore entire Algorithm Studio state from MikuMiku cloud sync JSON and persist locally. Returns restored profile count. */
+    fun importCloudStateJson(context: Context, rawJson: String): Int {
+        ensureInitialized(context)
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) return 0
+        val root = jsonCodec.parseToJsonElement(trimmed).jsonObject
+        val arr = root["profiles"] as? JsonArray ?: return 0
+        val loaded = ArrayList<RecommendationProfile>()
+        for (el in arr) {
+            val obj = el as? JsonObject ?: continue
+            parseProfileJson(obj)?.let { loaded.add(it) }
+        }
+        if (loaded.isEmpty()) return 0
+        val existingIds = loaded.map { it.id }.toSet()
+        RecommendationProfilePresets.allPresets().forEach { preset ->
+            if (preset.id !in existingIds) loaded.add(preset)
+        }
+        val activeId = root.strOr("activeProfileId", loaded.first().id)
+        _profiles.value = loaded
+        _activeProfileId.value = activeId
+        _activeProfile.value = loaded.firstOrNull { it.id == activeId } ?: loaded.first()
+        persist(triggerCloudSync = false)
+        syncLegacyFacade()
+        return loaded.size
+    }
+
     private fun syncLegacyFacade() {
         AlgorithmCardStore.syncFromStudioProfile(_activeProfile.value)
     }
 
-    private fun persist() {
+    private fun persist(triggerCloudSync: Boolean = true) {
         val sp = prefs ?: return
         val root = buildJsonObject {
             put("schemaVersion", RecommendationProfile.CURRENT_SCHEMA_VERSION)
@@ -642,7 +695,11 @@ object RecommendationProfileStore {
                 _profiles.value.forEach { add(it.toExportJson()) }
             })
         }
-        sp.edit().putString(KEY_STATE_JSON, root.toString()).apply()
+        val encoded = root.toString()
+        sp.edit().putString(KEY_STATE_JSON, encoded).apply()
+        if (triggerCloudSync) {
+            appContext?.let { ctx -> onLocalConfigMutated?.invoke(ctx, encoded) }
+        }
     }
 
     private fun loadStateJson(raw: String) {
@@ -739,6 +796,7 @@ object RecommendationProfileStore {
             cooldownCompleteDays = obj.intOr("cooldownCompleteDays", 60).coerceIn(1, 180),
             aiCalibrationMode = aiMode,
             aiCalibrationStrength = obj.intOr("aiCalibrationStrength", 60).coerceIn(0, 100),
+            postAiCalibrationEnabled = obj.boolOr("postAiCalibrationEnabled", false),
             autoLearnBehavior = obj.boolOr("autoLearnBehavior", true),
         )
     }.getOrNull()

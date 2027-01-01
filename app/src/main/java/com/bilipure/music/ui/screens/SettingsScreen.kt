@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.BlurOn
@@ -40,7 +41,9 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.BatterySaver
@@ -155,7 +158,18 @@ import com.bilipure.music.ui.theme.tr
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
+    accountTrack: com.bilipure.music.domain.model.Track? = null,
     currentTheme: AppThemeId,
+    videoSunnyMode: Boolean = false,
+    onToggleVideoSunnyMode: (Boolean) -> Unit = {},
+    aiAdSkipEnabled: Boolean = true,
+    onToggleAiAdSkip: (Boolean) -> Unit = {},
+    aiAdAutoSkip: Boolean = false,
+    onToggleAiAdAutoSkip: (Boolean) -> Unit = {},
+    aiAnalysisSavedCount: Int = 0,
+    aiSummarySavedCount: Int = 0,
+    onOpenAiCollection: () -> Unit = {},
+    onOpenFeatureIntro: () -> Unit = {},
     currentLanguage: AppLanguage,
     currentPlayerStyle: PlayerStyle,
     currentUser: BiliUser?,
@@ -301,6 +315,7 @@ fun SettingsScreen(
     var showZhihuApiDialog by remember { mutableStateOf(false) }
     var showBlockedFeedDialog by remember { mutableStateOf(false) }
     var showResetFeedProfileConfirm by remember { mutableStateOf(false) }
+    var showAppUpdateSheet by remember { mutableStateOf(false) }
     var showUpdateSourceSheet by remember { mutableStateOf(false) }
     var showUpdateVariantSheet by remember { mutableStateOf(false) }
     var showTasteDialog by remember { mutableStateOf(false) }
@@ -405,6 +420,8 @@ fun SettingsScreen(
                 }
             }
         }
+
+        item { SettingsGroupSection(title = "MikuMiku") { MikuAccount(accountTrack) } }
 
         // Section 1: 账号与 AI (Hidden in Pure White Card because Mine already holds Account + Logout + DeepSeek AI!)
         if (!palette.isPureWhiteCard) {
@@ -608,6 +625,49 @@ fun SettingsScreen(
                         modifier = Modifier.size(18.dp),
                     )
                 }
+
+                val aiCollectionTotal = aiAnalysisSavedCount + aiSummarySavedCount
+                SettingsNavRow(
+                    icon = Icons.Rounded.Bookmarks,
+                    title = tr("AI 收藏", "AI Collection"),
+                    subtitle = if (aiCollectionTotal > 0) {
+                        tr(
+                            "AI 分析 $aiAnalysisSavedCount 条 · AI 总结 $aiSummarySavedCount 条 · 点击可继续与 DeepSeek 对话",
+                            "$aiAnalysisSavedCount Analyses · $aiSummarySavedCount Summaries · Continue chatting with DeepSeek",
+                        )
+                    } else {
+                        tr(
+                            "自动收藏每次简短 AI 分析与长篇 AI 总结，支持点进继续与 DeepSeek 续聊",
+                            "Auto-saves AI Analyses & long AI Summaries with DeepSeek follow-up chat",
+                        )
+                    },
+                    trailingText = if (aiCollectionTotal > 0) tr("$aiCollectionTotal 条", "$aiCollectionTotal") else tr("查看", "Open"),
+                    trailingHighlight = aiCollectionTotal > 0,
+                    onClick = onOpenAiCollection,
+                )
+
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = tr("AI 视频内广告识别跳过", "AI In-Video Ad Detection"),
+                    subtitle = tr(
+                        "通过 DeepSeek 分析字幕、章节与弹幕，识别视频内恰饭硬广并一键跳过",
+                        "Detect in-video sponsor segments via DeepSeek for one-tap skipping",
+                    ),
+                    checked = aiAdSkipEnabled,
+                    onCheckedChange = onToggleAiAdSkip,
+                )
+                if (aiAdSkipEnabled) {
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.FastForward,
+                        title = tr("高置信广告自动跳过", "Auto-Skip High-Confidence Ads"),
+                        subtitle = tr(
+                            "开启后命中高置信度推广片段自动跳过，并提供撤销返回按钮",
+                            "Automatically skip high-confidence sponsor segments with undo pill",
+                        ),
+                        checked = aiAdAutoSkip,
+                        onCheckedChange = onToggleAiAdAutoSkip,
+                    )
+                }
             }
         }
         }
@@ -635,14 +695,25 @@ fun SettingsScreen(
                 lifecycleOwner.lifecycle.addObserver(obs)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
             }
-            SettingsGroupSection(title = tr("浏览与工具", "Browser & Tools")) {
+            SettingsGroupSection(title = tr("更新与工具", "Updates & Tools")) {
                 SettingsNavRow(
-                    icon = Icons.Rounded.Language,
-                    title = tr("MikuMiku 内置浏览器", "MikuMiku Built-in Browser"),
-                    subtitle = tr("Mozilla GeckoView 独立内核 · 阅读模式 / 扩展 / AI 助手", "Mozilla GeckoView Engine · Reader / Extensions / AI"),
-                    trailingText = tr("打开", "Open"),
+                    icon = Icons.Rounded.SystemUpdate,
+                    title = tr("应用更新", "App Updates"),
+                    subtitle = when {
+                        !updateAvailableVersion.isNullOrBlank() ->
+                            tr(
+                                "发现新版本 v$updateAvailableVersion · 当前 $currentVersionDisplay · 点击查看更新设置",
+                                "Update v$updateAvailableVersion available · Current $currentVersionDisplay",
+                            )
+                        else ->
+                            tr(
+                                "当前 $currentVersionDisplay · ${updateSourcePreference.labelZh} · ${updatePackageVariant.labelZh}",
+                                "Current $currentVersionDisplay · ${updateSourcePreference.labelEn} · ${updatePackageVariant.labelEn}",
+                            )
+                    },
+                    trailingText = if (!updateAvailableVersion.isNullOrBlank()) "v$updateAvailableVersion" else tr("更新", "Update"),
                     trailingHighlight = true,
-                    onClick = onOpenBuiltInBrowser,
+                    onClick = { showAppUpdateSheet = true },
                 )
                 SettingsSwitchRow(
                     icon = Icons.Rounded.AutoAwesome,
@@ -862,6 +933,17 @@ fun SettingsScreen(
                         )
                     }
                 }
+
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.WbSunny,
+                    title = tr("二楼视频区晴天模式（白蓝）", "2F Video Sunny Mode (White & Blue)"),
+                    subtitle = tr(
+                        "将二楼视频、直播、帖子、搜索、侧边栏与算法工作室切换为晴空白蓝风格",
+                        "Switch all 2nd-floor Video/Posts/Live/Drawer/Studio screens to Sunny White-Blue",
+                    ),
+                    checked = videoSunnyMode,
+                    onCheckedChange = onToggleVideoSunnyMode,
+                )
 
                 // Language Switcher Row (简体中文 / English)
                 SettingsSelectorRow(
@@ -1124,74 +1206,21 @@ fun SettingsScreen(
             }
         }
 
-        // Section 6: 关于与更新
+        // Section 6: 关于
         item {
-            SettingsGroupSection(title = tr("关于", "About & Updates")) {
-                SettingsNavRow(
-                    icon = Icons.Rounded.SystemUpdate,
-                    title = tr("检查更新", "Check for Updates"),
-                    subtitle = when {
-                        !updateAvailableVersion.isNullOrBlank() ->
-                            tr(
-                                "发现新版本 v$updateAvailableVersion · 当前 $currentVersionDisplay（点击立即更新）",
-                                "Update v$updateAvailableVersion available · Current $currentVersionDisplay",
-                            )
-                        else ->
-                            tr(
-                                "当前版本 $currentVersionDisplay · 点击立即手动多线路检测更新",
-                                "Current $currentVersionDisplay · Tap to check multi-route updates now",
-                            )
-                    },
-                    trailingText = if (!updateAvailableVersion.isNullOrBlank()) "v$updateAvailableVersion" else null,
-                    trailingHighlight = !updateAvailableVersion.isNullOrBlank(),
-                    onClick = onCheckForUpdate,
-                )
-                SettingsSwitchRow(
-                    icon = Icons.Rounded.Update,
-                    title = tr("自动检查更新", "Auto-Check for Updates"),
-                    subtitle = if (autoUpdateCheckEnabled) {
-                        tr("已开启 · 启动时每 24 小时静默检测新版本，发现后弹窗提醒", "On · Silently checks on launch every 24 hours")
-                    } else {
-                        tr("已关闭 · 不再自动弹窗，仅在你手动点击「检查更新」时检测", "Off · Manual check only")
-                    },
-                    checked = autoUpdateCheckEnabled,
-                    onCheckedChange = onToggleAutoUpdateCheck,
-                )
-                SettingsSelectorRow(
-                    icon = Icons.Rounded.Dns,
-                    title = tr("更新线路", "Update Route"),
-                    subtitle = tr("中国大陆建议保持「自动选择」或「加速镜像源」", "Auto or CDN Mirror recommended in Mainland China"),
-                    valueLabel = tr(updateSourcePreference.labelZh, updateSourcePreference.labelEn),
-                    onClick = { showUpdateSourceSheet = true },
-                )
-                SettingsSelectorRow(
-                    icon = Icons.Rounded.InstallMobile,
-                    title = tr("默认安装包类型", "Default Package Type"),
-                    subtitle = tr(
-                        "轻量版更省流量，不影响已安装的 Kazumi；完整版含离线追番组件",
-                        "Lite saves data (keeps existing Kazumi); Full bundles Kazumi",
-                    ),
-                    valueLabel = tr(updatePackageVariant.labelZh, updatePackageVariant.labelEn),
-                    onClick = { showUpdateVariantSheet = true },
-                )
-                if (ignoredUpdateVersionCode > 0L) {
-                    SettingsNavRow(
-                        icon = Icons.Rounded.NotificationsOff,
-                        title = tr("已忽略构建号 $ignoredUpdateVersionCode", "Ignored Build $ignoredUpdateVersionCode"),
-                        subtitle = tr("点击恢复此版本的自动更新提醒（新版本会自动恢复）", "Tap to restore update prompts for this build"),
-                        trailingText = tr("恢复", "Reset"),
-                        trailingHighlight = true,
-                        onClick = {
-                            onClearIgnoredUpdateVersion()
-                            Toast.makeText(context, "已恢复更新提醒", Toast.LENGTH_SHORT).show()
-                        },
-                    )
-                }
+            SettingsGroupSection(title = tr("关于", "About")) {
                 SettingsNavRow(
                     icon = Icons.AutoMirrored.Rounded.OpenInNew,
                     title = tr("查看 GitHub 发布页", "View GitHub Releases"),
                     subtitle = tr("前往 EricBerglin/Lite-Music 手动查看或下载历史版本", "Open official releases page in browser"),
                     onClick = onOpenGitHubReleasesPage,
+                )
+                SettingsNavRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = tr("功能介绍", "Feature Tour"),
+                    subtitle = tr("重新浏览 MikuMiku 5 页开屏功能亮点介绍卡片", "Replay MikuMiku 5-card feature onboarding tour"),
+                    trailingText = tr("查看", "View"),
+                    onClick = onOpenFeatureIntro,
                 )
                 SettingsNavRow(
                     icon = Icons.Rounded.Info,
@@ -2398,6 +2427,103 @@ fun SettingsScreen(
         )
     }
 
+    // --- Unified App Update Hub Sheet ---
+    if (showAppUpdateSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showAppUpdateSheet = false },
+            containerColor = palette.bgSurface,
+            contentColor = palette.textPrimary,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(tr("应用更新", "App Updates"), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    text = if (!updateAvailableVersion.isNullOrBlank()) {
+                        tr("发现新版本 v$updateAvailableVersion · 当前 $currentVersionDisplay", "New version v$updateAvailableVersion available · Current $currentVersionDisplay")
+                    } else {
+                        tr("当前版本 $currentVersionDisplay · 统一管理更新检测、线路与安装包类型", "Current $currentVersionDisplay · Manage update check, route & package type")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary,
+                )
+                Spacer(Modifier.height(2.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(palette.bgElevated)
+                        .border(0.7.dp, palette.divider, RoundedCornerShape(18.dp)),
+                ) {
+                    SettingsNavRow(
+                        icon = Icons.Rounded.SystemUpdate,
+                        title = tr("检查更新", "Check for Updates"),
+                        subtitle = if (!updateAvailableVersion.isNullOrBlank()) {
+                            tr("发现新版本 v$updateAvailableVersion · 点击立即更新", "Update v$updateAvailableVersion available · Tap to update")
+                        } else {
+                            tr("点击立即手动多线路检测新版本", "Tap to check multi-route updates now")
+                        },
+                        trailingText = if (!updateAvailableVersion.isNullOrBlank()) "v$updateAvailableVersion" else tr("检测", "Check"),
+                        trailingHighlight = true,
+                        onClick = {
+                            showAppUpdateSheet = false
+                            onCheckForUpdate()
+                        },
+                    )
+                    HorizontalDivider(color = palette.divider.copy(alpha = 0.6f), thickness = 0.6.dp)
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.Update,
+                        title = tr("自动检查更新", "Auto-Check for Updates"),
+                        subtitle = if (autoUpdateCheckEnabled) {
+                            tr("已开启 · 每 24 小时静默检测新版本并弹窗提醒", "On · Silently checks every 24 hours")
+                        } else {
+                            tr("已关闭 · 仅手动点击「检查更新」时检测", "Off · Manual check only")
+                        },
+                        checked = autoUpdateCheckEnabled,
+                        onCheckedChange = onToggleAutoUpdateCheck,
+                    )
+                    HorizontalDivider(color = palette.divider.copy(alpha = 0.6f), thickness = 0.6.dp)
+                    SettingsSelectorRow(
+                        icon = Icons.Rounded.Dns,
+                        title = tr("更新线路", "Update Route"),
+                        subtitle = tr("中国大陆建议保持「自动选择」或「加速镜像源」", "Auto or CDN Mirror recommended in Mainland China"),
+                        valueLabel = tr(updateSourcePreference.labelZh, updateSourcePreference.labelEn),
+                        onClick = { showUpdateSourceSheet = true },
+                    )
+                    HorizontalDivider(color = palette.divider.copy(alpha = 0.6f), thickness = 0.6.dp)
+                    SettingsSelectorRow(
+                        icon = Icons.Rounded.InstallMobile,
+                        title = tr("默认安装包类型", "Default Package Type"),
+                        subtitle = tr(
+                            "轻量版更省流量，不影响已安装的 Kazumi；完整版含离线追番组件",
+                            "Lite saves data (keeps existing Kazumi); Full bundles Kazumi",
+                        ),
+                        valueLabel = tr(updatePackageVariant.labelZh, updatePackageVariant.labelEn),
+                        onClick = { showUpdateVariantSheet = true },
+                    )
+                    if (ignoredUpdateVersionCode > 0L) {
+                        HorizontalDivider(color = palette.divider.copy(alpha = 0.6f), thickness = 0.6.dp)
+                        SettingsNavRow(
+                            icon = Icons.Rounded.NotificationsOff,
+                            title = tr("已忽略构建号 $ignoredUpdateVersionCode", "Ignored Build $ignoredUpdateVersionCode"),
+                            subtitle = tr("点击恢复此版本的自动更新提醒", "Tap to restore update prompts for this build"),
+                            trailingText = tr("恢复", "Reset"),
+                            trailingHighlight = true,
+                            onClick = {
+                                onClearIgnoredUpdateVersion()
+                                Toast.makeText(context, "已恢复更新提醒", Toast.LENGTH_SHORT).show()
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     // --- Update Route Picker Sheet ---
     if (showUpdateSourceSheet) {
         ModalBottomSheet(
@@ -2959,8 +3085,8 @@ fun SettingsScreen(
                 "MikuMiku $currentVersionDisplay (Android)\n\nA native Kotlin + Jetpack Compose + Media3 hi-fi Bilibili music & light media client.\n\nFeatures WBI-signed DASH Hi-Res & Dolby streaming, synced bilingual lyrics, 5 dual-mode themes, persistent smart content reserves & WorkManager preloading, Heartbeat pure-discovery & Daily 24 recommendations, Little TV video & danmaku, Bilibili post column, independent Kazumi anime companion, and multi-route verified in-app updates.",
             )
             SettingsInfoDialogType.CHANGELOG -> tr("更新日志", "Changelog") to tr(
-                "• v1.4.0 新增 Twitch 直播聚合、轻量内置浏览器与精简帖子分区\n  - 新增 Twitch 直播聚合模块：直播页顶部支持「哔哩哔哩 / Twitch」一键切换，内置官方聚合服务免登录免配置直接浏览，支持游戏分类、语言筛选、匿名实时聊天（可选 AI 翻译）与本地关注/观看历史\n  - 新增自主轻量级内置浏览器（参考 Via 极简设计）：在「我的」页独立入口，支持快捷导航、多标签页、书签、历史、下载管理、无痕模式与广告拦截，并供知乎原文、电子书与第三方图文统一调用\n  - 精简帖子专区：严格恢复原版 B 站一级频道布局，并将第三方来源统一收纳至「其他」频道的「全部来源 ⌄」半屏面板\n\n• v1.3.0 直播、小说与电子书库上线，帖子分区重塑与更新系统优化\n  - 新增独立「直播」模块：小电视页面左滑直达 B 站直播，支持多清晰度、线路切换与实时弹幕\n  - 新增独立「小说阅读」与「电子书库」模块：支持书架同步、多书源聚合搜索、EPUB/PDF/TXT 本地导入、OPDS 书库与沉浸式阅读器\n  - 帖子专栏重构：恢复原版纯净 B 站图文帖子与完整互动体验，并将知乎（含全文/内嵌网页阅读）、机核、触乐、IT之家、爱范儿、V2EX、Bangumi 统一收纳至独立「其他」频道\n  - 开屏升级为三张高清壁纸轮播，支持在设置中自由切换模式\n  - 优化应用内检测更新：解锁全版本手动多线路检测与自动检查更新开关控制\n\n• v1.2.0 品牌升级 MikuMiku、智能储备与多线路自主更新\n  - 全面更名为 MikuMiku，新增天蓝小电视图标、1:1 高清圆角开屏画面与 5 套深浅双模主题（纯白 / 天蓝 / 薄荷青绿 / 白红 / 卡片风）\n  - 新增全应用智能内容储备与 WorkManager 后台低频预加载，帖子/视频/音乐四区榜刷新更快不白屏\n  - 重构心动模式为纯新歌个性化发现（排除已收藏及换 UP 搬运），首页每日推荐升级为 Daily 24\n  - 升级应用内自主更新：支持官方源与经验证加速镜像多线路查询与 HTTP Range 断点续传、轻量/完整双版本切换与 ECDSA 清单数字签名校验\n  - 追番模块升级为与官方原版 Kazumi 独立运行、独立更新架构\n\n• v1.1.0 小电视视频空间与帖子专栏升级\n  - 新增首页下拉二楼「小电视」视频空间、5 档画面比例调节、B 站实时弹幕与独立帖子搜索页\n\n• v1.0.0 首次开源正式版\n  - 原生 Kotlin + Compose 打造，支持游客听歌、跨平台歌单匹配、双语歌词、自动缓存与独立下载",
-                "• v1.4.0 Twitch Live Aggregation, Lightweight Built-in Browser & Streamlined Post Tabs\n  - Added Twitch live streaming module with Bilibili / Twitch switcher, zero-config built-in public gateway, categories, language filters, anonymous read-only IRC chat (optional AI translation), and local follows/history\n  - Added native Via-inspired lightweight browser accessible from Mine and shared across Zhihu articles, Z-Library/ebook links & third-party feeds with multi-tabs, bookmarks, history, downloads, incognito mode & ad blocking\n  - Streamlined post zone back to the original clean Bilibili tabs with a compact bottom-sheet source selector under Other\n\n• v1.3.0 Live Streaming, Novel & Ebook Library, Post Zone Overhaul & Updater Fixes\n  - Added native Bilibili Live streaming module with swipe navigation from Little TV, quality/route switching & real-time danmaku\n  - Added Novel Reader & Ebook Library with bookshelf, multi-source search, EPUB/PDF/TXT import, OPDS catalogs & immersive reader\n  - Restored pure native Bilibili post tabs & interactions, consolidating Zhihu (with full-text/in-app web reader), GCORES, Chuapp, ITHome, Ifanr, V2EX & Bangumi into a dedicated Other channel\n  - Upgraded splash screen to 3-artwork rotation with customizable settings\n  - Enabled manual multi-route update checks across builds with explicit auto-check toggle\n\n• v1.2.0 MikuMiku Rebrand, Smart Reserves & Multi-Route Updater\n  - Rebranded to MikuMiku with Sky Blue icon, crisp rounded splash, and 5 dual-mode light/dark themes\n  - Added persistent SQLite content reserves + battery-friendly WorkManager preloading across posts, videos & music\n  - Upgraded Heartbeat mode to pure new-track discovery and Daily 24 recommendations\n  - Upgraded in-app updater with multi-route checking, HTTP Range resumable downloads, Lite/Full edition selector, and ECDSA manifest signature verification\n  - Upgraded Anime Hub to independent companion launch with official Kazumi\n\n• v1.1.0 Little TV Video Space & Post Column Upgrade\n  - Added pull-down Little TV video feed, 5 aspect modes, real-time danmaku & dedicated post search\n\n• v1.0.0 Initial Open-Source Release\n  - Guest-ready Bilibili audio player, cross-platform playlist sync, bilingual lyrics & offline downloads",
+                "• v1.6.0 底部 DeepSeek AI 助手、AI 收藏续聊、新手功能引导与二楼全面升级\n  - 新增底部居中「DeepSeek AI 助手」入口：参考 X/Grok 极简对话布局，支持自动/深度思考/极速/推理模式切换、历史对话持久化与一键收藏至 AI 收藏\n  - 升级视频与评论 AI 解析：明确拆分「AI 分析（简短速览）」与「AI 总结（深度长文）」，每次生成自动归档至「设置 → AI 收藏」，支持点开任意历史记录继续与 DeepSeek 深度追问\n  - 新增首次启动 5 屏功能引导卡片（Obsidian Sakura 视觉），并支持在 MikuMiku 个人主页随时回看「功能介绍」\n  - 二楼视频专区新增「晴天模式（白蓝配色）」、顶部多平台关注主播聚合胶囊、X 风格 5 图标渐变磨砂底栏、B 站消息通知中心与重构「更多」侧边栏\n  - 帖子信息流完成五轮算法与 120Hz 滑动/图片加载性能优化：强化兴趣语义匹配与营销抽奖过滤，新增游戏/动漫/学习/美食分区与 UP 主热评预览、直播状态及头像框展示\n  - 新增 AI 智能跳过视频内嵌广告片段（含横竖屏黄色进度条标记）、虎牙实时弹幕协议修复、个人主页 X 风格改版与评论区炫彩等级名牌\n\n• v1.5.0 独立 MikuMiku 账号云同步、智能算法工作室与多平台直播扩展\n  - 新增独立 MikuMiku 账号体系（含 6 位专属 MID、相册裁切头像、心动歌单与算法偏好云同步）\n  - 全新设计「算法工作室」：支持自然语言一句话定制推荐算法、多套方案切换、兴趣分区与高级参数精细调教\n  - 扩展虎牙、斗鱼、AcFun、YouTube 与 Twitch 多平台直播聚合与本地关注管理\n\n• v1.4.0 新增 Twitch 直播聚合、轻量内置浏览器与精简帖子分区\n  - 新增 Twitch 直播聚合模块：直播页顶部支持「哔哩哔哩 / Twitch」一键切换，内置官方聚合服务免登录免配置直接浏览，支持游戏分类、语言筛选、匿名实时聊天（可选 AI 翻译）与本地关注/观看历史\n  - 新增自主轻量级内置浏览器（参考 Via 极简设计）：在「我的」页独立入口，支持快捷导航、多标签页、书签、历史、下载管理、无痕模式与广告拦截，并供知乎原文、电子书与第三方图文统一调用\n  - 精简帖子专区：严格恢复原版 B 站一级频道布局，并将第三方来源统一收纳至「其他」频道的「全部来源 ⌄」半屏面板\n\n• v1.3.0 直播、小说与电子书库上线，帖子分区重塑与更新系统优化\n  - 新增独立「直播」模块：小电视页面左滑直达 B 站直播，支持多清晰度、线路切换与实时弹幕\n  - 新增独立「小说阅读」与「电子书库」模块：支持书架同步、多书源聚合搜索、EPUB/PDF/TXT 本地导入、OPDS 书库与沉浸式阅读器\n  - 帖子专栏重构：恢复原版纯净 B 站图文帖子与完整互动体验，并将知乎（含全文/内嵌网页阅读）、机核、触乐、IT之家、爱范儿、V2EX、Bangumi 统一收纳至独立「其他」频道\n  - 开屏升级为三张高清壁纸轮播，支持在设置中自由切换模式\n  - 优化应用内检测更新：解锁全版本手动多线路检测与自动检查更新开关控制\n\n• v1.2.0 品牌升级 MikuMiku、智能储备与多线路自主更新\n  - 全面更名为 MikuMiku，新增天蓝小电视图标、1:1 高清圆角开屏画面与 5 套深浅双模主题（纯白 / 天蓝 / 薄荷青绿 / 白红 / 卡片风）\n  - 新增全应用智能内容储备与 WorkManager 后台低频预加载，帖子/视频/音乐四区榜刷新更快不白屏\n  - 重构心动模式为纯新歌个性化发现（排除已收藏及换 UP 搬运），首页每日推荐升级为 Daily 24\n  - 升级应用内自主更新：支持官方源与经验证加速镜像多线路查询与 HTTP Range 断点续传、轻量/完整双版本切换与 ECDSA 清单数字签名校验\n  - 追番模块升级为与官方原版 Kazumi 独立运行、独立更新架构\n\n• v1.1.0 小电视视频空间与帖子专栏升级\n  - 新增首页下拉二楼「小电视」视频空间、5 档画面比例调节、B 站实时弹幕与独立帖子搜索页\n\n• v1.0.0 首次开源正式版\n  - 原生 Kotlin + Compose 打造，支持游客听歌、跨平台歌单匹配、双语歌词、自动缓存与独立下载",
+                "• v1.6.0 Centered DeepSeek AI Assistant, AI Collection Follow-ups, Onboarding & 2F Overhaul\n  - Added centered X/Grok-style DeepSeek AI Assistant tab in the 2nd-floor bottom bar with Auto/Deep/Fast/Reasoner modes, persisted chat threads & one-tap saving to AI Collection\n  - Separated short AI Analysis from long-form AI Summary across videos & comments, auto-saving every generation into Settings → AI Collection with multi-turn DeepSeek follow-up chat\n  - Added 5-card Obsidian Sakura first-launch feature onboarding with replay entry on MikuMiku Personal Profile\n  - Added Sunny White-Blue mode for 2nd-floor Video/Posts, multi-platform Live Capsules, 5-icon frosted bottom nav bar, Bilibili Message Center & redesigned More drawer\n  - Completed 5-round Posts recommendation & 120Hz scroll/image performance optimization with topic tabs (Gaming/Anime/Study/Food), top comment previews & live status indicators\n  - Added AI ad-segment skipping (with yellow timeline markers in portrait & landscape), Huya live danmaku protocol fixes, X-style user profile & gradient level badges\n\n• v1.5.0 MikuMiku Account Cloud Sync, Algorithm Studio & Multi-Platform Live\n  - Added MikuMiku account with 6-digit MID, cropped avatar upload, Heartbeat playlist & algorithm cloud sync\n  - Redesigned Algorithm Studio with natural-language AI tuning, preset switching, topic interests & advanced controls\n  - Expanded multi-platform live aggregation across Bilibili, Huya, Douyu, AcFun, YouTube & Twitch\n\n• v1.4.0 Twitch Live Aggregation, Lightweight Built-in Browser & Streamlined Post Tabs\n  - Added Twitch live streaming module with Bilibili / Twitch switcher, zero-config built-in public gateway, categories, language filters, anonymous read-only IRC chat (optional AI translation), and local follows/history\n  - Added native Via-inspired lightweight browser accessible from Mine and shared across Zhihu articles, Z-Library/ebook links & third-party feeds with multi-tabs, bookmarks, history, downloads, incognito mode & ad blocking\n  - Streamlined post zone back to the original clean Bilibili tabs with a compact bottom-sheet source selector under Other\n\n• v1.3.0 Live Streaming, Novel & Ebook Library, Post Zone Overhaul & Updater Fixes\n  - Added native Bilibili Live streaming module with swipe navigation from Little TV, quality/route switching & real-time danmaku\n  - Added Novel Reader & Ebook Library with bookshelf, multi-source search, EPUB/PDF/TXT import, OPDS catalogs & immersive reader\n  - Restored pure native Bilibili post tabs & interactions, consolidating Zhihu (with full-text/in-app web reader), GCORES, Chuapp, ITHome, Ifanr, V2EX & Bangumi into a dedicated Other channel\n  - Upgraded splash screen to 3-artwork rotation with customizable settings\n  - Enabled manual multi-route update checks across builds with explicit auto-check toggle\n\n• v1.2.0 MikuMiku Rebrand, Smart Reserves & Multi-Route Updater\n  - Rebranded to MikuMiku with Sky Blue icon, crisp rounded splash, and 5 dual-mode light/dark themes\n  - Added persistent SQLite content reserves + battery-friendly WorkManager preloading across posts, videos & music\n  - Upgraded Heartbeat mode to pure new-track discovery and Daily 24 recommendations\n  - Upgraded in-app updater with multi-route checking, HTTP Range resumable downloads, Lite/Full edition selector, and ECDSA manifest signature verification\n  - Upgraded Anime Hub to independent companion launch with official Kazumi\n\n• v1.1.0 Little TV Video Space & Post Column Upgrade\n  - Added pull-down Little TV video feed, 5 aspect modes, real-time danmaku & dedicated post search\n\n• v1.0.0 Initial Open-Source Release\n  - Guest-ready Bilibili audio player, cross-platform playlist sync, bilingual lyrics & offline downloads",
             )
             SettingsInfoDialogType.PRIVACY -> tr("隐私政策", "Privacy Policy") to tr(
                 "MikuMiku 高度重视你的隐私与数据主权：\n\n• 你的播放历史、本地歌单、离线缓存文件、B 站登录 Cookie 与 DeepSeek API Key 均仅保存在本机应用私有目录，不会上传至任何第三方中转服务器。\n• 仅在你主动使用 AI 推荐、歌单匹配或 AI 识词时，相关歌曲标题与歌单摘要才会直接发送至你所配置的 DeepSeek 官方或自定义接口。\n• 你可以随时在「设置 → 数据管理」或「退出账号」中一键彻底清除本机数据。",

@@ -232,6 +232,7 @@ fun LittleTvFeedScreen(
     isActiveInPager: Boolean = true,
     activeTabRetapSeq: Int = 0,
     topContentPadding: Dp = 0.dp,
+    bottomBarClearance: Dp = 14.dp,
     onTopHeaderVisibilityChange: ((Boolean) -> Unit)? = null,
 ) {
     val palette = LocalBiliPurePalette.current
@@ -1212,17 +1213,23 @@ fun LittleTvFeedScreen(
         }
     }
 
+    var lastRetapRefreshMs by remember { mutableStateOf(0L) }
     LaunchedEffect(activeTabRetapSeq) {
         if (activeTabRetapSeq > 0) {
             val isScrolled = listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 20
             if (isScrolled) {
+                onTopHeaderVisibilityChange?.invoke(true)
                 runCatching { listState.animateScrollToItem(0) }
             } else {
-                if (selectedTab == LittleTvTab.HOME) {
-                    algoRecallPage = if (algoRecallPage >= 6) 1 else algoRecallPage + 1
-                    algoRefreshSeq++
+                val now = System.currentTimeMillis()
+                if (!isLoading && !isLoadingAlgo && now - lastRetapRefreshMs >= 1_200L) {
+                    lastRetapRefreshMs = now
+                    if (selectedTab == LittleTvTab.HOME) {
+                        algoRecallPage = if (algoRecallPage >= 6) 1 else algoRecallPage + 1
+                        algoRefreshSeq++
+                    }
+                    loadTab(selectedTab, advancePage = true, clearFirst = false)
                 }
-                loadTab(selectedTab, advancePage = true, clearFirst = false)
             }
         }
     }
@@ -1388,8 +1395,10 @@ fun LittleTvFeedScreen(
 
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source != NestedScrollSource.UserInput) return Offset.Zero
+                // Strictly ignore horizontal swipes (e.g. live capsules or horizontal carousels)
+                if (kotlin.math.abs(available.x) > kotlin.math.abs(available.y) * 1.15f) return Offset.Zero
                 val now = System.currentTimeMillis()
-                if (now - lastToggleMs < 320L) return Offset.Zero
+                if (now - lastToggleMs < 240L) return Offset.Zero
                 val dy = available.y
                 if (dy < 0f && curIsScrolledDown) {
                     accumulatedDelta = if (accumulatedDelta > 0f) dy else accumulatedDelta + dy
@@ -1400,7 +1409,7 @@ fun LittleTvFeedScreen(
                     }
                 } else if (dy > 0f) {
                     accumulatedDelta = if (accumulatedDelta < 0f) dy else accumulatedDelta + dy
-                    if (!isTopHeaderVisible && (accumulatedDelta > 52f || !curIsScrolledDown)) {
+                    if (!isTopHeaderVisible && (accumulatedDelta > 40f || !curIsScrolledDown)) {
                         isTopHeaderVisible = true
                         accumulatedDelta = 0f
                         lastToggleMs = now
@@ -1725,7 +1734,7 @@ fun LittleTvFeedScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                    contentPadding = PaddingValues(top = topContentPadding, bottom = navBottomPad + 14.dp),
+                    contentPadding = PaddingValues(top = topContentPadding, bottom = navBottomPad + bottomBarClearance),
                 ) {
                     val isUnifiedHomeMode = selectedTab == LittleTvTab.HOME && activeSearch.isBlank() && videoSourceFilter != "YOUTUBE"
                     val effectiveEmpty = if (isUnifiedHomeMode) displayedHomeEntries.isEmpty() else displayedVideos.isEmpty()
@@ -2159,7 +2168,7 @@ fun LittleTvFeedScreen(
                 Text(
                     text = "推荐依据：$recReason · 识别分区：${cls.primaryCategory}",
                     fontSize = 12.sp,
-                    color = Color(0xFFA855F7),
+                    color = palette.brandAccent,
                     fontWeight = FontWeight.Medium,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -2493,7 +2502,7 @@ private fun FeedInterleavedLiveCard(
                     .align(Alignment.TopStart)
                     .padding(8.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Color(0xE68B5CF6))
+                    .background(Color(0xE6E84A85))
                     .padding(horizontal = 9.dp, vertical = 3.5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -2587,14 +2596,14 @@ private fun FeedInterleavedLiveCard(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0x2B8B5CF6))
+                                .background(Color(0x2BE84A85))
                                 .padding(horizontal = 5.dp, vertical = 1.dp),
                         ) {
                             Text(
                                 text = room.areaName,
                                 fontSize = 9.5.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFD8B4FE),
+                                color = Color(0xFFFFB3CE),
                                 maxLines = 1,
                             )
                         }
@@ -3144,6 +3153,7 @@ private fun BiliDualColumnVideoCard(
     onMoreClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalBiliPurePalette.current
     val cardShape = RoundedCornerShape(14.dp)
     val cleanTag = tagLabel?.trim()?.takeIf { it.isNotBlank() }?.take(8)
 
@@ -3151,8 +3161,8 @@ private fun BiliDualColumnVideoCard(
         modifier = modifier
             .pressableScale(0.975f)
             .clip(cardShape)
-            .background(Color(0xFF111116))
-            .border(0.75.dp, Color(0x2EA855F7), cardShape)
+            .background(palette.bgSurface)
+            .border(0.75.dp, palette.glassBorder, cardShape)
             .clickable(onClick = onClick),
     ) {
         // 16:10 Cover with smooth bottom vignette, play/comment stats on left, translucent duration pill on right
@@ -3160,7 +3170,7 @@ private fun BiliDualColumnVideoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 10f)
-                .background(Color(0xFF1A1A22)),
+                .background(palette.bgElevated),
         ) {
             AsyncImage(
                 model = optimizeBiliThumbnailUrl(video.coverUrl, width = 672, height = 420),
@@ -3173,9 +3183,9 @@ private fun BiliDualColumnVideoCard(
             when {
                 rankIndex != null -> {
                     val badgeBg = when (rankIndex) {
-                        1 -> Color(0xFF8B5CF6)
-                        2 -> Color(0xFF7C3AED)
-                        3 -> Color(0xFF6D28D9)
+                        1 -> palette.accentFill
+                        2 -> palette.brandAccent.copy(alpha = 0.88f)
+                        3 -> palette.brandAccent.copy(alpha = 0.72f)
                         else -> Color(0xB80E0E14)
                     }
                     Box(
@@ -3326,24 +3336,24 @@ private fun BiliDualColumnVideoCard(
                 fontSize = 13.5.sp,
                 lineHeight = 18.5.sp,
                 fontWeight = FontWeight.SemiBold,
-                color = Color(0xFFF5F5F7),
+                color = palette.textPrimary,
                 maxLines = 2,
                 minLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
 
-            // Signature Dark-Purple Category / Reason Micro-Tag (matching Stitch design)
+            // Signature Category / Reason Micro-Tag
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(6.dp))
-                    .background(Color(0x2B8B5CF6))
+                    .background(palette.accentSoft)
                     .padding(horizontal = 7.dp, vertical = 2.5.dp),
             ) {
                 Text(
                     text = cleanTag ?: "精选推荐",
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,
-                    color = Color(0xFFC084FC),
+                    color = palette.roseChipText,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -3365,7 +3375,7 @@ private fun BiliDualColumnVideoCard(
                             .size(18.dp)
                             .clip(CircleShape)
                             .background(Color(0xFF23232D))
-                            .border(0.6.dp, Color(0x44A855F7), CircleShape),
+                            .border(0.6.dp, Color(0x44FF5C93), CircleShape),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (video.authorAvatar.isNotBlank()) {
@@ -3380,7 +3390,7 @@ private fun BiliDualColumnVideoCard(
                                 text = (video.authorName.firstOrNull() ?: 'U').toString(),
                                 fontSize = 9.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFFD8B4FE),
+                                color = Color(0xFFFFB3CE),
                             )
                         }
                     }
@@ -3426,7 +3436,7 @@ private fun BiliDualColumnLiveCard(
             .pressableScale(0.975f)
             .clip(cardShape)
             .background(Color(0xFF111116))
-            .border(0.75.dp, Color(0x38A855F7), cardShape)
+            .border(0.75.dp, Color(0x38FF5C93), cardShape)
             .clickable(onClick = onClick),
     ) {
         Box(
@@ -3543,7 +3553,7 @@ private fun BiliDualColumnLiveCard(
                         .size(18.dp)
                         .clip(CircleShape)
                         .background(Color(0xFF23232D))
-                        .border(0.6.dp, Color(0x55A855F7), CircleShape),
+                        .border(0.6.dp, Color(0x55FF5C93), CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     if (room.anchorAvatar.isNotBlank()) {
@@ -3558,7 +3568,7 @@ private fun BiliDualColumnLiveCard(
                             text = (room.anchorName.firstOrNull() ?: 'L').toString(),
                             fontSize = 9.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFD8B4FE),
+                            color = Color(0xFFFFB3CE),
                         )
                     }
                 }

@@ -39,6 +39,8 @@ class LibraryRepository(
     private val _offlineMap = MutableStateFlow<Map<String, OfflineRecord>>(emptyMap())
     val offlineMap: StateFlow<Map<String, OfflineRecord>> = _offlineMap.asStateFlow()
 
+    var onFavoritesMutated: ((List<Track>) -> Unit)? = null
+
     init {
         refreshAll()
     }
@@ -71,7 +73,27 @@ class LibraryRepository(
             val favs = db.getFavorites()
             _favorites.value = favs
             _favoriteKeys.value = favs.map { it.uniqueKey }.toSet()
+            onFavoritesMutated?.invoke(favs)
         }
+    }
+
+    suspend fun importFavorites(tracks: List<Track>): Int = withContext(Dispatchers.IO) {
+        if (tracks.isEmpty()) return@withContext 0
+        val existingKeys = db.getFavorites().mapTo(HashSet()) { it.uniqueKey }
+        var added = 0
+        for (track in tracks) {
+            if (track.bvid.isBlank()) continue
+            if (existingKeys.add(track.uniqueKey)) {
+                db.upsertFavorite(track)
+                added += 1
+            }
+        }
+        if (added > 0) {
+            val favs = db.getFavorites()
+            _favorites.value = favs
+            _favoriteKeys.value = favs.map { it.uniqueKey }.toSet()
+        }
+        added
     }
 
     fun recordPlay(track: Track) {

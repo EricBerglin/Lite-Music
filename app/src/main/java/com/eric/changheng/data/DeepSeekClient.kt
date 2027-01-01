@@ -63,9 +63,37 @@ class DeepSeekClient(
 ) {
 
   private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+  private val mikuPrefs = context.getSharedPreferences(MIKU_SHARED_PREFS_NAME, Context.MODE_PRIVATE)
   private val httpClient: OkHttpClient get() = networkClients.deepSeekClient
 
-  fun getApiKey(): String = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
+  fun getApiKey(): String {
+    val own = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
+    if (own.isNotBlank()) return own
+    return mikuPrefs.getString(KEY_API_KEY, "").orEmpty().trim()
+  }
+
+  fun getEffectiveBaseUrl(overrideBaseUrl: String = ""): String {
+    val ownKey = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
+    if (ownKey.isNotBlank() && overrideBaseUrl.isNotBlank()) return overrideBaseUrl.trim()
+    val mikuBase = mikuPrefs.getString(KEY_BASE_URL, "").orEmpty().trim()
+    return mikuBase.ifBlank { overrideBaseUrl.trim().ifBlank { DEFAULT_BASE_URL } }
+  }
+
+  fun getEffectiveModel(overrideModel: String = ""): String {
+    val ownKey = prefs.getString(KEY_API_KEY, "").orEmpty().trim()
+    val raw = if (ownKey.isNotBlank() && overrideModel.isNotBlank()) {
+      overrideModel.trim()
+    } else {
+      val custom = mikuPrefs.getString(KEY_CUSTOM_MODEL, "").orEmpty().trim()
+      val baseModel = mikuPrefs.getString(KEY_MODEL, "").orEmpty().trim()
+      custom.ifBlank { baseModel }.ifBlank { overrideModel.trim().ifBlank { DEFAULT_MODEL } }
+    }
+    return when (raw.lowercase()) {
+      "deepseek-flash", "deepseek-v4-flash", "deepseek-v4.1-flash" -> DEFAULT_MODEL
+      "deepseek-v4-pro" -> REASONER_MODEL
+      else -> raw.ifBlank { DEFAULT_MODEL }
+    }
+  }
 
   fun saveApiKey(rawKey: String) {
     prefs.edit().putString(KEY_API_KEY, rawKey.trim()).apply()
@@ -117,9 +145,9 @@ class DeepSeekClient(
       isEnglish = isEnglish,
     )
     return executeChatRequest(
-      baseUrl = baseUrl,
+      baseUrl = getEffectiveBaseUrl(baseUrl),
       apiKey = apiKey,
-      model = model.ifBlank { DEFAULT_MODEL },
+      model = getEffectiveModel(model),
       systemPrompt = sysPrompt,
       userPrompt = usrPrompt,
       maxTokens = 2048,
@@ -164,9 +192,9 @@ class DeepSeekClient(
       add("user" to userMessage.trim())
     }
     return executeMessagesRequest(
-      baseUrl = baseUrl,
+      baseUrl = getEffectiveBaseUrl(baseUrl),
       apiKey = apiKey,
-      model = model.ifBlank { DEFAULT_MODEL },
+      model = getEffectiveModel(model),
       messages = messages,
       maxTokens = 2048,
       temperature = 0.6,
@@ -286,7 +314,11 @@ class DeepSeekClient(
     const val REASONER_MODEL = "deepseek-reasoner"
 
     private const val PREFS_NAME = "changheng_ai_secrets"
+    private const val MIKU_SHARED_PREFS_NAME = "bilipure_settings"
     private const val KEY_API_KEY = "deepseek_api_key"
+    private const val KEY_BASE_URL = "deepseek_base_url"
+    private const val KEY_MODEL = "deepseek_model"
+    private const val KEY_CUSTOM_MODEL = "deepseek_custom_model"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     private val jsonParser = Json { ignoreUnknownKeys = true; isLenient = true }
 

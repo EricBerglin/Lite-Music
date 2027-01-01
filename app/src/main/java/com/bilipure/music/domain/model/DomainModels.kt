@@ -124,6 +124,12 @@ data class ArtistProfile(
     val level: Int = 0,
     val pendantUrl: String = "",
     val officialType: Int = -1,
+    val topPhotoUrl: String = "",
+    val likesCount: Long = 0L,
+    val followingCount: Long = 0L,
+    val followerCount: Long = 0L,
+    val totalVideoCount: Int = 0,
+    val ipLocation: String = "",
 )
 
 enum class PlayMode(val label: String) {
@@ -598,6 +604,22 @@ data class BiliArticleItem(
     val danmakuCount: Long = 0L,
     val pubActionText: String = "",
     val isSupplementalDynamic: Boolean = false,
+    // Structured metadata for 2F X-style social feed (all optional with safe defaults for old caches)
+    val isSynthesizedTitle: Boolean = false,
+    val isForwardDynamic: Boolean = false,
+    val forwardCommentText: String = "",
+    val origAuthorName: String = "",
+    val origAuthorMid: Long = 0L,
+    val origAuthorAvatar: String = "",
+    val origPublishTimeSec: Long = 0L,
+    val origTitle: String = "",
+    val origBodyText: String = "",
+    val origImageUrls: List<String> = emptyList(),
+    val origVideoBvid: String = "",
+    val origVideoDurationText: String = "",
+    val origUnavailable: Boolean = false,
+    val imageDimensions: List<String> = emptyList(),
+    val isVideoPortrait: Boolean = false,
 ) {
     val isDynamic: Boolean get() = dynamicId.isNotBlank()
     val isAcFunArticle: Boolean get() = commentType == ACFUN_COMMENT_TYPE
@@ -827,6 +849,8 @@ data class BiliVideoQualityOption(
     val isMuxedDurl: Boolean = false,
     val isHls: Boolean = false,
     val referer: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
 )
 
 data class BiliVideoPlayResult(
@@ -1059,6 +1083,8 @@ data class BiliUserProfileMeta(
     val sign: String = "",
     val followerCount: Long = 0L,
     val followingCount: Long = 0L,
+    val topPhotoUrl: String = "",
+    val likesCount: Long = 0L,
 )
 
 data class BiliWatchHistoryItem(

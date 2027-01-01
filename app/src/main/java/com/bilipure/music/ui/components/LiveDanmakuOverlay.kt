@@ -2,6 +2,7 @@ package com.bilipure.music.ui.components
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.SystemClock
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
@@ -26,6 +27,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.isActive
 import java.util.concurrent.ConcurrentLinkedQueue
 
+private class QueuedLiveDanmaku(
+    val message: LiveDanmakuMessage,
+    val enqueuedMonoMs: Long,
+)
+
 private class LiveActiveDanmakuSlot(
     val text: String,
     val colorRgb: Int,
@@ -37,7 +43,7 @@ private class LiveActiveDanmakuSlot(
 
 /**
  * Decoupled real-time Live Danmaku Overlay:
- * - Uses an arrival-time queue (NEVER relies on VOD media timestamps!).
+ * - Uses an arrival-time queue with monotonic [SystemClock.elapsedRealtime] (NEVER relies on VOD timestamps or wall clock!).
  * - Incoming WebSocket danmaku are queued into a lock-free [ConcurrentLinkedQueue] without triggering
  *   Compose recomposition of the surrounding player tree!
  * - Renders directly onto native Canvas with pre-allocated Paints, lane collision avoidance,
@@ -51,17 +57,23 @@ fun LiveDanmakuOverlay(
     config: LiveDanmakuConfig,
     isLandscape: Boolean,
     modifier: Modifier = Modifier,
+    onMessageReceived: (() -> Unit)? = null,
+    onMessageRendered: (() -> Unit)? = null,
+    onMessageFiltered: (() -> Unit)? = null,
 ) {
     if (!config.enabled) return
 
     val density = LocalDensity.current
-    val pendingQueue = remember(roomKey) { ConcurrentLinkedQueue<LiveDanmakuMessage>() }
+    val pendingQueue = remember(roomKey) { ConcurrentLinkedQueue<QueuedLiveDanmaku>() }
     val activeSlots = remember(roomKey) { ArrayList<LiveActiveDanmakuSlot>(48) }
     val recentDedupMap = remember(roomKey) { HashMap<String, Long>(64) }
     var frameTick by remember(roomKey) { mutableLongStateOf(0L) }
 
     val latestConfig by rememberUpdatedState(config)
     val latestPlaying by rememberUpdatedState(isPlaying)
+    val latestOnReceived by rememberUpdatedState(onMessageReceived)
+    val latestOnRendered by rememberUpdatedState(onMessageRendered)
+    val latestOnFiltered by rememberUpdatedState(onMessageFiltered)
 
     // Collect incoming real-time danmaku into lock-free queue (zero player recomposition!)
     LaunchedEffect(roomKey, messageFlow) {
@@ -70,11 +82,13 @@ fun LiveDanmakuOverlay(
         recentDedupMap.clear()
         messageFlow.collect { msg ->
             if (msg.kind == LiveDanmakuKind.CHAT && msg.text.isNotBlank()) {
+                latestOnReceived?.invoke()
                 // Shed oldest queued messages under extreme bursts so memory stays flat
                 while (pendingQueue.size >= 80) {
                     pendingQueue.poll()
+                    latestOnFiltered?.invoke()
                 }
-                pendingQueue.offer(msg)
+                pendingQueue.offer(QueuedLiveDanmaku(msg, SystemClock.elapsedRealtime()))
             }
         }
     }
@@ -120,7 +134,7 @@ fun LiveDanmakuOverlay(
         if (canvasW <= 2f || canvasH <= 2f) return@Canvas
 
         val cfg = latestConfig
-        val nowMs = System.currentTimeMillis()
+        val nowMs = SystemClock.elapsedRealtime()
 
         val fontSizePx = with(density) { (baseSp * cfg.fontScale).sp.toPx() }.coerceIn(18f, 90f)
         fillPaint.textSize = fontSizePx
@@ -147,18 +161,26 @@ fun LiveDanmakuOverlay(
         if (latestPlaying) {
             var spawned = 0
             while (spawned < 6 && activeSlots.size < cfg.maxActiveCount) {
-                val msg = pendingQueue.poll() ?: break
-                // Drop stale queued bursts older than 2.5s
-                if (nowMs - msg.receivedAtMs > 2_500L) continue
+                val queued = pendingQueue.poll() ?: break
+                val msg = queued.message
+                // Drop stale queued bursts older than 2.8s on monotonic clock
+                if (nowMs - queued.enqueuedMonoMs > 2_800L) {
+                    latestOnFiltered?.invoke()
+                    continue
+                }
                 // Keyword block check
                 if (cfg.blockedKeywords.any { kw -> kw.isNotBlank() && msg.text.contains(kw, ignoreCase = true) }) {
+                    latestOnFiltered?.invoke()
                     continue
                 }
                 // Short-window duplicate filter (2.2s)
                 if (cfg.dedupEnabled) {
                     val norm = msg.text.trim().lowercase()
                     val lastSeen = recentDedupMap[norm]
-                    if (lastSeen != null && nowMs - lastSeen < 2_200L) continue
+                    if (lastSeen != null && nowMs - lastSeen < 2_200L) {
+                        latestOnFiltered?.invoke()
+                        continue
+                    }
                     recentDedupMap[norm] = nowMs
                     if (recentDedupMap.size > 120) {
                         recentDedupMap.entries.removeIf { nowMs - it.value > 5_000L }
@@ -193,7 +215,10 @@ fun LiveDanmakuOverlay(
                         textWidthPx = textW,
                         durationMs = duration,
                     )
+                    latestOnRendered?.invoke()
                     spawned++
+                } else {
+                    latestOnFiltered?.invoke()
                 }
             }
         }

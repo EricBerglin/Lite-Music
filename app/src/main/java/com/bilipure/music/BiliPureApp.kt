@@ -10,6 +10,7 @@ import com.bilipure.music.core.ai.DeepSeekClient
 import com.bilipure.music.core.ai.ExternalMusicAuthService
 import com.bilipure.music.core.ai.ExternalPlaylistImporter
 import com.bilipure.music.core.ai.PlaylistMatchStore
+import com.bilipure.music.core.feed.BiliCreatorPool
 import com.bilipure.music.core.feed.FeedAggregator
 import com.bilipure.music.core.feed.FeedPlatform
 import com.bilipure.music.core.feed.FeedSourceHealthManager
@@ -74,6 +75,7 @@ import com.bilipure.music.core.network.BiliPassportService
 import com.bilipure.music.core.network.NetworkMonitor
 import com.bilipure.music.core.recommend.RecommendationEngine
 import com.bilipure.music.core.recommend.SqliteRecommendationStore
+import com.bilipure.music.core.recommendation.RecommendationProfileStore
 import com.bilipure.music.core.storage.AppPreferences
 import com.bilipure.music.core.storage.BiliPureDatabase
 import com.bilipure.music.core.storage.LibraryRepository
@@ -83,6 +85,8 @@ import com.bilipure.music.player.OfflineCacheManager
 import com.bilipure.music.player.PlayerController
 import com.bilipure.music.player.StreamCacheManager
 import com.bilipure.music.roam.RoamEngine
+import com.bilipure.music.ui.screens.MikuSession
+import com.bilipure.music.ui.screens.toCloudTrack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -251,6 +255,36 @@ class BiliPureApp : Application(), ImageLoaderFactory {
     val browserManager: com.bilipure.music.core.browser.BrowserManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         com.bilipure.music.core.browser.BrowserManager(this, deepSeekClient)
     }
+    val biliMessageService: com.bilipure.music.core.message.BiliMessageService by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.message.BiliMessageService(httpClient)
+    }
+    val biliMessageController: com.bilipure.music.core.message.BiliMessageCenterController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.message.BiliMessageCenterController(
+            dataSource = biliMessageService,
+            isLoggedInProvider = { cookieJar.isLoggedIn() },
+            ownerMidProvider = { cookieJar.dedeUserId() },
+        )
+    }
+    val followedLiveRailController: com.bilipure.music.core.live.FollowedLiveRailController by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.bilipure.music.core.live.FollowedLiveRailController(
+            repositoriesProvider = {
+                linkedMapOf(
+                    com.bilipure.music.core.live.LivePlatform.BILIBILI to liveRepository,
+                    com.bilipure.music.core.live.LivePlatform.HUYA to huyaLiveRepository,
+                    com.bilipure.music.core.live.LivePlatform.DOUYU to douyuLiveRepository,
+                    com.bilipure.music.core.live.LivePlatform.ACFUN to acFunLiveRepository,
+                    com.bilipure.music.core.live.LivePlatform.YOUTUBE to youTubeLiveRepository,
+                    com.bilipure.music.core.live.LivePlatform.TWITCH to twitchLiveRepository,
+                )
+            },
+            isBiliLoggedInProvider = { cookieJar.isLoggedIn() },
+            biliOwnerMidProvider = { cookieJar.dedeUserId() },
+            isInternationalAvailableProvider = { com.bilipure.music.core.network.NetworkRegionDetector.isInternationalAvailable.value },
+            twitchAuthManagerProvider = { twitchAuthManager },
+            pinnedKeysProvider = { preferences.pinnedLiveCapsuleKeys.value },
+            onTogglePinKey = { key -> preferences.togglePinnedLiveCapsule(key) },
+        )
+    }
     lateinit var recommendationEngine: RecommendationEngine
         private set
     lateinit var aiMusicService: BiliAiMusicService
@@ -302,7 +336,15 @@ class BiliPureApp : Application(), ImageLoaderFactory {
         biliApi = BiliApiService(httpClient)
         passportService = BiliPassportService(httpClient)
         database = BiliPureDatabase(this)
+        BiliCreatorPool.ensureInitialized(this)
+        com.bilipure.music.core.posts.TopicDiscoveryPool.ensureInitialized(this)
         libraryRepository = LibraryRepository(database)
+        RecommendationProfileStore.onLocalConfigMutated = { ctx, configJson ->
+            MikuSession.scheduleAlgorithmAutoSync(ctx, configJson)
+        }
+        libraryRepository.onFavoritesMutated = { favs ->
+            MikuSession.scheduleHeartbeatAutoSync(this, favs.mapNotNull { it.toCloudTrack() })
+        }
         lyricsRepository = LyricsRepository(this, httpClient)
         roamEngine = RoamEngine(biliApi, libraryRepository)
         deepSeekClient = DeepSeekClient(preferences)
@@ -593,18 +635,18 @@ class BiliPureApp : Application(), ImageLoaderFactory {
             .okHttpClient { httpClient.imageClient }
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.20)
+                    .maxSizePercent(0.25)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(128L * 1024L * 1024L)
+                    .maxSizeBytes(192L * 1024L * 1024L)
                     .build()
             }
             .allowHardware(true)
             .respectCacheHeaders(false)
-            .crossfade(180)
+            .crossfade(false)
             .build()
     }
 }

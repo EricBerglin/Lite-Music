@@ -198,49 +198,35 @@ fun VideoCommentsSheet(
     initialTab: Int = 0,
 ) {
     val outerPalette = LocalBiliPurePalette.current
-    val palette = if (embeddedInSidePanel || outerPalette.isDark) {
-        remember {
-            com.bilipure.music.ui.theme.BiliPurePalette(
-                id = AppThemeId.DARK,
-                isDark = true,
-                bgCanvas = Color(0xFF060608),
-                bgSurface = Color(0xFF111116),
-                bgElevated = Color(0xFF181820),
-                glassSurface = Color(0xFF14141B),
-                glassBorder = Color(0x2EA855F7),
-                accent = Color(0xFFA855F7),
-                accentSecondary = Color(0xFFC084FC),
-                accentSoft = Color(0x2B8B5CF6),
-                goldSoft = Color(0x38F59E0B),
-                roseChipText = Color(0xFFD8B4FE),
-                onAccent = Color.White,
-                onAccentPill = Color.White,
-                textPrimary = Color(0xFFF5F5F7),
-                textSecondary = Color(0xFFB5B5BD),
-                textMuted = Color(0xFF7D7D8C),
-                divider = Color(0x22A855F7),
-                danger = Color(0xFFFF6B8A),
-                success = Color(0xFF4ADE80),
-                ambientTop = Color(0xFF0A0A0E),
-                ambientBottom = Color(0xFF060608),
-                accentFill = Color(0xFF8B5CF6),
-                onAccentFill = Color.White,
-                brandAccentOverride = Color(0xFFA855F7),
-            )
+    val isSunnyVideo = com.bilipure.music.ui.theme.LocalVideoSunnyMode.current
+    val palette = when {
+        embeddedInSidePanel -> remember(isSunnyVideo) {
+            com.bilipure.music.ui.theme.videoFloorPalette(isSunny = isSunnyVideo)
         }
-    } else {
-        outerPalette
+        outerPalette.isDark -> remember {
+            com.bilipure.music.ui.theme.videoFloorPalette(isSunny = false)
+        }
+        else -> outerPalette
     }
+    val sheetAccent = palette.brandAccent
+    val sheetAccentFill = palette.accentFill
+    val effectiveDeepSeekConfigured = isDeepSeekConfigured || (aiMusicService?.isAiConfigured() == true)
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
 
-    var selectedSheetTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) } // 0 = 评论, 1 = AI 解析
+    var selectedSheetTab by remember(initialTab) { mutableIntStateOf(initialTab.coerceIn(0, 1)) } // 0 = 评论, 1 = AI 分析/总结
+    var aiModeKind by remember { mutableStateOf(com.bilipure.music.core.ai.AiCollectionKind.ANALYSIS) }
     var aiSummaryParagraph by remember { mutableStateOf("") }
     var aiHighlightQuote by remember { mutableStateOf("") }
     var aiCommentPulse by remember { mutableStateOf("") }
+    var aiLongSummaryText by remember { mutableStateOf("") }
     var isAiAnalyzing by remember { mutableStateOf(false) }
+    var isAiSummarizing by remember { mutableStateOf(false) }
     var aiAnalysisDoneForBvid by remember { mutableStateOf("") }
+    var aiSummaryDoneForBvid by remember { mutableStateOf("") }
+    var savedAnalysisRecordId by remember(track.bvid) { mutableStateOf<String?>(null) }
+    var savedSummaryRecordId by remember(track.bvid) { mutableStateOf<String?>(null) }
     var aiFollowUpInput by remember { mutableStateOf("") }
     var isAiFollowUpLoading by remember { mutableStateOf(false) }
     val aiFollowUpMessages = remember { mutableStateListOf<Pair<String, String>>() }
@@ -388,7 +374,7 @@ fun VideoCommentsSheet(
         val resolvedAuthor = videoAuthor.ifBlank { track.artist }
         val resolvedDuration = if (videoDurationSec > 0) videoDurationSec else track.durationSec
 
-        if (!isDeepSeekConfigured) {
+        if (!effectiveDeepSeekConfigured) {
             aiSummaryParagraph = buildString {
                 append("《$resolvedTitle》")
                 if (resolvedAuthor.isNotBlank()) append("由 UP 主「$resolvedAuthor」发布")
@@ -476,6 +462,27 @@ fun VideoCommentsSheet(
                     aiCommentPulse = paras.drop(2).joinToString(" ")
                 }
                 aiAnalysisDoneForBvid = track.bvid
+                val combinedAnalysis = listOf(aiSummaryParagraph, aiHighlightQuote, aiCommentPulse)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n\n")
+                if (combinedAnalysis.isNotBlank()) {
+                    val saved = com.bilipure.music.core.ai.AiCollectionStore.saveOrUpdate(
+                        context = context,
+                        kind = com.bilipure.music.core.ai.AiCollectionKind.ANALYSIS,
+                        sourceId = track.bvid,
+                        title = resolvedTitle,
+                        authorName = resolvedAuthor,
+                        content = combinedAnalysis,
+                        contextBrief = buildString {
+                            if (videoTname.isNotBlank()) append("分区：$videoTname；")
+                            if (videoDesc.isNotBlank()) append("简介：${videoDesc.take(360)}；")
+                            if (commentsBrief.isNotBlank()) append("热评：$commentsBrief")
+                        },
+                        modelLabel = "DeepSeek · 简短分析",
+                        sourceType = "video",
+                    )
+                    savedAnalysisRecordId = saved.id
+                }
             } else {
                 aiSummaryParagraph = "《$resolvedTitle》——暂时无法连接到 AI 服务，已为你精选评论区高赞观点："
                 aiHighlightQuote = ""
@@ -485,10 +492,99 @@ fun VideoCommentsSheet(
         }
     }
 
+    fun runAiVideoLongSummary(force: Boolean = false) {
+        if (aiMusicService == null) return
+        if (!force && aiSummaryDoneForBvid == track.bvid && aiLongSummaryText.isNotBlank()) return
+        val resolvedTitle = videoTitle.ifBlank { track.title }
+        val resolvedAuthor = videoAuthor.ifBlank { track.artist }
+        val resolvedDuration = if (videoDurationSec > 0) videoDurationSec else track.durationSec
+
+        if (!effectiveDeepSeekConfigured) {
+            aiLongSummaryText = "配置 DeepSeek API Key 后，可结合视频字幕、章节、简介与高赞评论生成结构化长篇 AI 总结，并自动存入「设置 → AI 收藏」供随时追问。"
+            aiSummaryDoneForBvid = track.bvid
+            return
+        }
+
+        isAiSummarizing = true
+        val snapComments = comments.sortedByDescending { it.likeCount }.take(8)
+        scope.launch {
+            val ctx = runCatching {
+                api.getVideoAiContext(
+                    video = BiliVideoItem(
+                        bvid = track.bvid,
+                        aid = resolvedAid,
+                        cid = track.cid,
+                        title = resolvedTitle,
+                        authorName = resolvedAuthor,
+                        durationSec = resolvedDuration,
+                        desc = videoDesc,
+                        tname = videoTname,
+                    ),
+                )
+            }.getOrElse {
+                BiliVideoAiContext(
+                    bvid = track.bvid,
+                    title = resolvedTitle,
+                    authorName = resolvedAuthor,
+                    durationSec = resolvedDuration,
+                    desc = videoDesc,
+                    tname = videoTname,
+                )
+            }
+            val commentsBrief = snapComments.mapIndexed { idx, c ->
+                "${idx + 1}. ${c.userName}（${c.likeCount}赞）：${c.message.replace("\n", " ").take(110)}"
+            }.joinToString("\n")
+            val prompt = buildString {
+                appendLine("请为该视频撰写一份【全面详尽的结构化 AI 总结】（约 600~1000 字，逻辑清晰、信息量充足，不要使用 Markdown # 标题符号）：")
+                appendLine("一、核心主旨与背景：概括视频要解决的核心问题、背景脉络与创作者立场。")
+                appendLine("二、详细内容拆解：按逻辑分 3~5 条逐一展开视频中的关键观点、方法步骤、案例或干货细节。")
+                appendLine("三、观众讨论与补充视角：结合高赞评论提炼有价值的补充、争议或共鸣点。")
+                appendLine("四、结论与延伸建议：总结最值得记住的收获或行动建议。")
+                if (commentsBrief.isNotBlank()) {
+                    appendLine("参考高赞评论：")
+                    appendLine(commentsBrief)
+                }
+            }
+            val raw = runCatching {
+                aiMusicService.askAboutVideo(
+                    ctx = ctx,
+                    history = emptyList(),
+                    question = prompt,
+                    isSummaryRequest = true,
+                )
+            }.getOrNull()
+
+            if (!raw.isNullOrBlank()) {
+                val clean = raw.replace("**", "").trim()
+                aiLongSummaryText = clean
+                aiSummaryDoneForBvid = track.bvid
+                val saved = com.bilipure.music.core.ai.AiCollectionStore.saveOrUpdate(
+                    context = context,
+                    kind = com.bilipure.music.core.ai.AiCollectionKind.SUMMARY,
+                    sourceId = track.bvid,
+                    title = resolvedTitle,
+                    authorName = resolvedAuthor,
+                    content = clean,
+                    contextBrief = buildString {
+                        if (videoTname.isNotBlank()) append("分区：$videoTname；")
+                        if (videoDesc.isNotBlank()) append("简介：${videoDesc.take(400)}；")
+                        if (ctx.subtitles.isNotEmpty()) append("字幕：${ctx.subtitles.take(12).joinToString(" ") { it.content }.take(600)}")
+                    },
+                    modelLabel = "DeepSeek · 深度总结",
+                    sourceType = "video",
+                )
+                savedSummaryRecordId = saved.id
+            } else {
+                aiLongSummaryText = "暂时无法连接到 DeepSeek 生成长篇总结，请检查网络或 API Key 后点击「重新生成」。"
+            }
+            isAiSummarizing = false
+        }
+    }
+
     fun sendAiFollowUp() {
         val q = aiFollowUpInput.trim()
         if (q.isBlank() || isAiFollowUpLoading || aiMusicService == null) return
-        if (!isDeepSeekConfigured) {
+        if (!effectiveDeepSeekConfigured) {
             onOpenDeepSeekConfig?.invoke()
             Toast.makeText(context, "请先配置 DeepSeek API Key", Toast.LENGTH_SHORT).show()
             return
@@ -498,6 +594,26 @@ fun VideoCommentsSheet(
         val resolvedTitle = videoTitle.ifBlank { track.title }
         val resolvedAuthor = videoAuthor.ifBlank { track.artist }
         val resolvedDuration = if (videoDurationSec > 0) videoDurationSec else track.durationSec
+        val activeBaseContent = if (aiModeKind == com.bilipure.music.core.ai.AiCollectionKind.SUMMARY) {
+            aiLongSummaryText
+        } else {
+            listOf(aiSummaryParagraph, aiHighlightQuote, aiCommentPulse).filter { it.isNotBlank() }.joinToString("\n")
+        }
+        val activeRecordId = if (aiModeKind == com.bilipure.music.core.ai.AiCollectionKind.SUMMARY) {
+            savedSummaryRecordId ?: savedAnalysisRecordId
+        } else {
+            savedAnalysisRecordId ?: savedSummaryRecordId
+        }
+        val priorHistory = buildList {
+            var seq = 1L
+            if (activeBaseContent.isNotBlank()) {
+                add(VideoAiChatMessage(id = seq++, isUser = false, text = activeBaseContent))
+            }
+            aiFollowUpMessages.forEach { (prevQ, prevA) ->
+                add(VideoAiChatMessage(id = seq++, isUser = true, text = prevQ))
+                add(VideoAiChatMessage(id = seq++, isUser = false, text = prevA))
+            }
+        }
         scope.launch {
             val ctx = BiliVideoAiContext(
                 bvid = track.bvid,
@@ -510,23 +626,40 @@ fun VideoCommentsSheet(
             val reply = runCatching {
                 aiMusicService.askAboutVideo(
                     ctx = ctx,
-                    history = emptyList(),
+                    history = priorHistory,
                     question = q,
                     isSummaryRequest = false,
                 )
             }.getOrElse { err -> err.message ?: "AI 暂时无法回答，请稍后再试" }
-            aiFollowUpMessages.add(q to reply.replace("**", "").trim())
+            val cleanReply = reply.replace("**", "").trim()
+            aiFollowUpMessages.add(q to cleanReply)
+            if (activeRecordId != null) {
+                com.bilipure.music.core.ai.AiCollectionStore.appendFollowUpTurn(
+                    context = context,
+                    recordId = activeRecordId,
+                    userQuestion = q,
+                    assistantReply = cleanReply,
+                )
+            }
             isAiFollowUpLoading = false
         }
     }
 
-    LaunchedEffect(selectedSheetTab, track.bvid, comments.size) {
-        if (selectedSheetTab == 1 && aiMusicService != null && aiAnalysisDoneForBvid != track.bvid && !isAiAnalyzing) {
-            runAiVideoAnalysis(force = false)
+    LaunchedEffect(selectedSheetTab, aiModeKind, track.bvid, comments.size) {
+        if (selectedSheetTab == 1 && aiMusicService != null) {
+            if (aiModeKind == com.bilipure.music.core.ai.AiCollectionKind.ANALYSIS &&
+                aiAnalysisDoneForBvid != track.bvid && !isAiAnalyzing
+            ) {
+                runAiVideoAnalysis(force = false)
+            } else if (aiModeKind == com.bilipure.music.core.ai.AiCollectionKind.SUMMARY &&
+                aiSummaryDoneForBvid != track.bvid && !isAiSummarizing
+            ) {
+                runAiVideoLongSummary(force = false)
+            }
         }
     }
 
-    val sheetBg = if (embeddedInSidePanel) Color(0xFF111116) else if (palette.isDark) palette.bgSurface else Color.White
+    val sheetBg = if (palette.isDark) palette.bgSurface else Color(0xFFF6FAFF)
 
     @Composable
     fun CommentsPanelBody(modifier: Modifier = Modifier) {
@@ -594,7 +727,7 @@ fun VideoCommentsSheet(
                                 .width(if (commentsSelected) 40.dp else 0.dp)
                                 .height(2.6.dp)
                                 .clip(RoundedCornerShape(50))
-                                .background(if (commentsSelected) Color(0xFF8B5CF6) else Color.Transparent),
+                                .background(if (commentsSelected) sheetAccentFill else Color.Transparent),
                         )
                     }
 
@@ -619,11 +752,11 @@ fun VideoCommentsSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.AutoAwesome,
                                     contentDescription = null,
-                                    tint = if (aiSelected) Color(0xFFA855F7) else Color(0xCC8B5CF6),
+                                    tint = if (aiSelected) sheetAccent else sheetAccentFill.copy(alpha = 0.8f),
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Text(
-                                    text = "AI 解析",
+                                    text = "AI 分析·总结",
                                     fontSize = 15.sp,
                                     fontWeight = if (aiSelected) FontWeight.Bold else FontWeight.Medium,
                                     color = if (aiSelected) palette.textPrimary else palette.textMuted,
@@ -635,7 +768,7 @@ fun VideoCommentsSheet(
                                     .width(if (aiSelected) 46.dp else 0.dp)
                                     .height(2.6.dp)
                                     .clip(RoundedCornerShape(50))
-                                    .background(if (aiSelected) Color(0xFF8B5CF6) else Color.Transparent),
+                                    .background(if (aiSelected) sheetAccentFill else Color.Transparent),
                             )
                         }
                     }
@@ -649,8 +782,8 @@ fun VideoCommentsSheet(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(50))
-                                .background(Color(0xFF1A1A22))
-                                .border(0.6.dp, Color(0x22FFFFFF), RoundedCornerShape(50))
+                                .background(palette.bgElevated)
+                                .border(0.6.dp, palette.divider, RoundedCornerShape(50))
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     sortMode = if (sortMode == CommentSortMode.HOT) CommentSortMode.LATEST else CommentSortMode.HOT
@@ -679,7 +812,11 @@ fun VideoCommentsSheet(
                                 .background(palette.bgElevated)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    runAiVideoAnalysis(force = true)
+                                    if (aiModeKind == com.bilipure.music.core.ai.AiCollectionKind.SUMMARY) {
+                                        runAiVideoLongSummary(force = true)
+                                    } else {
+                                        runAiVideoAnalysis(force = true)
+                                    }
                                 }
                                 .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -687,12 +824,12 @@ fun VideoCommentsSheet(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "重新解析",
-                                tint = Color(0xFFA855F7),
+                                contentDescription = "重新生成",
+                                tint = sheetAccent,
                                 modifier = Modifier.size(14.dp),
                             )
                             Text(
-                                text = "重新解析",
+                                text = if (aiModeKind == com.bilipure.music.core.ai.AiCollectionKind.SUMMARY) "重新总结" else "重新分析",
                                 fontSize = 11.5.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = palette.textSecondary,
@@ -705,7 +842,7 @@ fun VideoCommentsSheet(
                             modifier = Modifier
                                 .size(30.dp)
                                 .clip(CircleShape)
-                                .background(Color(0x26FFFFFF))
+                                .background(if (palette.isDark) Color(0x26FFFFFF) else palette.bgElevated)
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     onDismiss()
@@ -715,7 +852,7 @@ fun VideoCommentsSheet(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "关闭",
-                                tint = Color.White,
+                                tint = palette.textPrimary,
                                 modifier = Modifier.size(17.dp),
                             )
                         }
@@ -763,7 +900,85 @@ fun VideoCommentsSheet(
                         .padding(horizontal = 18.dp, vertical = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    if (isAiAnalyzing) {
+                    // Segmented Switcher: 「AI 分析（简短）」 vs 「AI 总结（长篇）」 (separated & auto-saved to Settings -> AI 收藏)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(palette.bgElevated)
+                            .border(0.6.dp, palette.divider, RoundedCornerShape(12.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(
+                            com.bilipure.music.core.ai.AiCollectionKind.ANALYSIS to "AI 分析（简短）",
+                            com.bilipure.music.core.ai.AiCollectionKind.SUMMARY to "AI 总结（长篇）",
+                        ).forEach { (kind, label) ->
+                            val isSel = aiModeKind == kind
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (isSel) sheetAccent.copy(alpha = if (palette.isDark) 0.24f else 0.14f) else Color.Transparent)
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        aiModeKind = kind
+                                    }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontSize = 12.5.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (isSel) sheetAccent else palette.textSecondary,
+                                )
+                            }
+                        }
+                    }
+
+                    val activeSaved = if (aiModeKind == com.bilipure.music.core.ai.AiCollectionKind.SUMMARY) {
+                        savedSummaryRecordId != null
+                    } else {
+                        savedAnalysisRecordId != null
+                    }
+                    if (activeSaved) {
+                        Text(
+                            text = "✓ 已自动存入「设置 → AI 收藏 · ${aiModeKind.labelZh}」，可随时继续与 DeepSeek 对话",
+                            fontSize = 11.5.sp,
+                            color = sheetAccent.copy(alpha = 0.90f),
+                        )
+                    }
+
+                    if (aiModeKind == com.bilipure.music.core.ai.AiCollectionKind.SUMMARY) {
+                        if (isAiSummarizing) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 36.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    WhiteCardRefreshLoader(badgeSize = 38.dp, iconSize = 20.dp, tint = sheetAccent)
+                                    Text(
+                                        text = "DeepSeek 正在撰写结构化长篇 AI 总结…",
+                                        fontSize = 12.5.sp,
+                                        color = palette.textSecondary,
+                                    )
+                                }
+                            }
+                        } else if (aiLongSummaryText.isNotBlank()) {
+                            Text(
+                                text = aiLongSummaryText,
+                                fontSize = 14.5.sp,
+                                lineHeight = 23.5.sp,
+                                color = palette.textPrimary,
+                            )
+                        }
+                    } else if (isAiAnalyzing) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -774,7 +989,7 @@ fun VideoCommentsSheet(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
-                                WhiteCardRefreshLoader(badgeSize = 38.dp, iconSize = 20.dp, tint = Color(0xFFA855F7))
+                                WhiteCardRefreshLoader(badgeSize = 38.dp, iconSize = 20.dp, tint = sheetAccent)
                                 Text(
                                     text = "AI 正在解析视频内容与高赞评论…",
                                     fontSize = 12.5.sp,
@@ -804,7 +1019,7 @@ fun VideoCommentsSheet(
                                         .width(2.5.dp)
                                         .height(54.dp)
                                         .clip(RoundedCornerShape(50))
-                                        .background(Color(0xFFA855F7)),
+                                        .background(sheetAccent),
                                 )
                                 Text(
                                     text = aiHighlightQuote,
@@ -879,7 +1094,7 @@ fun VideoCommentsSheet(
                                                 Text(
                                                     text = "赞 ${Formatters.formatPlayCount(hot.likeCount)}",
                                                     fontSize = 10.5.sp,
-                                                    color = Color(0xFFA855F7),
+                                                    color = sheetAccent,
                                                     fontWeight = FontWeight.SemiBold,
                                                     maxLines = 1,
                                                     softWrap = false,
@@ -891,11 +1106,11 @@ fun VideoCommentsSheet(
                             }
                         }
 
-                        if (!isDeepSeekConfigured && onOpenDeepSeekConfig != null) {
+                        if (!effectiveDeepSeekConfigured && onOpenDeepSeekConfig != null) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .background(Color(0xFF8B5CF6))
+                                    .background(sheetAccentFill)
                                     .clickable { onOpenDeepSeekConfig() }
                                     .padding(horizontal = 14.dp, vertical = 7.dp),
                             ) {
@@ -922,7 +1137,7 @@ fun VideoCommentsSheet(
                                     text = "问：$q",
                                     fontSize = 12.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFC084FC),
+                                    color = palette.accentSecondary,
                                 )
                                 Text(
                                     text = a,
@@ -937,7 +1152,7 @@ fun VideoCommentsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                WhiteCardRefreshLoader(badgeSize = 24.dp, iconSize = 13.dp, tint = Color(0xFFA855F7))
+                                WhiteCardRefreshLoader(badgeSize = 24.dp, iconSize = 13.dp, tint = sheetAccent)
                                 Text("AI 思考中…", fontSize = 12.sp, color = palette.textMuted)
                             }
                         }
@@ -962,7 +1177,7 @@ fun VideoCommentsSheet(
                             .height(40.dp)
                             .clip(RoundedCornerShape(50))
                             .background(palette.bgElevated)
-                            .border(0.8.dp, Color(0x3DA855F7), RoundedCornerShape(50))
+                            .border(0.8.dp, sheetAccent.copy(alpha = 0.28f), RoundedCornerShape(50))
                             .padding(horizontal = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -970,7 +1185,7 @@ fun VideoCommentsSheet(
                         Icon(
                             imageVector = Icons.Rounded.AutoAwesome,
                             contentDescription = null,
-                            tint = Color(0xFFA855F7),
+                            tint = sheetAccent,
                             modifier = Modifier.size(17.dp),
                         )
                         BasicTextField(
@@ -981,7 +1196,7 @@ fun VideoCommentsSheet(
                                 color = palette.textPrimary,
                                 fontSize = 13.sp,
                             ),
-                            cursorBrush = SolidColor(Color(0xFFA855F7)),
+                            cursorBrush = SolidColor(sheetAccent),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(onSend = { sendAiFollowUp() }),
                             decorationBox = { inner ->
@@ -1005,7 +1220,7 @@ fun VideoCommentsSheet(
                         modifier = Modifier
                             .size(38.dp)
                             .clip(CircleShape)
-                            .background(if (aiFollowUpInput.isNotBlank()) Color(0xFF8B5CF6) else palette.bgElevated)
+                            .background(if (aiFollowUpInput.isNotBlank()) sheetAccentFill else palette.bgElevated)
                             .clickable(enabled = aiFollowUpInput.isNotBlank() && !isAiFollowUpLoading) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 sendAiFollowUp()
@@ -1111,10 +1326,6 @@ fun VideoCommentsSheet(
                                 },
                                 onCollapseReplies = { expandedSubs.remove(comment.rpid) },
                             )
-                            HorizontalDivider(
-                                color = if (palette.isDark) palette.divider.copy(alpha = 0.5f) else Color(0xFFF2F4F7),
-                                thickness = 0.7.dp,
-                            )
                         }
 
                         if (hasMore) {
@@ -1182,8 +1393,8 @@ fun VideoCommentsSheet(
                         .weight(1f)
                         .height(40.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(Color(0xFF1A1A22))
-                        .border(0.7.dp, Color(0x26FFFFFF), RoundedCornerShape(50))
+                        .background(palette.bgElevated)
+                        .border(0.7.dp, palette.divider, RoundedCornerShape(50))
                         .clickable {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             replyTarget = null
@@ -1208,13 +1419,13 @@ fun VideoCommentsSheet(
                         Icon(
                             imageVector = Icons.Outlined.SentimentSatisfied,
                             contentDescription = "表情",
-                            tint = Color(0xFFB5B5BD),
+                            tint = palette.textSecondary,
                             modifier = Modifier.size(19.dp),
                         )
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.Send,
                             contentDescription = "发送",
-                            tint = Color(0xFF8B5CF6),
+                            tint = sheetAccentFill,
                             modifier = Modifier.size(18.dp),
                         )
                     }
@@ -1559,7 +1770,7 @@ fun BiliLevelBadge(
                 Color(0x8CFFEB3B),
                 Color(0x844ADE80),
                 Color(0x8C38BDF8),
-                Color(0x8CA855F7),
+                Color(0x8CFF5C93),
                 Color.Transparent,
             )
             // LV5: 金色透明流光
@@ -1609,7 +1820,7 @@ fun BiliLevelBadge(
                 Color(0xAAFF4D8D),
                 Color(0xAAFFEB3B),
                 Color(0xAA38BDF8),
-                Color(0xAAA855F7),
+                Color(0xAAFF5C93),
                 Color(0xAAFF4D8D),
             )
             clamped == 5 -> listOf(
@@ -2279,40 +2490,14 @@ internal fun CommentCard(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         if (comment.userLevel > 0) {
-                            if (palette.isDark) {
-                                val isLv6 = comment.userLevel >= 6
-                                Box(
-                                    modifier = Modifier
-                                        .height(16.dp)
-                                        .clip(RoundedCornerShape(50))
-                                        .background(if (isLv6) Color(0x2B8B5CF6) else Color(0xFF23232D))
-                                        .padding(horizontal = 6.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "LV${comment.userLevel}",
-                                        style = TextStyle(
-                                            fontFamily = FontFamily.SansSerif,
-                                            fontSize = 9.sp,
-                                            lineHeight = 9.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isLv6) Color(0xFFC084FC) else Color(0xFFB5B5BD),
-                                            platformStyle = PlatformTextStyle(includeFontPadding = false),
-                                        ),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                    )
-                                }
-                            } else {
-                                BiliLevelBadge(level = comment.userLevel)
-                            }
+                            BiliLevelBadge(level = comment.userLevel)
                         }
                         if (comment.isUpAuthor) {
                             Box(
                                 modifier = Modifier
                                     .height(16.dp)
                                     .clip(RoundedCornerShape(50))
-                                    .background(if (palette.isDark) Color(0xFF8B5CF6) else palette.accentFill)
+                                    .background(if (palette.isDark) Color(0xFFE84A85) else palette.accentFill)
                                     .padding(horizontal = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {

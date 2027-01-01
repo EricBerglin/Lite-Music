@@ -168,12 +168,29 @@ data class LiveDanmakuHost(
 )
 
 @Serializable
+data class HuyaDanmakuSessionInfo(
+    val inputRoomId: String,
+    val profileRoomId: String = "",
+    val presenterUid: Long = 0L,
+    val ayyuid: Long = 0L,
+    val topChannelId: Long = 0L,
+    val subChannelId: Long = 0L,
+    val identitySource: String = "profileRoom",
+) {
+    val effectiveAyyuid: Long get() = ayyuid.takeIf { it > 0L } ?: presenterUid
+    val effectiveTopSid: Long get() = topChannelId.takeIf { it > 0L } ?: presenterUid
+    val effectiveSubSid: Long get() = subChannelId.takeIf { it > 0L } ?: effectiveTopSid
+    val isComplete: Boolean get() = effectiveAyyuid > 0L && effectiveTopSid > 0L && effectiveSubSid > 0L
+}
+
+@Serializable
 data class LiveDanmakuAuth(
     val realRoomId: Long,
     val uid: Long = 0L,
     val token: String = "",
     val buvid: String = "",
     val hosts: List<LiveDanmakuHost> = emptyList(),
+    val huyaSession: HuyaDanmakuSessionInfo? = null,
 )
 
 @Serializable

@@ -32,15 +32,18 @@ fun <T> LazyListExposureTracker(
     onGenuineExposure: (T) -> Unit,
     onDwell3s: (T) -> Unit = {},
     onFastSwipe: (T) -> Unit = {},
+    onDwell8s: (T) -> Unit = {},
 ) {
     val latestItems by rememberUpdatedState(items)
     val latestExposure by rememberUpdatedState(onGenuineExposure)
     val latestDwell by rememberUpdatedState(onDwell3s)
+    val latestDwell8 by rememberUpdatedState(onDwell8s)
     val latestFastSwipe by rememberUpdatedState(onFastSwipe)
 
     val activeTimers = remember { HashMap<Any, Pair<Long, Job>>() }
     val exposedKeys = remember { HashSet<Any>() }
     val dwelledKeys = remember { HashSet<Any>() }
+    val dwelled8Keys = remember { HashSet<Any>() }
 
     DisposableEffect(enabled) {
         onDispose {
@@ -105,6 +108,11 @@ fun <T> LazyListExposureTracker(
                             if (remaining > 0L) delay(remaining)
                             dwelledKeys += k
                             latestDwell(targetItem)
+                        }
+                        if (k !in dwelled8Keys) {
+                            delay(5_000L)
+                            dwelled8Keys += k
+                            latestDwell8(targetItem)
                         }
                     }
                     activeTimers[k] = now to job

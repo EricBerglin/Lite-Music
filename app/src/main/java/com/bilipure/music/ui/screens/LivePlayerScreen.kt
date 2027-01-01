@@ -147,6 +147,9 @@ import com.bilipure.music.core.live.LiveRoom
 import com.bilipure.music.core.live.LiveRoomDetail
 import com.bilipure.music.core.live.LiveRoomStatus
 import com.bilipure.music.core.live.LiveStreamLine
+import com.bilipure.music.core.live.huya.HuyaDanmakuDiagnostics
+import com.bilipure.music.core.live.huya.HuyaDanmakuStage
+import com.bilipure.music.core.live.huya.HuyaLiveDanmakuClient
 import com.bilipure.music.core.network.BiliHttpClient
 import com.bilipure.music.core.storage.AppPreferences
 import com.bilipure.music.domain.model.VideoAspectMode
@@ -183,7 +186,7 @@ private fun platformVisualSpecOf(platform: LivePlatform): LivePlatformVisualSpec
     LivePlatform.BILIBILI -> LivePlatformVisualSpec(
         badgeLabel = "哔哩哔哩",
         accentColor = Color(0xFFEC4899),
-        followBrush = Brush.horizontalGradient(listOf(Color(0xFFEC4899), Color(0xFFC084FC))),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFFEC4899), Color(0xFFFF85AF))),
         noticePrefix = "系统提示：",
         noticeBody = "欢迎来到 MikuMiku 哔哩哔哩直播间！已接入实时弹幕，请文明发言。",
         supportsRealtimeDanmaku = true,
@@ -191,15 +194,15 @@ private fun platformVisualSpecOf(platform: LivePlatform): LivePlatformVisualSpec
     LivePlatform.HUYA -> LivePlatformVisualSpec(
         badgeLabel = "虎牙",
         accentColor = Color(0xFFF59E0B),
-        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFFD63373), Color(0xFFE84A85))),
         noticePrefix = "直播间公告：",
-        noticeBody = "欢迎来到 MikuMiku 虎牙高清转播间，请文明观赛。（虎牙二进制弹幕协议待接入）",
-        supportsRealtimeDanmaku = false,
+        noticeBody = "欢迎来到 MikuMiku 虎牙高清转播间！已接入实时弹幕，请文明观赛。",
+        supportsRealtimeDanmaku = true,
     )
     LivePlatform.DOUYU -> LivePlatformVisualSpec(
         badgeLabel = "斗鱼",
         accentColor = Color(0xFFFF5D23),
-        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFFD63373), Color(0xFFE84A85))),
         noticePrefix = "系统提示：",
         noticeBody = "欢迎来到 MikuMiku 斗鱼直播间！已接入实时弹幕，请文明发言。",
         supportsRealtimeDanmaku = true,
@@ -207,15 +210,15 @@ private fun platformVisualSpecOf(platform: LivePlatform): LivePlatformVisualSpec
     LivePlatform.ACFUN -> LivePlatformVisualSpec(
         badgeLabel = "AcFun",
         accentColor = Color(0xFFFD4C5D),
-        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFFD63373), Color(0xFFE84A85))),
         noticePrefix = "系统提示：",
-        noticeBody = "欢迎来到 MikuMiku AcFun 直播间！（A站 Protobuf 弹幕协议待接入）",
-        supportsRealtimeDanmaku = false,
+        noticeBody = "欢迎来到 MikuMiku AcFun 直播间！已接入实时弹幕，共同守护二次元净土。",
+        supportsRealtimeDanmaku = true,
     )
     LivePlatform.YOUTUBE -> LivePlatformVisualSpec(
         badgeLabel = "YouTube",
         accentColor = Color(0xFFFF2D20),
-        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFFD63373), Color(0xFFE84A85))),
         noticePrefix = "系统提示：",
         noticeBody = "欢迎来到 MikuMiku YouTube 直播间。",
         supportsRealtimeDanmaku = false,
@@ -223,15 +226,15 @@ private fun platformVisualSpecOf(platform: LivePlatform): LivePlatformVisualSpec
     LivePlatform.TWITCH -> LivePlatformVisualSpec(
         badgeLabel = "Twitch",
         accentColor = Color(0xFF9146FF),
-        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFFD63373), Color(0xFFE84A85))),
         noticePrefix = "系统提示：",
         noticeBody = "欢迎来到 MikuMiku Twitch 直播间。",
         supportsRealtimeDanmaku = true,
     )
     else -> LivePlatformVisualSpec(
         badgeLabel = platform.displayName,
-        accentColor = Color(0xFFA855F7),
-        followBrush = Brush.horizontalGradient(listOf(Color(0xFF7C3AED), Color(0xFF8B5CF6))),
+        accentColor = Color(0xFFFF5C93),
+        followBrush = Brush.horizontalGradient(listOf(Color(0xFFD63373), Color(0xFFE84A85))),
         noticePrefix = "系统提示：",
         noticeBody = "欢迎来到 MikuMiku 直播间。",
         supportsRealtimeDanmaku = false,
@@ -334,22 +337,23 @@ fun LivePlayerScreen(
     var chatInputText by remember(initialRoom.roomId) { mutableStateOf("") }
 
     val platformSpec = remember(roomDetail.platform) { platformVisualSpecOf(roomDetail.platform) }
-    val studioBg = Color(0xFF060608)
-    val studioSurface = Color(0xFF111116)
-    val studioPillBg = Color(0xFF1A1A22)
-    val studioPurple = Color(0xFF8B5CF6)
-    val studioPurpleLight = Color(0xFFA855F7)
-    val studioTextPrimary = Color(0xFFF5F5F7)
-    val studioTextSecondary = Color(0xFFA8A8B3)
-    val studioTextMuted = Color(0xFF7B7B86)
-    val studioDivider = Color(0x1CFFFFFF)
+    val isSunny = com.bilipure.music.ui.theme.LocalVideoSunnyMode.current
+    val studioBg = if (isSunny) Color(0xFFF5FAFF) else Color(0xFF060608)
+    val studioSurface = if (isSunny) Color(0xFFFFFFFF) else Color(0xFF111116)
+    val studioPillBg = if (isSunny) Color(0xFFEAF3FE) else Color(0xFF1A1A22)
+    val studioPurple = if (isSunny) Color(0xFF1D8BFF) else Color(0xFFE84A85)
+    val studioPurpleLight = if (isSunny) Color(0xFF38BDF8) else Color(0xFFFF5C93)
+    val studioTextPrimary = if (isSunny) Color(0xFF0F172A) else Color(0xFFF5F5F7)
+    val studioTextSecondary = if (isSunny) Color(0xFF475569) else Color(0xFFA8A8B3)
+    val studioTextMuted = if (isSunny) Color(0xFF7B8CA3) else Color(0xFF7B7B86)
+    val studioDivider = if (isSunny) Color(0x1A1D8BFF) else Color(0x1CFFFFFF)
 
-    // Lock status & nav bar icons to light on deep-black live room screen
-    LaunchedEffect(activity) {
+    // Keep top status bar white over black 16:9 live stage, while bottom nav bar matches Sunny/Dark!
+    LaunchedEffect(activity, isSunny) {
         val win = activity?.window ?: return@LaunchedEffect
         val controller = WindowCompat.getInsetsController(win, win.decorView)
         controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
+        controller.isAppearanceLightNavigationBars = isSunny
     }
     DisposableEffect(activity, palette.isDark) {
         onDispose {
@@ -412,6 +416,30 @@ fun LivePlayerScreen(
     // Dedicated decoupled Danmaku WebSocket client
     val danmakuClient = remember(initialRoom.roomId) { liveRepository.createDanmakuClient() }
     val danmakuConnState by danmakuClient.connectionState.collectAsState()
+    val huyaClient = remember(danmakuClient) { danmakuClient as? HuyaLiveDanmakuClient }
+    val huyaDiagnostics: HuyaDanmakuDiagnostics? = if (huyaClient != null) {
+        huyaClient.diagnostics.collectAsState().value
+    } else {
+        null
+    }
+    var danmakuReconnectJob by remember(initialRoom.roomId) { mutableStateOf<Job?>(null) }
+
+    fun reconnectDanmakuOnly() {
+        danmakuReconnectJob?.cancel()
+        danmakuReconnectJob = scope.launch {
+            val existingAuth = roomDetail.danmakuAuth
+            if (existingAuth != null) {
+                danmakuClient.start(existingAuth)
+                return@launch
+            }
+            // Refetch room detail once when auth is missing (without interrupting ExoPlayer playback)
+            val refreshed = runCatching { liveRepository.getRoomDetail(roomDetail.roomId.ifBlank { initialRoom.roomId }) }.getOrNull()
+            if (refreshed != null) {
+                roomDetail = refreshed
+                refreshed.danmakuAuth?.let { danmakuClient.start(it) }
+            }
+        }
+    }
 
     // Coordinate music playback pause/restore
     val latestOnEnter by rememberUpdatedState(onEnterLivePlayback)
@@ -420,6 +448,7 @@ fun LivePlayerScreen(
         latestOnEnter()
         onDispose {
             loadJob?.cancel()
+            danmakuReconnectJob?.cancel()
             runCatching { danmakuClient.stop() }
             runCatching {
                 exoPlayer.stop()
@@ -568,7 +597,15 @@ fun LivePlayerScreen(
                 }
 
                 // Start real-time danmaku independently (never blocks video)
-                detail.danmakuAuth?.let { auth ->
+                var effectiveAuth = detail.danmakuAuth
+                if (effectiveAuth == null && detail.platform == LivePlatform.HUYA) {
+                    val retryDetail = runCatching { liveRepository.getRoomDetail(detail.roomId) }.getOrNull()
+                    if (retryDetail?.danmakuAuth != null) {
+                        roomDetail = retryDetail
+                        effectiveAuth = retryDetail.danmakuAuth
+                    }
+                }
+                effectiveAuth?.let { auth ->
                     if (forceReconnect || danmakuConnState != LiveDanmakuConnectionState.CONNECTED) {
                         danmakuClient.start(auth)
                     }
@@ -715,6 +752,7 @@ fun LivePlayerScreen(
         danmakuClient.messages.collect { msg ->
             when (msg.kind) {
                 LiveDanmakuKind.CHAT -> {
+                    huyaClient?.recordChatRoomReceived()
                     chatMessages.add(msg)
                     if (chatMessages.size > 260) {
                         chatMessages.removeRange(0, chatMessages.size - 220)
@@ -765,6 +803,13 @@ fun LivePlayerScreen(
                         if (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING) {
                             exoPlayer.seekToDefaultPosition()
                             exoPlayer.playWhenReady = true
+                        }
+                    }
+                    if (roomDetail.status.isLive && platformSpec.supportsRealtimeDanmaku) {
+                        if (huyaClient != null) {
+                            huyaClient.resumeIfDisconnected()
+                        } else if (danmakuConnState == LiveDanmakuConnectionState.DISCONNECTED) {
+                            roomDetail.danmakuAuth?.let { danmakuClient.start(it) }
                         }
                     }
                 }
@@ -864,6 +909,9 @@ fun LivePlayerScreen(
                     config = danmakuConfig,
                     isLandscape = isLandscape,
                     modifier = Modifier.fillMaxSize(),
+                    onMessageReceived = huyaClient?.let { c -> { c.recordOverlayReceived() } },
+                    onMessageRendered = huyaClient?.let { c -> { c.recordOverlayRendered() } },
+                    onMessageFiltered = huyaClient?.let { c -> { c.recordOverlayFiltered() } },
                 )
             }
 
@@ -1510,22 +1558,42 @@ fun LivePlayerScreen(
                 ) {
                     val connColor = when {
                         !platformSpec.supportsRealtimeDanmaku -> studioTextMuted
+                        huyaDiagnostics != null && huyaDiagnostics.stage == HuyaDanmakuStage.RECEIVING -> Color(0xFF22C55E)
+                        huyaDiagnostics != null && huyaDiagnostics.stage == HuyaDanmakuStage.SUBSCRIBED -> Color(0xFF22C55E)
+                        huyaDiagnostics != null && huyaDiagnostics.stage in setOf(
+                            HuyaDanmakuStage.CONNECTING,
+                            HuyaDanmakuStage.SOCKET_OPEN,
+                            HuyaDanmakuStage.SUBSCRIBING,
+                            HuyaDanmakuStage.RECONNECTING,
+                        ) -> Color(0xFFF59E0B)
                         danmakuConnState == LiveDanmakuConnectionState.CONNECTED -> Color(0xFF22C55E)
                         danmakuConnState == LiveDanmakuConnectionState.CONNECTING || danmakuConnState == LiveDanmakuConnectionState.RECONNECTING -> Color(0xFFF59E0B)
                         else -> studioTextMuted
                     }
                     val connText = when {
                         !platformSpec.supportsRealtimeDanmaku -> "暂未接入弹幕"
+                        huyaDiagnostics != null -> when (huyaDiagnostics.stage) {
+                            HuyaDanmakuStage.RECEIVING -> "弹幕已连接"
+                            HuyaDanmakuStage.SUBSCRIBED -> "频道已订阅"
+                            HuyaDanmakuStage.SOCKET_OPEN, HuyaDanmakuStage.SUBSCRIBING -> "订阅频道中"
+                            HuyaDanmakuStage.CONNECTING -> "弹幕连接中"
+                            HuyaDanmakuStage.RECONNECTING -> "弹幕重连中"
+                            HuyaDanmakuStage.ERROR, HuyaDanmakuStage.DISCONNECTED -> "弹幕已断开·重连"
+                            HuyaDanmakuStage.STOPPED -> "弹幕已暂停"
+                            HuyaDanmakuStage.IDLE -> "弹幕未连接"
+                        }
                         danmakuConnState == LiveDanmakuConnectionState.CONNECTED -> "弹幕已连接"
                         danmakuConnState == LiveDanmakuConnectionState.CONNECTING -> "弹幕连接中"
                         danmakuConnState == LiveDanmakuConnectionState.RECONNECTING -> "弹幕重连中"
+                        danmakuConnState == LiveDanmakuConnectionState.DISCONNECTED -> "弹幕已断开·重连"
                         else -> "弹幕未连接"
                     }
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .clickable(enabled = platformSpec.supportsRealtimeDanmaku) {
-                                roomDetail.danmakuAuth?.let { danmakuClient.start(it) }
+                                reconnectDanmakuOnly()
+                                Toast.makeText(context, "正在重新连接弹幕…", Toast.LENGTH_SHORT).show()
                             }
                             .padding(horizontal = 6.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1566,7 +1634,7 @@ fun LivePlayerScreen(
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(14.dp))
                                         .background(studioSurface)
-                                        .border(0.7.dp, Color(0x2E8B5CF6), RoundedCornerShape(14.dp))
+                                        .border(0.7.dp, Color(0x2EE84A85), RoundedCornerShape(14.dp))
                                         .padding(horizontal = 12.dp, vertical = 10.dp),
                                 ) {
                                     Text(
@@ -1603,7 +1671,10 @@ fun LivePlayerScreen(
                                             text = when {
                                                 !roomDetail.status.isLive -> "主播暂未开播"
                                                 !platformSpec.supportsRealtimeDanmaku -> "${platformSpec.badgeLabel}实时弹幕协议待接入，已保障流畅播放"
-                                                else -> "等待实时弹幕互动…"
+                                                danmakuConnState == LiveDanmakuConnectionState.DISCONNECTED -> "弹幕连接已断开，点击右上角可重连（不影响视频播放）"
+                                                danmakuConnState == LiveDanmakuConnectionState.CONNECTING ||
+                                                    danmakuConnState == LiveDanmakuConnectionState.RECONNECTING -> "正在连接实时弹幕频道…"
+                                                else -> "已连接实时弹幕，当前房间暂无新发言…"
                                             },
                                             fontSize = 12.5.sp,
                                             color = studioTextMuted,
@@ -1692,7 +1763,7 @@ fun LivePlayerScreen(
                                 .pressableScale(0.93f)
                                 .height(36.dp)
                                 .clip(RoundedCornerShape(50))
-                                .background(if (chatInputText.isNotBlank()) studioPurple else Color(0xFF282438))
+                                .background(if (chatInputText.isNotBlank()) studioPurple else Color(0xFF2D1D26))
                                 .clickable {
                                     val clean = chatInputText.trim()
                                     if (clean.isNotBlank()) {
@@ -1825,6 +1896,14 @@ fun LivePlayerScreen(
             config = danmakuConfig,
             onUpdateConfig = { preferences.updateLiveDanmakuConfig(it) },
             onDismiss = { showDanmakuSheet = false },
+            connectionStateLabel = if (huyaDiagnostics != null) huyaDiagnostics.stage.labelZh else danmakuConnState.labelZh,
+            onReconnectDanmaku = if (platformSpec.supportsRealtimeDanmaku) {
+                {
+                    reconnectDanmakuOnly()
+                    Toast.makeText(context, "正在重新连接实时弹幕…", Toast.LENGTH_SHORT).show()
+                }
+            } else null,
+            huyaDiagnostics = huyaDiagnostics,
         )
     }
 
@@ -2063,7 +2142,7 @@ private fun LiveOverlayPill(
 @Composable
 private fun LiveChatMessageRow(
     msg: LiveDanmakuMessage,
-    platformAccent: Color = Color(0xFFA855F7),
+    platformAccent: Color = Color(0xFFFF5C93),
 ) {
     val badgeText = remember(msg.medalName, msg.medalLevel) {
         when {

@@ -49,7 +49,7 @@ class BiliHttpClient(
     private val apiPool = ConnectionPool(12, 3, TimeUnit.MINUTES)
     private val mediaPool = ConnectionPool(10, 5, TimeUnit.MINUTES)
     private val livePool = ConnectionPool(6, 3, TimeUnit.MINUTES)
-    private val imagePool = ConnectionPool(12, 3, TimeUnit.MINUTES)
+    private val imagePool = ConnectionPool(16, 4, TimeUnit.MINUTES)
     private val externalPool = ConnectionPool(6, 2, TimeUnit.MINUTES)
 
     val apiClient: OkHttpClient = OkHttpClient.Builder()
@@ -151,10 +151,10 @@ class BiliHttpClient(
     val imageClient: OkHttpClient = OkHttpClient.Builder()
         .dns(smartDns)
         .connectionPool(imagePool)
-        .dispatcher(Dispatcher().apply { maxRequests = 24; maxRequestsPerHost = 6 })
+        .dispatcher(Dispatcher().apply { maxRequests = 48; maxRequestsPerHost = 16 })
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .addInterceptor { chain ->
             val orig = chain.request()

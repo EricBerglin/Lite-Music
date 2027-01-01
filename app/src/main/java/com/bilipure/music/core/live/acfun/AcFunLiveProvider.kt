@@ -2,6 +2,7 @@ package com.bilipure.music.core.live.acfun
 
 import com.bilipure.music.core.live.LiveAnchor
 import com.bilipure.music.core.live.LiveCategory
+import com.bilipure.music.core.live.LiveDanmakuAuth
 import com.bilipure.music.core.live.LiveDanmakuClient
 import com.bilipure.music.core.live.LivePlatform
 import com.bilipure.music.core.live.LivePlayInfo
@@ -58,6 +59,7 @@ class AcFunLiveProvider(
         val did: String,
         val userId: Long,
         val visitorSt: String,
+        val acSecurity: String,
         val fetchedAtMs: Long,
     )
 
@@ -139,9 +141,30 @@ class AcFunLiveProvider(
             getRecommendedRooms(1).rooms.firstOrNull { it.roomId == cleanId }
         }.getOrNull()
 
-        // Verify live status via startPlay probe
+        // Verify live status via startPlay probe (also yields liveId, enterRoomAttach & tickets for real-time danmaku!)
         val playProbe = runCatching { startPlayRaw(cleanId) }.getOrNull()
-        val isLive = playProbe != null && playProbe.str("liveId").isNotBlank()
+        val liveId = playProbe?.str("liveId").orEmpty()
+        val isLive = liveId.isNotBlank()
+        val visitor = cachedVisitor
+        val enterRoomAttach = playProbe?.str("enterRoomAttach").orEmpty()
+        val ticket = (playProbe?.get("availableTickets") as? JsonArray)
+            ?.firstOrNull()
+            ?.let { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+            .orEmpty()
+        val danmakuAuth = if (isLive && visitor != null && ticket.isNotBlank() && visitor.acSecurity.isNotBlank()) {
+            LiveDanmakuAuth(
+                realRoomId = cleanId.toLongOrNull() ?: 0L,
+                uid = visitor.userId,
+                buvid = visitor.did,
+                token = AcFunLiveDanmakuClient.packAuthToken(
+                    liveId = liveId,
+                    enterRoomAttach = enterRoomAttach,
+                    ticket = ticket,
+                    acSecurity = visitor.acSecurity,
+                    visitorSt = visitor.visitorSt,
+                ),
+            )
+        } else null
 
         LiveRoomDetail(
             platform = LivePlatform.ACFUN,
@@ -156,6 +179,7 @@ class AcFunLiveProvider(
             popularity = activeRoom?.popularity ?: 0L,
             status = if (isLive) LiveRoomStatus.LIVE else LiveRoomStatus.OFFLINE,
             roomUrl = "https://live.acfun.cn/live/$cleanId",
+            danmakuAuth = danmakuAuth,
         )
     }
 
@@ -243,7 +267,7 @@ class AcFunLiveProvider(
             if (data != null && data.str("liveId").isNotBlank()) LiveRoomStatus.LIVE else LiveRoomStatus.OFFLINE
         }.getOrDefault(LiveRoomStatus.UNKNOWN)
 
-    override fun createDanmakuClient(): LiveDanmakuClient = NoOpLiveDanmakuClient()
+    override fun createDanmakuClient(): LiveDanmakuClient = AcFunLiveDanmakuClient(httpClient)
 
     override fun parseRoomIdFromInput(rawInput: String): String? {
         val trimmed = rawInput.trim()
@@ -272,10 +296,11 @@ class AcFunLiveProvider(
         val root = json.parseToJsonElement(body).jsonObject
         val uid = root.longVal("userId")
         val st = root.str("acfun.api.visitor_st")
+        val acSec = root.str("acSecurity")
         if (uid <= 0L || st.isBlank()) {
             throw IllegalStateException("AcFun 游客令牌解析失败")
         }
-        return VisitorSession(did = did, userId = uid, visitorSt = st, fetchedAtMs = now).also {
+        return VisitorSession(did = did, userId = uid, visitorSt = st, acSecurity = acSec, fetchedAtMs = now).also {
             cachedVisitor = it
         }
     }

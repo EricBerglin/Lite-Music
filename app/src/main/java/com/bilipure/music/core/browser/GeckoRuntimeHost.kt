@@ -172,6 +172,31 @@ object GeckoRuntimeHost {
         }
     }
 
+    /**
+     * Temporarily relaxes GeckoView's Total Cookie Protection & Enhanced Tracking Protection
+     * for multi-subdomain authenticated web readers (such as Z-Library Online Reader, where login
+     * cookies on the portal domain must be readable by the reader/CDN subdomain), restoring the
+     * user's configured protection level automatically on exit.
+     */
+    fun applyRelaxedSiteCookieMode(
+        relaxed: Boolean,
+        fallbackState: BrowserSettingsState,
+        isAppDark: Boolean,
+    ) {
+        val rt = runtime ?: return
+        if (!relaxed) {
+            applyRuntimeSettings(fallbackState, isAppDark)
+            return
+        }
+        runCatching {
+            val cb = rt.settings.contentBlocking
+            cb.setEnhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.NONE)
+            cb.setAntiTracking(ContentBlocking.AntiTracking.NONE)
+            cb.setCookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_ALL)
+            cb.setStrictSocialTrackingProtection(false)
+        }
+    }
+
     fun clearAllStorage() {
         val rt = runtime ?: return
         runCatching {

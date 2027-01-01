@@ -39,6 +39,8 @@ import androidx.compose.material.icons.automirrored.rounded.LiveHelp
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.automirrored.rounded.Subject
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -78,6 +80,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.bilipure.music.core.ai.AiCollectionKind
 import com.bilipure.music.core.util.Formatters
 import com.bilipure.music.domain.model.BiliVideoAiContext
 import com.bilipure.music.domain.model.BiliVideoItem
@@ -109,6 +112,7 @@ fun DeepSeekVideoAiSheet(
     thinkingDepth: VideoAiThinkingDepth = VideoAiThinkingDepth.MEDIUM,
     onSelectThinkingDepth: (VideoAiThinkingDepth) -> Unit = {},
     onAskQuestion: (question: String, isSummary: Boolean) -> Unit,
+    onRequestAiMode: ((kind: AiCollectionKind) -> Unit)? = null,
     onRecommendRelated: () -> Unit,
     onClearChat: () -> Unit,
     onSelectRelatedVideo: (BiliVideoItem) -> Unit,
@@ -304,19 +308,80 @@ fun DeepSeekVideoAiSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (messages.isEmpty()) {
-                    // 1. 「总结视频」
-                    item(key = "starter_summary") {
-                        VideoAiPromptCard(
-                            icon = Icons.AutoMirrored.Rounded.Subject,
-                            text = "总结视频",
-                            borderColor = cardBorder,
-                            textColor = primaryInk,
-                            iconColor = primaryInk,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onAskQuestion("请总结这个视频的核心内容与主要要点。", true)
-                            },
-                        )
+                    // 1. 「AI 分析（简短速览）」 vs 「AI 总结（深度长文）」 — clearly separated & auto-saved to Settings -> AI 收藏
+                    item(key = "starter_analysis_summary_split") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .pressableScale(0.97f)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(biliPink.copy(alpha = if (palette.isDark) 0.14f else 0.08f))
+                                    .border(0.8.dp, biliPink.copy(alpha = 0.35f), RoundedCornerShape(15.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (onRequestAiMode != null) {
+                                            onRequestAiMode(AiCollectionKind.ANALYSIS)
+                                        } else {
+                                            onAskQuestion("请用简短精炼的几句话快速分析这个视频的核心看点与亮点。", false)
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Bolt, contentDescription = null, tint = biliPink, modifier = Modifier.size(16.dp))
+                                    Text("AI 分析", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryInk)
+                                }
+                                Text(
+                                    text = "简短速览 · 核心看点与亮点",
+                                    fontSize = 11.sp,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .pressableScale(0.97f)
+                                    .clip(RoundedCornerShape(15.dp))
+                                    .background(if (palette.isDark) palette.bgElevated else Color(0xFFF6F8FC))
+                                    .border(0.8.dp, cardBorder, RoundedCornerShape(15.dp))
+                                    .clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (onRequestAiMode != null) {
+                                            onRequestAiMode(AiCollectionKind.SUMMARY)
+                                        } else {
+                                            onAskQuestion("请详细全面地总结这个视频的核心内容、分段要点与关键结论。", true)
+                                        }
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.Subject, contentDescription = null, tint = biliPink, modifier = Modifier.size(16.dp))
+                                    Text("AI 总结", fontSize = 14.sp, fontWeight = FontWeight.Bold, color = primaryInk)
+                                }
+                                Text(
+                                    text = "深度长文 · 自动存入 AI 收藏",
+                                    fontSize = 11.sp,
+                                    color = palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                     // 2. 「推荐相关内容」
                     item(key = "starter_related") {

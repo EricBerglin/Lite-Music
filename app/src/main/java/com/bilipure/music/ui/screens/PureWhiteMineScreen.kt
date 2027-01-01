@@ -1118,33 +1118,64 @@ private fun ChanghengMineHeaderEntry(
 }
 
 /**
- * Changheng (常恒) emblem — renders the user's original 8-pointed compass star PNG
- * (`R.drawable.ic_changheng_star`, transparent outer background).
+ * Changheng (常恒) monochrome emblem — renders the original Changheng default app icon
+ * (3/4 rounded-cap circular progress ring + faint track + 4-pointed center star) in crisp B&W.
  */
 @Composable
 private fun ChanghengEightPointStarIcon(
     isDark: Boolean = false,
     size: androidx.compose.ui.unit.Dp = 23.dp,
 ) {
-    val invertFilter = if (isDark) {
-        androidx.compose.ui.graphics.ColorFilter.colorMatrix(
-            androidx.compose.ui.graphics.ColorMatrix(
-                floatArrayOf(
-                    -1f, 0f, 0f, 0f, 255f,
-                    0f, -1f, 0f, 0f, 255f,
-                    0f, 0f, -1f, 0f, 255f,
-                    0f, 0f, 0f, 1f, 0f,
-                ),
+    val ink = if (isDark) Color(0xFFF5F5F7) else Color(0xFF18181B)
+    val track = ink.copy(alpha = if (isDark) 0.22f else 0.16f)
+    androidx.compose.foundation.Canvas(
+        modifier = Modifier.size(size),
+    ) {
+        val w = this.size.width
+        val h = this.size.height
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val strokeWidth = (w * 0.125f).coerceAtLeast(1.8f)
+        val radius = (minOf(w, h) - strokeWidth) * 0.46f
+        val arcTopLeft = androidx.compose.ui.geometry.Offset(cx - radius, cy - radius)
+        val arcSize = androidx.compose.ui.geometry.Size(radius * 2f, radius * 2f)
+
+        // Subtle full-circle background track
+        drawCircle(
+            color = track,
+            radius = radius,
+            center = androidx.compose.ui.geometry.Offset(cx, cy),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = strokeWidth),
+        )
+        // Bold 270-degree rounded-cap progress arc (12 o'clock clockwise to 9 o'clock)
+        drawArc(
+            color = ink,
+            startAngle = -90f,
+            sweepAngle = 270f,
+            useCenter = false,
+            topLeft = arcTopLeft,
+            size = arcSize,
+            style = androidx.compose.ui.graphics.drawscope.Stroke(
+                width = strokeWidth,
+                cap = androidx.compose.ui.graphics.StrokeCap.Round,
             ),
         )
-    } else null
-    androidx.compose.foundation.Image(
-        painter = androidx.compose.ui.res.painterResource(id = com.bilipure.music.R.drawable.ic_changheng_star),
-        contentDescription = "常恒",
-        contentScale = ContentScale.Fit,
-        colorFilter = invertFilter,
-        modifier = Modifier.size(size),
-    )
+        // Crisp 4-pointed diamond star in center
+        val outerR = radius * 0.46f
+        val innerR = radius * 0.12f
+        val starPath = androidx.compose.ui.graphics.Path().apply {
+            moveTo(cx, cy - outerR)
+            lineTo(cx + innerR, cy - innerR)
+            lineTo(cx + outerR, cy)
+            lineTo(cx + innerR, cy + innerR)
+            lineTo(cx, cy + outerR)
+            lineTo(cx - innerR, cy + innerR)
+            lineTo(cx - outerR, cy)
+            lineTo(cx - innerR, cy - innerR)
+            close()
+        }
+        drawPath(path = starPath, color = ink)
+    }
 }
 
 @Composable
