@@ -30,7 +30,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
           echo "76805e32c009c0cf0dd5d206bddc9fb22ea42e84db904b764f3047de095493f3  gradle/wrapper/gradle-wrapper.jar" | sha256sum -c -
       - name: Run unit tests before building release APKs
-        run: ./gradlew testDebugUnitTest --no-daemon
+        run: ./gradlew testDebugUnitTest --no-daemon --max-workers=2
       - name: Build signed Full and Lite APKs
         env:
           REQUIRE_RELEASE_SIGNING: 'true'
@@ -47,11 +47,11 @@ jobs:
           unset KEYSTORE_BASE64
           mkdir -p dist
           # 1. Lite Edition (no embedded Kazumi APK; default lean in-app update target)
-          ./gradlew assembleRelease -PbundleKazumi=false --no-daemon
+          ./gradlew assembleRelease -PbundleKazumi=false --no-daemon --max-workers=2
           cp app/build/outputs/apk/release/app-release.apk dist/app-release-lite.apk
           cp app/build/outputs/apk/release/output-metadata.json dist/output-metadata.json
           # 2. Full Edition (bundles verified official Kazumi APK for one-download setup)
-          ./gradlew assembleRelease -PbundleKazumi=true --no-daemon
+          ./gradlew assembleRelease -PbundleKazumi=true --no-daemon --max-workers=2
           cp app/build/outputs/apk/release/app-release.apk dist/app-release-full.apk
       - name: Verify APKs, certificates and generate dual-edition update.json
         env:
