@@ -5,7 +5,16 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +65,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -925,6 +935,8 @@ internal fun SocialImageLightboxDialog(
     val safeStart = initialIndex.coerceIn(0, imageUrls.lastIndex)
     val pagerState = rememberPagerState(initialPage = safeStart, pageCount = { imageUrls.size })
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isSavingImage by remember { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -970,17 +982,31 @@ internal fun SocialImageLightboxDialog(
                             )
                         }
                         .pointerInput(page) {
-                            detectTransformGestures { _, pan, zoom, _ ->
-                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
-                                scale = nextScale
-                                offset = if (nextScale > 1.02f) {
-                                    Offset(
-                                        x = (offset.x + pan.x).coerceIn(-600f, 600f),
-                                        y = (offset.y + pan.y).coerceIn(-800f, 800f),
-                                    )
-                                } else {
-                                    Offset.Zero
-                                }
+                            // Only intercept gestures for multi-touch pinch zoom OR when already zoomed in,
+                            // so single-finger horizontal swipes at 1x pass straight through to HorizontalPager!
+                            awaitEachGesture {
+                                awaitFirstDown(requireUnconsumed = false)
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val pointerCount = event.changes.count { it.pressed }
+                                    val zoomChange = event.calculateZoom()
+                                    val panChange = event.calculatePan()
+                                    if (pointerCount >= 2 || scale > 1.02f) {
+                                        val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+                                        scale = nextScale
+                                        offset = if (nextScale > 1.02f) {
+                                            Offset(
+                                                x = (offset.x + panChange.x).coerceIn(-680f, 680f),
+                                                y = (offset.y + panChange.y).coerceIn(-900f, 900f),
+                                            )
+                                        } else {
+                                            Offset.Zero
+                                        }
+                                        event.changes.forEach { change ->
+                                            if (change.positionChanged()) change.consume()
+                                        }
+                                    }
+                                } while (event.changes.any { it.pressed })
                             }
                         },
                     contentAlignment = Alignment.Center,
@@ -1001,7 +1027,7 @@ internal fun SocialImageLightboxDialog(
                 }
             }
 
-            // Top overlay bar: page counter + share + close
+            // Top overlay bar: close | page counter | download + share
             Row(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1036,19 +1062,114 @@ internal fun SocialImageLightboxDialog(
                     )
                 }
 
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(Color(0x78000000))
-                        .clickable { onShareUrl(imageUrls[pagerState.currentPage]) },
-                    contentAlignment = Alignment.Center,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.Share, contentDescription = "分享图片链接", tint = Color.White, modifier = Modifier.size(19.dp))
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x78000000))
+                            .clickable(enabled = !isSavingImage) {
+                                val targetUrl = imageUrls[pagerState.currentPage]
+                                isSavingImage = true
+                                scope.launch {
+                                    val result = savePostImageToGallery(context, targetUrl)
+                                    isSavingImage = false
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        result.fold(
+                                            onSuccess = { "已保存到相册 Pictures/MikuMiku" },
+                                            onFailure = { "保存失败：${it.message ?: "请检查网络"}" },
+                                        ),
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                }
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = "保存图片到相册",
+                            tint = if (isSavingImage) Color.White.copy(alpha = 0.5f) else Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x78000000))
+                            .clickable { onShareUrl(imageUrls[pagerState.currentPage]) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.Share, contentDescription = "分享图片链接", tint = Color.White, modifier = Modifier.size(19.dp))
+                    }
                 }
             }
 
             Spacer(Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
         }
+    }
+}
+
+private suspend fun savePostImageToGallery(
+    context: android.content.Context,
+    rawUrl: String,
+): Result<Unit> = withContext(Dispatchers.IO) {
+    runCatching {
+        val cleanUrl = if (rawUrl.startsWith("//")) "https:$rawUrl" else rawUrl
+        val client = okhttp3.OkHttpClient.Builder()
+            .followRedirects(true)
+            .build()
+        val req = okhttp3.Request.Builder()
+            .url(cleanUrl)
+            .header("Referer", "https://www.bilibili.com/")
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+            .build()
+        val (bytes, mimeType, ext) = client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw java.io.IOException("HTTP ${resp.code}")
+            val bodyBytes = resp.body?.bytes() ?: throw java.io.IOException("空图片数据")
+            val ct = resp.header("Content-Type").orEmpty().lowercase()
+            val (mime, suffix) = when {
+                ct.contains("png") || cleanUrl.contains(".png", ignoreCase = true) -> "image/png" to "png"
+                ct.contains("webp") || cleanUrl.contains(".webp", ignoreCase = true) -> "image/webp" to "webp"
+                ct.contains("gif") || cleanUrl.contains(".gif", ignoreCase = true) -> "image/gif" to "gif"
+                else -> "image/jpeg" to "jpg"
+            }
+            Triple(bodyBytes, mime, suffix)
+        }
+        val fileName = "MikuMiku_${System.currentTimeMillis()}.$ext"
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            val values = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                put(android.provider.MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "${android.os.Environment.DIRECTORY_PICTURES}/MikuMiku")
+                put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw java.io.IOException("无法写入系统相册")
+            try {
+                resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    ?: throw java.io.IOException("无法打开相册输出流")
+                values.clear()
+                values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+            } catch (e: Throwable) {
+                resolver.delete(uri, null, null)
+                throw e
+            }
+        } else {
+            val dir = java.io.File(
+                android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES),
+                "MikuMiku",
+            ).apply { mkdirs() }
+            val outFile = java.io.File(dir, fileName)
+            outFile.writeBytes(bytes)
+            android.media.MediaScannerConnection.scanFile(context, arrayOf(outFile.absolutePath), arrayOf(mimeType), null)
+        }
+        Unit
     }
 }

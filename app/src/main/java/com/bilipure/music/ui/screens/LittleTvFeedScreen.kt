@@ -149,6 +149,7 @@ import com.bilipure.music.domain.model.BiliVideoItem
 import com.bilipure.music.domain.model.LittleTvTab
 import com.bilipure.music.domain.model.Track
 import com.bilipure.music.ui.components.LazyListExposureTracker
+import com.bilipure.music.ui.components.MikuPullRefreshIndicator
 import com.bilipure.music.ui.components.SpinningRefreshArrow
 import com.bilipure.music.ui.components.WhiteCardRefreshLoader
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
@@ -1363,29 +1364,17 @@ fun LittleTvFeedScreen(
         }
     }
 
-    // Pull-to-refresh physics
-    val isPullRefreshing = isLoading && videos.isNotEmpty()
+    // Pull-to-refresh physics (MikuMiku pure-code "M" single-stroke indicator)
+    val isPullRefreshing = (isLoading || isLoadingAlgo) && (videos.isNotEmpty() || displayedHomeEntries.isNotEmpty())
     val isScrolledDown by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 8 }
     }
-    val pullFraction = pullState.distanceFraction.coerceIn(0f, 1.4f)
-    val iconRotation = remember { Animatable(0f) }
-    LaunchedEffect(isPullRefreshing) {
-        if (isPullRefreshing) {
-            while (isActive) {
-                val start = iconRotation.value
-                iconRotation.animateTo(start + 360f, tween(760, easing = LinearEasing))
-            }
-        }
-    }
-    LaunchedEffect(pullFraction, isPullRefreshing) {
-        if (!isPullRefreshing) iconRotation.snapTo(pullFraction * 320f)
-    }
+    val pullFraction = pullState.distanceFraction.coerceIn(0f, 1.45f)
     val pullSpaceDp by animateDpAsState(
         targetValue = when {
             isScrolledDown -> 0.dp
-            isPullRefreshing -> 54.dp
-            pullFraction > 0.01f -> (pullFraction * 60f).coerceAtMost(76.dp.value).dp
+            isPullRefreshing -> 52.dp
+            pullFraction > 0.01f -> (pullFraction * 58f).coerceAtMost(74f).dp
             else -> 0.dp
         },
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
@@ -1719,37 +1708,40 @@ fun LittleTvFeedScreen(
                 }
             },
             state = pullState,
-            indicator = {},
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            indicator = {
                 if (pullSpaceDp > 0.5.dp) {
                     Box(
                         modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = if (embeddedInPager) topContentPadding else 0.dp)
                             .fillMaxWidth()
                             .height(pullSpaceDp)
                             .clipToBounds(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        SpinningRefreshArrow(
-                            spinning = isPullRefreshing,
-                            iconSize = 20.dp,
-                            tint = biliPink,
-                            modifier = Modifier.graphicsLayer {
-                                if (!isPullRefreshing) rotationZ = iconRotation.value
-                            },
+                        MikuPullRefreshIndicator(
+                            pullFraction = pullFraction,
+                            isRefreshing = isPullRefreshing,
+                            iconSize = 28.dp,
+                            accentColor = biliPink,
                         )
                     }
                 }
-
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
                 val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
+                        .weight(1f)
+                        .graphicsLayer {
+                            translationY = pullSpaceDp.toPx()
+                        },
                     contentPadding = PaddingValues(top = topContentPadding, bottom = navBottomPad + bottomBarClearance),
                 ) {
                     val isUnifiedHomeMode = selectedTab == LittleTvTab.HOME && activeSearch.isBlank() && videoSourceFilter != "YOUTUBE"

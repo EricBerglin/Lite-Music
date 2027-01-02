@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -91,6 +92,7 @@ import com.bilipure.music.core.live.LiveSubCategory
 import com.bilipure.music.ui.components.LiveCategorySheet
 import com.bilipure.music.ui.components.LiveRoomCard
 import com.bilipure.music.ui.components.LiveRoomSkeletonCard
+import com.bilipure.music.ui.components.MikuPullRefreshIndicator
 import com.bilipure.music.ui.components.SpinningRefreshArrow
 import com.bilipure.music.ui.theme.LocalBiliPurePalette
 import com.bilipure.music.ui.theme.pressableScale
@@ -422,19 +424,7 @@ fun LiveHomeScreen(
         }
     }
 
-    val pullFraction = pullState.distanceFraction.coerceIn(0f, 1.4f)
-    val iconRotation = remember { Animatable(0f) }
-    LaunchedEffect(isPullRefreshing) {
-        if (isPullRefreshing) {
-            while (isActive) {
-                val start = iconRotation.value
-                iconRotation.animateTo(start + 360f, tween(760, easing = LinearEasing))
-            }
-        }
-    }
-    LaunchedEffect(pullFraction, isPullRefreshing) {
-        if (!isPullRefreshing) iconRotation.snapTo(pullFraction * 320f)
-    }
+    val pullFraction = pullState.distanceFraction.coerceIn(0f, 1.45f)
     val pullSpaceDp by animateDpAsState(
         targetValue = when {
             isScrolledDown -> 0.dp
@@ -544,7 +534,6 @@ fun LiveHomeScreen(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 if (pullSpaceDp > 0.5.dp) {
-                    val reveal = (pullSpaceDp.value / 46f).coerceIn(0f, 1f)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -552,24 +541,11 @@ fun LiveHomeScreen(
                             .clipToBounds(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .graphicsLayer { alpha = reveal; scaleX = 0.75f + 0.25f * reveal; scaleY = 0.75f + 0.25f * reveal }
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(palette.bgSurface)
-                                .border(0.6.dp, palette.divider, CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "刷新直播",
-                                tint = palette.accent,
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .graphicsLayer { rotationZ = iconRotation.value },
-                            )
-                        }
+                        MikuPullRefreshIndicator(
+                            pullFraction = pullFraction,
+                            isRefreshing = isPullRefreshing,
+                            iconSize = 28.dp,
+                        )
                     }
                 }
 
@@ -595,7 +571,7 @@ fun LiveHomeScreen(
                     )
                 } else {
                     val navBottomPad = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                    val useFullBleedHero = topHeroCarousel != null
+                    val useFullBleedHero = topHeroCarousel != null || (showTopHeroBanner && selection == LiveHomeSelection.Recommend)
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
                         state = gridState,
@@ -1107,16 +1083,40 @@ private fun LiveFeaturedHeroBanner(
     if (rooms.isEmpty()) return
     val palette = LocalBiliPurePalette.current
     val biliPink = palette.brandAccent
-    val pagerState = rememberPagerState(pageCount = { rooms.size })
+    val isCircular = rooms.size >= 2
+    val virtualCount = 10_000
+    val initialVirtualPage = remember(rooms.size) {
+        if (rooms.size >= 2) {
+            val mid = virtualCount / 2
+            mid - (mid % rooms.size)
+        } else {
+            0
+        }
+    }
+    val pagerState = rememberPagerState(
+        initialPage = initialVirtualPage,
+        pageCount = { if (isCircular) virtualCount else rooms.size },
+    )
 
     HorizontalPager(
         state = pagerState,
+        contentPadding = PaddingValues(horizontal = 30.dp),
+        pageSpacing = 8.dp,
+        beyondViewportPageCount = 1,
         modifier = Modifier.fillMaxWidth(),
-    ) { page ->
-        val room = rooms[page]
+    ) { virtualPage ->
+        val roomIdx = ((virtualPage % rooms.size) + rooms.size) % rooms.size
+        val room = rooms[roomIdx]
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    val signedOffset = (pagerState.currentPage - virtualPage) + pagerState.currentPageOffsetFraction
+                    val pageOffset = kotlin.math.abs(signedOffset).coerceIn(0f, 1f)
+                    scaleX = 1f
+                    scaleY = 1f - 0.06f * pageOffset
+                    alpha = 1f - 0.16f * pageOffset
+                }
                 .clip(RoundedCornerShape(12.dp))
                 .background(palette.bgSurface)
                 .border(0.6.dp, palette.divider.copy(alpha = 0.7f), RoundedCornerShape(12.dp))
@@ -1125,7 +1125,7 @@ private fun LiveFeaturedHeroBanner(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(192.dp)
+                    .aspectRatio(16f / 9f)
                     .background(palette.bgElevated),
             ) {
                 AsyncImage(

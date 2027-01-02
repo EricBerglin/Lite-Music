@@ -3023,10 +3023,15 @@ private fun BiliPureRootShell(
                 } else if ((subPage == SubPage.Followings || subPage == SubPage.Followers) && returnSubPageAfterRelations != null) {
                     subPage = returnSubPageAfterRelations
                     returnSubPageAfterRelations = null
-                } else {
-                    if (subPage is SubPage.ArticleSearch) {
-                        clearDedicatedArticleSearch()
+                } else if (subPage is SubPage.ArticleSearch) {
+                    clearDedicatedArticleSearch()
+                    if (returnSubPageAfterArticleReader != null) {
+                        subPage = returnSubPageAfterArticleReader
+                        returnSubPageAfterArticleReader = null
+                    } else {
+                        subPage = SubPage.LittleTv
                     }
+                } else {
                     returnSubPageAfterArticleReader = null
                     subPage = null
                 }
@@ -3379,6 +3384,7 @@ private fun BiliPureRootShell(
                                 )
                             },
                             onOpenMessageCenter = {
+                                reopenMoreDrawerOnLittleTv = true
                                 subPage = SubPage.BiliMessageCenter
                             },
                             onOpenAiAssistant = {
@@ -3762,7 +3768,8 @@ private fun BiliPureRootShell(
                             onBack = { subPage = SubPage.LittleTv },
                         )
 
-                        SubPage.LiveSearch -> LiveSearchScreen(
+                        SubPage.LiveSearch -> com.bilipure.music.ui.screens.DarkPurpleThemeScope {
+                        LiveSearchScreen(
                             liveRepository = app.liveRepositoryFor(selectedLivePlatform),
                             searchHistory = liveSearchHistory,
                             onSaveHistory = { app.preferences.addLiveSearchQuery(it) },
@@ -3778,6 +3785,7 @@ private fun BiliPureRootShell(
                                 subPage = SubPage.LittleTv
                             },
                         )
+                        }
 
                         is SubPage.LivePlayer -> {
                             val enterLiveAudioHandoff = {
@@ -4008,7 +4016,8 @@ private fun BiliPureRootShell(
                             onBack = { subPage = target.returnTo },
                         )
 
-                        SubPage.LittleTvSearch -> VideoSearchScreen(
+                        SubPage.LittleTvSearch -> com.bilipure.music.ui.screens.DarkPurpleThemeScope {
+                        VideoSearchScreen(
                             api = app.biliApi,
                             query = dedicatedVideoSearchQuery,
                             activeQuery = dedicatedVideoActiveQuery,
@@ -4040,6 +4049,7 @@ private fun BiliPureRootShell(
                                 subPage = SubPage.LittleTv
                             },
                         )
+                        }
 
                         is SubPage.LittleTvPlayer -> {
                             val isSunnyPlayer = com.bilipure.music.ui.theme.LocalVideoSunnyMode.current

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
@@ -185,8 +186,10 @@ fun MikuMoreDrawer(
     isOnLivePage: Boolean,
     liveCountByPlatform: Map<LivePlatform, Int>,
     availableActionIds: Set<String>,
+    unreadBadgeText: String? = null,
     onCloseDrawer: () -> Unit,
     onOpenMikuProfile: () -> Unit,
+    onOpenMessageCenter: () -> Unit = {},
     onOpenAlgorithmCard: () -> Unit,
     onExecuteAction: (String) -> Unit,
     onSelectLivePlatform: (LivePlatform) -> Unit,
@@ -298,10 +301,16 @@ fun MikuMoreDrawer(
                     snap = mikuSnap,
                     tokens = tokens,
                     avatarPalette = drawerPaletteForAvatar,
+                    unreadBadgeText = unreadBadgeText,
                     onProfileClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onCloseDrawer()
                         onOpenMikuProfile()
+                    },
+                    onMessageClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onCloseDrawer()
+                        onOpenMessageCenter()
                     },
                     onSettingsClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -475,7 +484,9 @@ private fun MikuDrawerAccountHeader(
     snap: com.bilipure.music.ui.screens.Snapshot?,
     tokens: MikuDrawerTokens,
     avatarPalette: BiliPurePalette,
+    unreadBadgeText: String? = null,
     onProfileClick: () -> Unit,
+    onMessageClick: () -> Unit = {},
     onSettingsClick: () -> Unit,
 ) {
     Row(
@@ -573,20 +584,50 @@ private fun MikuDrawerAccountHeader(
             }
         }
 
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .pressableScale(0.92f)
-                .clip(CircleShape)
-                .clickable(onClick = onSettingsClick),
-            contentAlignment = Alignment.Center,
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Icon(
-                imageVector = Icons.Outlined.Settings,
-                contentDescription = "设置",
-                tint = tokens.iconMono,
-                modifier = Modifier.size(22.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .pressableScale(0.92f)
+                    .clip(CircleShape)
+                    .clickable(onClick = onMessageClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = androidx.compose.material.icons.Icons.Outlined.MailOutline,
+                    contentDescription = "消息通知",
+                    tint = tokens.iconMono,
+                    modifier = Modifier.size(21.dp),
+                )
+                if (!unreadBadgeText.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 5.dp, end = 4.dp)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(tokens.accent),
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .pressableScale(0.92f)
+                    .clip(CircleShape)
+                    .clickable(onClick = onSettingsClick),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "设置",
+                    tint = tokens.iconMono,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
         }
     }
 }

@@ -226,9 +226,11 @@ fun ArticleSearchScreen(
         onExecuteSearch(clean)
     }
 
+    val isSunny = com.bilipure.music.ui.theme.LocalVideoSunnyMode.current
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(com.bilipure.music.ui.theme.videoFloorVerticalGradient(isSunny))
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {

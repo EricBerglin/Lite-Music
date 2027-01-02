@@ -635,11 +635,33 @@ fun VideoLivePagerScreen(
                     mounted.filter { algorithmProfile.isLivePlatformEnabled(it) }
                         .ifEmpty { listOf(LivePlatform.BILIBILI) }
                 }
+                val singlePlatformFallbackRooms = remember { androidx.compose.runtime.mutableStateListOf<LiveRoom>() }
+                val usePlatformCarousel = livePlatforms.size >= 2
+                val carouselRealCount = if (usePlatformCarousel) {
+                    livePlatforms.size
+                } else {
+                    singlePlatformFallbackRooms.size.coerceAtLeast(1)
+                }
+                val isCircularHero = carouselRealCount >= 2
+                val circularVirtualCount = 10_000
                 val initialPlatIdx = livePlatforms.indexOf(selectedLivePlatform).coerceAtLeast(0)
+                val initialHeroVirtualPage = remember(livePlatforms.size, initialPlatIdx) {
+                    if (livePlatforms.size >= 2) {
+                        val mid = circularVirtualCount / 2
+                        mid - (mid % livePlatforms.size) + initialPlatIdx
+                    } else {
+                        0
+                    }
+                }
                 val platformPagerState = rememberPagerState(
-                    initialPage = initialPlatIdx,
-                    pageCount = { livePlatforms.size },
+                    initialPage = initialHeroVirtualPage,
+                    pageCount = { if (isCircularHero) circularVirtualCount else carouselRealCount },
                 )
+                fun resolveHeroSlotIndex(virtualPage: Int, count: Int): Int {
+                    if (count <= 0) return 0
+                    val mod = virtualPage % count
+                    return if (mod < 0) mod + count else mod
+                }
                 val heroRoomsByPlatform = remember { androidx.compose.runtime.mutableStateMapOf<LivePlatform, LiveRoom>() }
                 var heroMuted by remember { mutableStateOf(true) }
                 var heroDanmakuEnabled by remember { mutableStateOf(true) }
@@ -687,25 +709,54 @@ fun VideoLivePagerScreen(
                 // Prefetch featured live room for each enabled platform so peeking side cards show real live covers!
                 LaunchedEffect(livePlatforms, pagerState.currentPage) {
                     if (pagerState.currentPage != 1) return@LaunchedEffect
-                    livePlatforms.forEach { plat ->
-                        if (heroRoomsByPlatform[plat] == null) {
-                            launch {
-                                val cached = if (plat == LivePlatform.BILIBILI) {
-                                    liveHomeUiCache.roomsByKey["recommend"]?.firstOrNull()
-                                } else {
-                                    extraPlatformCaches[plat]?.roomsByKey?.get("recommend")?.firstOrNull()
+                    if (livePlatforms.size == 1) {
+                        val onlyPlat = livePlatforms.first()
+                        val cachedList = if (onlyPlat == LivePlatform.BILIBILI) {
+                            liveHomeUiCache.roomsByKey["recommend"].orEmpty()
+                        } else {
+                            extraPlatformCaches[onlyPlat]?.roomsByKey?.get("recommend").orEmpty()
+                        }
+                        val resolvedList = if (cachedList.size >= 3) {
+                            cachedList.take(5)
+                        } else {
+                            val repo = repoForPlatform(onlyPlat)
+                            runCatching {
+                                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    repo?.getRecommendedRooms(page = 1, forceRefresh = false)?.rooms.orEmpty().take(5)
                                 }
-                                if (cached != null) {
-                                    heroRoomsByPlatform[plat] = cached
-                                } else {
-                                    val repo = repoForPlatform(plat)
-                                    val fetched = runCatching {
-                                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                                            repo?.getRecommendedRooms(page = 1, forceRefresh = false)?.rooms?.firstOrNull()
+                            }.getOrDefault(cachedList)
+                        }
+                        if (resolvedList.isNotEmpty()) {
+                            singlePlatformFallbackRooms.clear()
+                            singlePlatformFallbackRooms.addAll(resolvedList)
+                            heroRoomsByPlatform[onlyPlat] = resolvedList.first()
+                            if (resolvedList.size >= 2 && platformPagerState.currentPage < 10) {
+                                val mid = circularVirtualCount / 2
+                                val target = mid - (mid % resolvedList.size)
+                                runCatching { platformPagerState.scrollToPage(target) }
+                            }
+                        }
+                    } else {
+                        livePlatforms.forEach { plat ->
+                            if (heroRoomsByPlatform[plat] == null) {
+                                launch {
+                                    val cached = if (plat == LivePlatform.BILIBILI) {
+                                        liveHomeUiCache.roomsByKey["recommend"]?.firstOrNull()
+                                    } else {
+                                        extraPlatformCaches[plat]?.roomsByKey?.get("recommend")?.firstOrNull()
+                                    }
+                                    if (cached != null) {
+                                        heroRoomsByPlatform[plat] = cached
+                                    } else {
+                                        val repo = repoForPlatform(plat)
+                                        val fetched = runCatching {
+                                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                                repo?.getRecommendedRooms(page = 1, forceRefresh = false)?.rooms?.firstOrNull()
+                                            }
+                                        }.getOrNull()
+                                        if (fetched != null) {
+                                            heroRoomsByPlatform[plat] = fetched
                                         }
-                                    }.getOrNull()
-                                    if (fetched != null) {
-                                        heroRoomsByPlatform[plat] = fetched
                                     }
                                 }
                             }
@@ -713,9 +764,18 @@ fun VideoLivePagerScreen(
                     }
                 }
 
-                // Real-time live preview playback for the currently centered platform hero card!
-                val centeredHeroPlat = livePlatforms.getOrNull(platformPagerState.settledPage)
-                val centeredHeroRoom = centeredHeroPlat?.let { heroRoomsByPlatform[it] }
+                // Real-time live preview playback for the currently centered hero card!
+                val settledSlotIdx = resolveHeroSlotIndex(platformPagerState.settledPage, carouselRealCount)
+                val centeredHeroPlat = if (usePlatformCarousel) {
+                    livePlatforms.getOrNull(settledSlotIdx)
+                } else {
+                    livePlatforms.firstOrNull()
+                }
+                val centeredHeroRoom = if (usePlatformCarousel) {
+                    centeredHeroPlat?.let { heroRoomsByPlatform[it] }
+                } else {
+                    singlePlatformFallbackRooms.getOrNull(settledSlotIdx) ?: centeredHeroPlat?.let { heroRoomsByPlatform[it] }
+                }
                 LaunchedEffect(pagerState.currentPage, showMorePanel, centeredHeroPlat, centeredHeroRoom?.globalId) {
                     if (pagerState.currentPage != 1 || showMorePanel || centeredHeroPlat == null || centeredHeroRoom == null) {
                         liveHeroPlayer.playWhenReady = false
@@ -752,39 +812,58 @@ fun VideoLivePagerScreen(
                 }
 
                 // Sync: Swiping a platform card switches active platform feed below
-                LaunchedEffect(platformPagerState.settledPage, livePlatforms) {
-                    val targetPlat = livePlatforms.getOrNull(platformPagerState.settledPage)
+                LaunchedEffect(platformPagerState.settledPage, livePlatforms, usePlatformCarousel) {
+                    if (!usePlatformCarousel) return@LaunchedEffect
+                    val targetPlat = livePlatforms.getOrNull(resolveHeroSlotIndex(platformPagerState.settledPage, livePlatforms.size))
                     if (targetPlat != null && targetPlat != selectedLivePlatform) {
                         onSelectLivePlatform(targetPlat)
                     }
                 }
-                // Sync: External platform selection (e.g. from 「更多」 menu) scrolls carousel to match
-                LaunchedEffect(selectedLivePlatform, livePlatforms) {
-                    val idx = livePlatforms.indexOf(selectedLivePlatform)
-                    if (idx >= 0 && idx != platformPagerState.currentPage && !platformPagerState.isScrollInProgress) {
-                        runCatching { platformPagerState.animateScrollToPage(idx) }
+                // Sync: External platform selection (e.g. from 「更多」 menu) scrolls carousel by shortest circular distance
+                LaunchedEffect(selectedLivePlatform, livePlatforms, usePlatformCarousel) {
+                    if (!usePlatformCarousel || livePlatforms.isEmpty()) return@LaunchedEffect
+                    val targetIdx = livePlatforms.indexOf(selectedLivePlatform)
+                    if (targetIdx < 0) return@LaunchedEffect
+                    val currentPage = platformPagerState.currentPage
+                    val currentIdx = resolveHeroSlotIndex(currentPage, livePlatforms.size)
+                    if (targetIdx != currentIdx && !platformPagerState.isScrollInProgress) {
+                        val size = livePlatforms.size
+                        val forward = (targetIdx - currentIdx + size) % size
+                        val backward = forward - size
+                        val delta = if (forward <= -backward) forward else backward
+                        val targetPage = (currentPage + delta).coerceIn(0, circularVirtualCount - 1)
+                        runCatching { platformPagerState.animateScrollToPage(targetPage) }
                     }
                 }
 
-                // Stitch Dark-Purple Peek-Edge Real-Time Live Preview Carousel
+                // Bilibili-style Peek-Edge Real-Time Live Preview Carousel (both left & right cards clearly peek!)
                 val liveHeroCarousel: @Composable () -> Unit = {
                     HorizontalPager(
                         state = platformPagerState,
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp),
-                        pageSpacing = 12.dp,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 30.dp),
+                        pageSpacing = 8.dp,
                         beyondViewportPageCount = 1,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(top = 4.dp, bottom = 4.dp),
-                    ) { pIdx ->
-                        val plat = livePlatforms[pIdx]
+                            .padding(top = 2.dp, bottom = 2.dp),
+                    ) { virtualPage ->
+                        val slotIdx = resolveHeroSlotIndex(virtualPage, carouselRealCount)
+                        val plat = if (usePlatformCarousel) {
+                            livePlatforms[slotIdx]
+                        } else {
+                            livePlatforms.first()
+                        }
 
                         val twitchAccount = if (plat == LivePlatform.TWITCH && twitchAuthManager != null) {
                             twitchAuthManager.account.collectAsState().value
                         } else null
                         val extAcc = multiLiveAccounts[plat]
-                        val heroRoom = heroRoomsByPlatform[plat]
-                        val isCentered = pIdx == platformPagerState.settledPage && pagerState.currentPage == 1
+                        val heroRoom = if (usePlatformCarousel) {
+                            heroRoomsByPlatform[plat]
+                        } else {
+                            singlePlatformFallbackRooms.getOrNull(slotIdx) ?: heroRoomsByPlatform[plat]
+                        }
+                        val isCentered = virtualPage == platformPagerState.settledPage && pagerState.currentPage == 1
 
                         LiveHeroPreviewCard(
                             platform = plat,
@@ -848,14 +927,13 @@ fun VideoLivePagerScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .graphicsLayer {
-                                    // Deferred pageOffset read inside graphicsLayer for zero-recomposition 120Hz swipe!
-                                    val signedOffset = (platformPagerState.currentPage - pIdx) + platformPagerState.currentPageOffsetFraction
+                                    // Keep scaleX = 1f so both left & right neighbor cards stay close and visibly peek (~22dp each side),
+                                    // with subtle vertical scaleY recession just like Bilibili's live hero carousel!
+                                    val signedOffset = (platformPagerState.currentPage - virtualPage) + platformPagerState.currentPageOffsetFraction
                                     val pageOffset = kotlin.math.abs(signedOffset).coerceIn(0f, 1f)
-                                    val cardScale = if (reducedMotion) 1f else (1f - 0.08f * pageOffset)
-                                    scaleX = cardScale
-                                    scaleY = cardScale
-                                    alpha = 1f - 0.28f * pageOffset
-                                    translationY = if (reducedMotion) 0f else (pageOffset * 10f)
+                                    scaleX = 1f
+                                    scaleY = if (reducedMotion) 1f else (1f - 0.06f * pageOffset)
+                                    alpha = 1f - 0.16f * pageOffset
                                 },
                         )
                     }
@@ -1150,35 +1228,6 @@ fun VideoLivePagerScreen(
                             modifier = Modifier.size(24.dp),
                         )
                     }
-                    // Heybox-style Top-Right Messages / Notifications icon (1-tap Bilibili Message Center)
-                    val msgBadgeText = if (isBiliLoggedIn) unreadSummary.badgeText() else null
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .clickable {
-                                showMorePanel = false
-                                onOpenMessageCenter()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = androidx.compose.material.icons.Icons.Outlined.MailOutline,
-                            contentDescription = "消息通知",
-                            tint = if (isSunny) Color(0xFF0F172A) else Color(0xEBFFFFFF),
-                            modifier = Modifier.size(22.dp),
-                        )
-                        if (msgBadgeText != null) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .offset(x = 2.dp, y = 2.dp)
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(biliPink),
-                            )
-                        }
-                    }
                 }
             }
             // Row 2: X-Style Cross-Platform Followed Live Capsules (strictly collapsed to 0dp when empty or disabled!)
@@ -1342,8 +1391,10 @@ fun VideoLivePagerScreen(
                 isOnLivePage = isLivePage,
                 liveCountByPlatform = liveCountByPlatform,
                 availableActionIds = availableActionIds,
+                unreadBadgeText = if (isBiliLoggedIn) unreadSummary.badgeText() else null,
                 onCloseDrawer = { showMorePanel = false },
                 onOpenMikuProfile = onOpenMikuProfile,
+                onOpenMessageCenter = onOpenMessageCenter,
                 onOpenAlgorithmCard = onOpenAlgorithmCard,
                 onExecuteAction = { actionId ->
                     when (actionId) {
@@ -1681,9 +1732,10 @@ private fun CompanionDrawerRow(
 }
 
 /**
- * Stitch Dark-Purple Real-Time Live Hero Preview Card:
- * - Full-bleed 16:9.5 live video viewport with bottom-right danmaku & mute toggles (no top-left avatar / no top-right LIVE badge)
- * - Sleek bottom dark bar with anchor avatar + name + title on the left, and color-coded platform nameplate pill on the right
+ * Bilibili-style Compact Peek-Edge Real-Time Live Hero Preview Card:
+ * - Sleek 16:9 live viewport with subtle top-right LIVE badge & bottom-right danmaku/mute controls
+ * - Compact bottom bar with anchor avatar + name + title on left and color-coded platform pill on right
+ * - Adapts seamlessly to both Dark Pink and Sunny White-Blue themes
  */
 @Composable
 private fun LiveHeroPreviewCard(
@@ -1699,6 +1751,8 @@ private fun LiveHeroPreviewCard(
     onPlatformBadgeClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val palette = LocalBiliPurePalette.current
+    val isDark = palette.isDark
     val (platformLabel, platformColor) = when (platform) {
         LivePlatform.BILIBILI -> "哔哩哔哩" to Color(0xFFEC4899)
         LivePlatform.HUYA -> "虎牙直播" to Color(0xFFFF9600)
@@ -1708,23 +1762,26 @@ private fun LiveHeroPreviewCard(
         LivePlatform.TWITCH -> "Twitch" to Color(TWITCH_BRAND_COLOR_HEX)
         LivePlatform.DOUYIN -> "抖音直播" to Color(0xFFFE2C55)
     }
-    val cardShape = RoundedCornerShape(16.dp)
+    val cardShape = RoundedCornerShape(12.dp)
+    val cardSurface = if (isDark) Color(0xFF141419) else palette.bgSurface
+    val footerBg = if (isDark) Color(0xFF111116) else palette.bgSurface
+    val borderColor = if (isDark) Color(0x28FFFFFF) else palette.divider.copy(alpha = 0.85f)
 
     Column(
         modifier = modifier
             .clip(cardShape)
-            .background(Color(0xFF111116))
-            .border(0.8.dp, Color(0x33FF5C93), cardShape)
+            .background(cardSurface)
+            .border(0.7.dp, borderColor, cardShape)
             .clickable(enabled = room != null) {
                 room?.let(onOpenRoom)
             },
     ) {
-        // Top 16:9.5 Real-Time Live Stream Viewport
+        // Top 16:9 Real-Time Live Stream Viewport (compact Bilibili proportions)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9.5f)
-                .background(Color(0xFF0A0A0E))
+                .aspectRatio(16f / 9f)
+                .background(if (isDark) Color(0xFF0A0A0E) else palette.bgElevated)
                 .clipToBounds(),
         ) {
             if (room != null && room.coverUrl.isNotBlank()) {
@@ -1740,15 +1797,18 @@ private fun LiveHeroPreviewCard(
                         .fillMaxSize()
                         .background(
                             Brush.linearGradient(
-                                listOf(Color(0xFF161322), Color(0xFF0D0D12)),
+                                listOf(
+                                    platformColor.copy(alpha = if (isDark) 0.24f else 0.16f),
+                                    if (isDark) Color(0xFF111118) else palette.bgElevated,
+                                ),
                             ),
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = "${platformLabel}精彩直播加载中…",
-                        fontSize = 13.sp,
-                        color = Color(0xFF9C9CA8),
+                        fontSize = 12.5.sp,
+                        color = palette.textSecondary,
                     )
                 }
             }
@@ -1765,11 +1825,36 @@ private fun LiveHeroPreviewCard(
                 )
             }
 
-            // Subtle bottom-right legibility gradient for controls only
+            // Subtle top-right LIVE badge like Bilibili hero card
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 8.dp, end = 8.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(platformColor.copy(alpha = 0.88f))
+                    .padding(horizontal = 7.dp, vertical = 2.5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(4.5.dp)
+                        .clip(CircleShape)
+                        .background(Color.White),
+                )
+                Text(
+                    text = "直播中",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+
+            // Subtle bottom legibility gradient for controls only
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
+                    .height(48.dp)
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000))),
@@ -1780,18 +1865,18 @@ private fun LiveHeroPreviewCard(
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 10.dp, bottom = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(end = 8.dp, bottom = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(27.dp)
                         .clip(CircleShape)
                         .background(Color(0x8A0B0B0F))
                         .border(
                             width = 0.7.dp,
-                            color = if (danmakuEnabled) Color(0x99FF5C93) else Color(0x33FFFFFF),
+                            color = if (danmakuEnabled) platformColor.copy(alpha = 0.75f) else Color(0x33FFFFFF),
                             shape = CircleShape,
                         )
                         .clickable(onClick = onToggleDanmaku),
@@ -1799,14 +1884,14 @@ private fun LiveHeroPreviewCard(
                 ) {
                     Text(
                         text = if (danmakuEnabled) "弹" else "禁",
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = if (danmakuEnabled) Color(0xFFFFB3CE) else Color(0xAAFFFFFF),
+                        color = if (danmakuEnabled) Color(0xFFFFC2D8) else Color(0xAAFFFFFF),
                     )
                 }
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(27.dp)
                         .clip(CircleShape)
                         .background(Color(0x8A0B0B0F))
                         .border(0.7.dp, Color(0x33FFFFFF), CircleShape)
@@ -1816,28 +1901,28 @@ private fun LiveHeroPreviewCard(
                     Icon(
                         imageVector = if (isMuted) androidx.compose.material.icons.Icons.Rounded.VolumeOff else androidx.compose.material.icons.Icons.Rounded.VolumeUp,
                         contentDescription = if (isMuted) "开启声音" else "静音",
-                        tint = if (isMuted) Color(0xDDFFFFFF) else Color(0xFFFFB3CE),
-                        modifier = Modifier.size(16.dp),
+                        tint = if (isMuted) Color(0xDDFFFFFF) else Color(0xFFFFC2D8),
+                        modifier = Modifier.size(14.5.dp),
                     )
                 }
             }
         }
 
-        // Bottom Sleek Black Bar: Left Anchor Avatar + Name + Title | Right Color-Coded Platform Nameplate Pill
+        // Compact Bottom Bar: Left Anchor Avatar + Name + Title | Right Color-Coded Platform Pill
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0E0E13))
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .background(footerBg)
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(28.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF1D1D25))
-                    .border(1.2.dp, Color(0xFFFF5C93), CircleShape),
+                    .background(if (isDark) Color(0xFF1D1D25) else palette.bgElevated)
+                    .border(1.1.dp, platformColor.copy(alpha = 0.85f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 if (room != null && room.anchorAvatar.isNotBlank()) {
@@ -1850,48 +1935,48 @@ private fun LiveHeroPreviewCard(
                 } else {
                     Text(
                         text = (room?.anchorName?.firstOrNull() ?: platformLabel.first()).toString(),
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = Color.White,
+                        color = palette.textPrimary,
                     )
                 }
             }
 
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(1.dp),
+                verticalArrangement = Arrangement.spacedBy(0.5.dp),
             ) {
                 Text(
                     text = room?.anchorName?.ifBlank { platformLabel } ?: platformLabel,
-                    fontSize = 13.5.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFFF5F5F7),
+                    color = palette.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = room?.title?.ifBlank { "点击进入实时直播间" } ?: "左右滑动切换直播平台",
                     fontSize = 11.sp,
-                    color = Color(0xFF9C9CA8),
+                    color = palette.textSecondary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
 
-            // Color-coded Platform Nameplate Pill (replaces 「更多直播」)
+            // Color-coded Platform Nameplate Pill
             Box(
                 modifier = Modifier
                     .pressableScale(0.95f)
                     .clip(RoundedCornerShape(50))
-                    .background(platformColor.copy(alpha = 0.16f))
+                    .background(platformColor.copy(alpha = if (isDark) 0.16f else 0.12f))
                     .border(0.9.dp, platformColor.copy(alpha = 0.72f), RoundedCornerShape(50))
                     .clickable(onClick = onPlatformBadgeClick)
-                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = platformLabel,
-                    fontSize = 11.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     color = platformColor,
                     maxLines = 1,

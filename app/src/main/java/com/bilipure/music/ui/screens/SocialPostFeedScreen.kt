@@ -117,6 +117,7 @@ import com.bilipure.music.domain.model.ArticleTopicTab
 import com.bilipure.music.domain.model.BiliComment
 import com.bilipure.music.domain.model.CommentSortMode
 import com.bilipure.music.ui.components.BiliLevelBadge
+import com.bilipure.music.ui.components.MikuPullRefreshIndicator
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import androidx.media3.common.AudioAttributes
@@ -785,10 +786,12 @@ fun SocialPostFeedScreen(
         ).coerceIn(0f, 1f)
     val subBarHeight = subBarFullHeight * headerRevealFraction
     val pullState = rememberPullToRefreshState()
+    val pullFraction by remember {
+        derivedStateOf { pullState.distanceFraction.coerceIn(0f, 1.45f) }
+    }
     val pullSpaceDp by remember {
         derivedStateOf {
-            val fraction = pullState.distanceFraction.coerceIn(0f, 1.3f)
-            if (state.isRefreshing) 46.dp else (fraction * 56f).dp
+            if (state.isRefreshing) 50.dp else (pullFraction * 58f).coerceAtMost(74f).dp
         }
     }
 
@@ -1161,28 +1164,22 @@ fun SocialPostFeedScreen(
                 }
             }
 
-            // Compact GPU-composited pull-to-refresh spinner directly beneath sub-bar
-            if (pullSpaceDp > 1.dp) {
-                val reveal = (pullSpaceDp.value / 42f).coerceIn(0f, 1f)
+            // Pure-code MikuMiku "M" single-stroke pull-to-refresh indicator beneath sub-bar
+            if (pullSpaceDp > 0.5.dp) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
-                        .padding(top = topContentPadding + subBarHeight + 6.dp)
-                        .graphicsLayer {
-                            alpha = reveal
-                            scaleX = 0.75f + 0.25f * reveal
-                            scaleY = 0.75f + 0.25f * reveal
-                        }
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(if (isDark) Color(0xFF18181E) else Color.White)
-                        .border(0.6.dp, dividerColor, CircleShape),
+                        .padding(top = topContentPadding + subBarHeight)
+                        .fillMaxWidth()
+                        .height(pullSpaceDp)
+                        .clipToBounds(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    SpinningRefreshArrow(
-                        spinning = state.isRefreshing || reveal > 0.7f,
-                        iconSize = 18.dp,
-                        tint = brandPink,
+                    MikuPullRefreshIndicator(
+                        pullFraction = pullFraction,
+                        isRefreshing = state.isRefreshing,
+                        iconSize = 28.dp,
+                        accentColor = brandPink,
                     )
                 }
             }
