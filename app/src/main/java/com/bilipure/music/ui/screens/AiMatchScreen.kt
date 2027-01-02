@@ -471,7 +471,7 @@ fun AiMatchScreen(
                                     Spacer(Modifier.width(8.dp))
                                     Text(tr("正在解析歌单…", "Parsing playlist…"), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 } else {
-                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(17.dp))
+                                    Icon(com.bilipure.music.ui.components.DeepSeekIcons.Whale, contentDescription = null, modifier = Modifier.size(17.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(tr("解析并开始匹配", "Parse & Match"), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                                 }
@@ -1153,7 +1153,7 @@ fun AiMatchScreen(
                                 Spacer(Modifier.width(8.dp))
                                 Text(tr("AI 正在严格比对版本与音质…", "AI verifying version & audio quality…"), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             } else {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(com.bilipure.music.ui.components.DeepSeekIcons.Whale, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(tr("AI 精确锁定最佳音源", "Lock Best Audio Source"), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                             }
@@ -1185,7 +1185,7 @@ fun AiMatchScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                                        Icon(com.bilipure.music.ui.components.DeepSeekIcons.Whale, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                                         Text(
                                             text = tr("AI 锁定最佳音源", "AI Best Match"),
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),

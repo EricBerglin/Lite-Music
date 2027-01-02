@@ -32,6 +32,51 @@ data class AiUsageStats(
     val estimatedCompletionChars: Long = 0L,
 )
 
+data class DeepSeekChatReply(
+    val content: String,
+    val reasoning: String = "",
+    val thinkingDurationMs: Long = 0L,
+)
+
+/**
+ * Splits inline `<think>...</think>` blocks (including unclosed in-progress `<think>...` blocks
+ * during live streaming) out of assistant content and merges them cleanly with provider-level
+ * `reasoning_content`.
+ *
+ * @return Pair(reasoningText, cleanAnswerContent)
+ */
+internal fun splitThinkTags(
+    rawContent: String,
+    externalReasoning: String = "",
+): Pair<String, String> {
+    val openIdx = rawContent.indexOf("<think>", ignoreCase = true)
+    if (openIdx < 0) {
+        return externalReasoning.trim() to rawContent.trim()
+    }
+    val tagLen = "<think>".length
+    val closeIdx = rawContent.indexOf("</think>", startIndex = openIdx + tagLen, ignoreCase = true)
+    return if (closeIdx >= 0) {
+        val inlineThink = rawContent.substring(openIdx + tagLen, closeIdx).trim()
+        val before = rawContent.substring(0, openIdx)
+        val after = rawContent.substring(closeIdx + "</think>".length)
+        val combinedReasoning = listOf(externalReasoning.trim(), inlineThink)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+        val cleaned = (before + after)
+            .replace(Regex("""(?is)<think>[\s\S]*?</think>"""), "")
+            .trim()
+        combinedReasoning to cleaned
+    } else {
+        // Still inside an unclosed <think>...</think> stream block
+        val inlineThink = rawContent.substring(openIdx + tagLen).trim()
+        val before = rawContent.substring(0, openIdx).trim()
+        val combinedReasoning = listOf(externalReasoning.trim(), inlineThink)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+        combinedReasoning to before
+    }
+}
+
 /**
  * Unified OpenAI-compatible AI API client.
  * Primary engine: DeepSeek Official API (`https://api.deepseek.com/v1`).
@@ -413,6 +458,316 @@ class DeepSeekClient(
             .trim()
         if (content.isBlank()) throw IOException("$providerLabel 返回空内容")
         content
+    }
+
+    /**
+     * Streams a multi-turn conversation from DeepSeek / OpenAI-compatible SSE endpoints,
+     * surfacing live Chain-of-Thought (`reasoning_content`, `reasoning`, or `<think>...</think>`)
+     * together with the answer text and measured thinking duration.
+     *
+     * Gracefully falls back if a third-party endpoint ignores `stream: true` and returns a normal
+     * JSON completion payload.
+     */
+    suspend fun chatConversationStream(
+        systemPrompt: String,
+        turns: List<Pair<String, String>>,
+        maxTokens: Int = 3200,
+        overrideModel: DeepSeekModel? = null,
+        thinkingDepth: VideoAiThinkingDepth = VideoAiThinkingDepth.MEDIUM,
+        temperature: Double = 0.45,
+        onStreamUpdate: (reasoningSoFar: String, contentSoFar: String, thinkingMs: Long) -> Unit = { _, _, _ -> },
+    ): DeepSeekChatReply = withContext(Dispatchers.IO) {
+        val apiKey = prefs.deepSeekApiKey.value.trim()
+        if (apiKey.isBlank()) {
+            throw IOException("请先在「我的 → AI 配置」填写 DeepSeek 或其他平台 API Key")
+        }
+        val baseUrl = prefs.deepSeekBaseUrl.value.trim().trimEnd('/')
+            .ifBlank { AppPreferences.DEFAULT_DEEPSEEK_BASE_URL }
+        val configuredModelId = prefs.effectiveDeepSeekModelId().trim()
+            .ifBlank { DeepSeekModel.V4_FLASH.id }
+        val requestedModelId = overrideModel?.id?.trim()?.takeIf { it.isNotBlank() } ?: configuredModelId
+        val providerLabel = detectProviderLabel(baseUrl)
+        val endpoint = if (baseUrl.endsWith("/chat/completions")) baseUrl else "$baseUrl/chat/completions"
+        val isOfficialDeepSeek = baseUrl.contains("deepseek.com", ignoreCase = true)
+        val isSiliconFlow = baseUrl.contains("siliconflow", ignoreCase = true)
+
+        fun buildRequest(
+            targetModelId: String,
+            includeThinkingParams: Boolean,
+        ): Request {
+            val lowerModel = targetModelId.lowercase()
+            val isOpenAiReasoning = lowerModel.startsWith("o1") ||
+                lowerModel.startsWith("o3") ||
+                lowerModel.startsWith("o4")
+            val isReasonerOnly = isOpenAiReasoning ||
+                lowerModel.contains("reasoner") ||
+                lowerModel.contains("-r1") ||
+                lowerModel.endsWith("r1")
+            val isV4Model = lowerModel == "deepseek-flash" ||
+                lowerModel.contains("v4-flash") ||
+                lowerModel.contains("v4-pro") ||
+                lowerModel.contains("v4")
+            val effectiveMaxTokens = maxOf(
+                maxTokens,
+                when {
+                    thinkingDepth == VideoAiThinkingDepth.HIGH -> 4800
+                    isReasonerOnly || lowerModel.contains("pro") -> 3600
+                    else -> thinkingDepth.maxTokens
+                },
+            )
+            val enableThinkingOnDeepSeek = isOfficialDeepSeek && includeThinkingParams && (
+                isV4Model || isReasonerOnly || thinkingDepth != VideoAiThinkingDepth.LOW
+            )
+
+            val payload = buildJsonObject {
+                put("model", targetModelId)
+                put("stream", true)
+                if (isOpenAiReasoning) {
+                    put("max_completion_tokens", effectiveMaxTokens)
+                } else {
+                    put("max_tokens", effectiveMaxTokens)
+                }
+                if (includeThinkingParams) {
+                    if (isOfficialDeepSeek) {
+                        when {
+                            isV4Model -> {
+                                put("thinking", buildJsonObject { put("type", "enabled") })
+                                put("reasoning_effort", thinkingDepth.deepSeekEffort)
+                            }
+                            isReasonerOnly -> {
+                                put("reasoning_effort", thinkingDepth.deepSeekEffort)
+                            }
+                            else -> {
+                                if (thinkingDepth == VideoAiThinkingDepth.LOW) {
+                                    put("thinking", buildJsonObject { put("type", "disabled") })
+                                } else {
+                                    put("thinking", buildJsonObject { put("type", "enabled") })
+                                    put("reasoning_effort", thinkingDepth.deepSeekEffort)
+                                }
+                            }
+                        }
+                    } else if (isOpenAiReasoning || isReasonerOnly || isV4Model || thinkingDepth != VideoAiThinkingDepth.LOW) {
+                        put("reasoning_effort", thinkingDepth.standardEffort)
+                    }
+                }
+                if (!isReasonerOnly && !enableThinkingOnDeepSeek) {
+                    put("temperature", temperature)
+                }
+                put(
+                    "messages",
+                    buildJsonArray {
+                        add(buildJsonObject {
+                            put("role", "system")
+                            put("content", systemPrompt)
+                        })
+                        turns.forEach { (role, content) ->
+                            if (content.isNotBlank()) {
+                                add(buildJsonObject {
+                                    put("role", role)
+                                    put("content", content)
+                                })
+                            }
+                        }
+                    },
+                )
+            }.toString()
+
+            return Request.Builder()
+                .url(endpoint)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Content-Type", "application/json")
+                .header("Accept", "text/event-stream, application/json")
+                .post(payload.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+        }
+
+        val candidateModels = buildList {
+            if (isSiliconFlow && overrideModel != null) {
+                when (overrideModel) {
+                    DeepSeekModel.REASONER_R1 -> {
+                        add("deepseek-ai/DeepSeek-R1")
+                        add(requestedModelId)
+                    }
+                    DeepSeekModel.CHAT_V3 -> {
+                        add("deepseek-ai/DeepSeek-V3")
+                        add(requestedModelId)
+                    }
+                    else -> add(requestedModelId)
+                }
+            } else {
+                add(requestedModelId)
+                if (isOfficialDeepSeek) {
+                    when (requestedModelId.lowercase()) {
+                        "deepseek-flash" -> {
+                            add("deepseek-v4-flash")
+                            add("deepseek-chat")
+                            if (thinkingDepth != VideoAiThinkingDepth.LOW) add("deepseek-reasoner")
+                        }
+                        "deepseek-v4-flash", "deepseek-v4.1-flash" -> {
+                            add("deepseek-chat")
+                            if (thinkingDepth != VideoAiThinkingDepth.LOW) add("deepseek-reasoner")
+                        }
+                        "deepseek-v4-pro" -> {
+                            add("deepseek-reasoner")
+                            add("deepseek-chat")
+                        }
+                    }
+                }
+            }
+        }.distinct()
+
+        fun consumeSuccessResponse(resp: okhttp3.Response): DeepSeekChatReply {
+            val contentType = resp.header("Content-Type").orEmpty()
+            val body = resp.body ?: throw IOException("$providerLabel 返回空响应体")
+
+            // Non-SSE fallback (some OpenAI-compatible relays ignore stream=true)
+            if (contentType.contains("application/json", ignoreCase = true) &&
+                !contentType.contains("event-stream", ignoreCase = true)
+            ) {
+                val bodyStr = body.string()
+                val root = json.parseToJsonElement(bodyStr).asObj()
+                    ?: throw IOException("$providerLabel 响应解析失败")
+                val msg = root["choices"].asArr()?.firstOrNull().asObj()?.get("message").asObj()
+                val rawContent = msg?.str("content").orEmpty()
+                val extReason = msg?.str("reasoning_content").orEmpty()
+                    .ifBlank { msg?.str("reasoning").orEmpty() }
+                val (reasoning, cleaned) = splitThinkTags(rawContent, extReason)
+                if (cleaned.isBlank() && reasoning.isBlank()) throw IOException("$providerLabel 返回空内容")
+                onStreamUpdate(reasoning, cleaned, 0L)
+                return DeepSeekChatReply(
+                    content = cleaned.ifBlank { reasoning },
+                    reasoning = if (cleaned.isNotBlank()) reasoning else "",
+                    thinkingDurationMs = 0L,
+                )
+            }
+
+            val reasoningBuf = StringBuilder()
+            val contentBuf = StringBuilder()
+            var thinkStartMs = 0L
+            var thinkEndMs = 0L
+            var lastEmitMs = 0L
+
+            fun currentThinkingMs(): Long {
+                if (thinkStartMs <= 0L) return 0L
+                val end = if (thinkEndMs > 0L) thinkEndMs else System.currentTimeMillis()
+                return (end - thinkStartMs).coerceAtLeast(0L)
+            }
+
+            fun emitIfNeeded(force: Boolean = false) {
+                val now = System.currentTimeMillis()
+                if (!force && now - lastEmitMs < 55L) return
+                lastEmitMs = now
+                val (r, c) = splitThinkTags(contentBuf.toString(), reasoningBuf.toString())
+                onStreamUpdate(r, c, currentThinkingMs())
+            }
+
+            body.charStream().buffered().use { reader ->
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    val trimmed = line.trim()
+                    if (trimmed.isEmpty() || trimmed.startsWith(":")) continue
+                    val dataStr = when {
+                        trimmed.startsWith("data:") -> trimmed.removePrefix("data:").trim()
+                        trimmed.startsWith("{") -> trimmed
+                        else -> continue
+                    }
+                    if (dataStr == "[DONE]") break
+                    val obj = runCatching { json.parseToJsonElement(dataStr).asObj() }.getOrNull() ?: continue
+                    val choice = obj["choices"].asArr()?.firstOrNull().asObj() ?: continue
+                    val delta = choice["delta"].asObj() ?: choice["message"].asObj() ?: continue
+
+                    val rChunk = delta.str("reasoning_content")
+                        .ifEmpty { delta.str("reasoning") }
+                    val cChunk = delta.str("content")
+
+                    if (rChunk.isNotEmpty()) {
+                        if (thinkStartMs == 0L) thinkStartMs = System.currentTimeMillis()
+                        reasoningBuf.append(rChunk)
+                    }
+                    if (cChunk.isNotEmpty()) {
+                        if (cChunk.contains("<think>", ignoreCase = true) && thinkStartMs == 0L) {
+                            thinkStartMs = System.currentTimeMillis()
+                        }
+                        if (thinkStartMs > 0L && thinkEndMs == 0L && !cChunk.contains("<think>", ignoreCase = true)) {
+                            val (_, previewAns) = splitThinkTags(contentBuf.toString() + cChunk, reasoningBuf.toString())
+                            if (previewAns.isNotBlank()) {
+                                thinkEndMs = System.currentTimeMillis()
+                            }
+                        }
+                        contentBuf.append(cChunk)
+                    }
+                    if (rChunk.isNotEmpty() || cChunk.isNotEmpty()) {
+                        emitIfNeeded(force = false)
+                    }
+                }
+            }
+
+            if (thinkStartMs > 0L && thinkEndMs == 0L) {
+                thinkEndMs = System.currentTimeMillis()
+            }
+            emitIfNeeded(force = true)
+            val (finalReasoning, finalContent) = splitThinkTags(contentBuf.toString(), reasoningBuf.toString())
+            if (finalContent.isBlank() && finalReasoning.isBlank()) {
+                throw IOException("$providerLabel 返回空内容")
+            }
+            return DeepSeekChatReply(
+                content = finalContent.ifBlank { finalReasoning },
+                reasoning = if (finalContent.isNotBlank()) finalReasoning else "",
+                thinkingDurationMs = if (finalReasoning.isNotBlank()) currentThinkingMs() else 0L,
+            )
+        }
+
+        var lastHttpCode = 0
+        var lastErrBody = ""
+        var activeModelId = candidateModels.first()
+        for (modelCandidate in candidateModels) {
+            activeModelId = modelCandidate
+            var paramRejected = false
+            client.newCall(buildRequest(modelCandidate, includeThinkingParams = true)).execute().use { resp ->
+                lastHttpCode = resp.code
+                if (resp.isSuccessful) {
+                    return@withContext consumeSuccessResponse(resp)
+                }
+                lastErrBody = resp.body?.string().orEmpty()
+                val lowerErr = lastErrBody.lowercase()
+                paramRejected = lastHttpCode == 400 && (
+                    lowerErr.contains("reasoning_effort") ||
+                        lowerErr.contains("thinking") ||
+                        lowerErr.contains("unknown") ||
+                        lowerErr.contains("extra_forbidden") ||
+                        lowerErr.contains("unrecognized")
+                    ) && !lowerErr.contains("model not exist") && !lowerErr.contains("model_not_found")
+            }
+            if (paramRejected) {
+                client.newCall(buildRequest(modelCandidate, includeThinkingParams = false)).execute().use { resp ->
+                    lastHttpCode = resp.code
+                    if (resp.isSuccessful) {
+                        return@withContext consumeSuccessResponse(resp)
+                    }
+                    lastErrBody = resp.body?.string().orEmpty()
+                }
+            }
+            val isModelMissing = (lastHttpCode == 400 || lastHttpCode == 404) && (
+                lastErrBody.contains("model", ignoreCase = true) ||
+                    lastErrBody.contains("not exist", ignoreCase = true) ||
+                    lastErrBody.contains("not found", ignoreCase = true)
+                )
+            if (!isModelMissing) break
+        }
+
+        val errMsg = runCatching {
+            json.parseToJsonElement(lastErrBody).asObj()?.get("error").asObj()?.str("message")
+        }.getOrNull().orEmpty()
+        val friendly = when {
+            lastHttpCode == 401 -> "$providerLabel API Key 无效或已过期（401）"
+            lastHttpCode == 402 -> "$providerLabel 账户余额不足（402），请前往对应平台充值"
+            lastHttpCode == 429 -> "$providerLabel 请求过于频繁或额度超限（429），请稍后再试"
+            (lastHttpCode == 400 || lastHttpCode == 404) &&
+                (errMsg.contains("model", ignoreCase = true) || lastErrBody.contains("Model Not Exist", ignoreCase = true)) ->
+                "$providerLabel 当前接口暂不支持模型「$activeModelId」，请切换其他模型或核对接口地址"
+            else -> "$providerLabel 接口错误 ($lastHttpCode) ${errMsg.take(80)}"
+        }
+        throw IOException(friendly)
     }
 
     suspend fun chatRaw(

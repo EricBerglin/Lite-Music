@@ -872,7 +872,7 @@ fun ExternalAccountSyncSheet(
                                 .fillMaxWidth()
                                 .height(48.dp),
                         ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Icon(DeepSeekIcons.Whale, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 text = if (chosenList.isEmpty()) {

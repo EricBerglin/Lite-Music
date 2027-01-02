@@ -3494,7 +3494,7 @@ fun LittleTvPlayerScreen(
                 }
                 if (aiAdSkipEnabled && !video.isAcFun && !video.isYouTube) {
                     LittleTvSheetRow(
-                        icon = Icons.Rounded.AutoAwesome,
+                        icon = com.bilipure.music.ui.components.DeepSeekIcons.Whale,
                         label = if (isScanningAds) "正在用 DeepSeek 重新识别本视频广告…" else "重新用 DeepSeek 识别本视频广告片段",
                     ) {
                         if (!isDeepSeekConfigured) {
@@ -5035,7 +5035,7 @@ private fun LandscapePlayerControlsOverlay(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    imageVector = com.bilipure.music.ui.components.DeepSeekIcons.Whale,
                                     contentDescription = "AI 分析",
                                     tint = Color.White,
                                     modifier = Modifier.size(15.dp),
@@ -5529,7 +5529,7 @@ private fun PortraitWatchActionRow(
             contentAlignment = Alignment.Center,
         ) {
             Icon(
-                imageVector = Icons.Rounded.AutoAwesome,
+                imageVector = com.bilipure.music.ui.components.DeepSeekIcons.Whale,
                 contentDescription = "DeepSeek AI 分析视频",
                 tint = if (hasAiMessages) activeAccent else inactiveTint,
                 modifier = Modifier.size(21.dp),

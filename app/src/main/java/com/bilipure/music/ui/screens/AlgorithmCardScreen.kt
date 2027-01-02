@@ -591,7 +591,7 @@ fun AlgorithmCardScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.accent, modifier = Modifier.size(19.dp))
+                                    Icon(com.bilipure.music.ui.components.DeepSeekIcons.Whale, contentDescription = null, tint = colors.accent, modifier = Modifier.size(19.dp))
                                     Text("今天想看点什么？", fontSize = 16.5.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
                                 }
                                 if (!isAiConfigured) {

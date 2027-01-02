@@ -44,7 +44,7 @@ class VideoSectionNavigationAndLiveRailTest {
         assertEquals(
             listOf(
                 MikuBottomNavTab.HOME,
-                MikuBottomNavTab.NOTIFICATIONS,
+                MikuBottomNavTab.VERTICAL_VIDEO,
                 MikuBottomNavTab.AI_ASSISTANT,
                 MikuBottomNavTab.POSTS,
                 MikuBottomNavTab.MUSIC,

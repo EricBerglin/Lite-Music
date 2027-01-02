@@ -115,7 +115,7 @@ private val ONBOARDING_PAGES = listOf(
         headline = "你的推荐，由你决定",
         subtitle = "一句话让 AI 定制你的专属算法，自由调节平台权重、兴趣分区、探索比例与去重规则。",
         chips = listOf(
-            OnboardingFeatureChip(Icons.Rounded.AutoAwesome, "自然语言定制"),
+            OnboardingFeatureChip(com.bilipure.music.ui.components.DeepSeekIcons.Whale, "自然语言定制"),
             OnboardingFeatureChip(Icons.Rounded.Tune, "AI 辅助校准"),
             OnboardingFeatureChip(Icons.Rounded.Hub, "多维兴趣画像"),
             OnboardingFeatureChip(Icons.Rounded.CloudSync, "多模型自由接入"),
@@ -126,7 +126,7 @@ private val ONBOARDING_PAGES = listOf(
         headline = "一个应用，聚合多个影音娱乐平台",
         subtitle = "融合 B站、AcFun、虎牙、斗鱼、Twitch、YouTube 精彩视频与直播，关注主播开播统一胶囊提醒。",
         chips = listOf(
-            OnboardingFeatureChip(Icons.Rounded.AutoAwesome, "跨平台混合推荐"),
+            OnboardingFeatureChip(com.bilipure.music.ui.components.DeepSeekIcons.Whale, "跨平台混合推荐"),
             OnboardingFeatureChip(Icons.Rounded.NotificationsActive, "开播胶囊聚合"),
             OnboardingFeatureChip(Icons.Rounded.ViewQuilt, "竖屏/单双列布局"),
             OnboardingFeatureChip(Icons.Rounded.Movie, "独立追番入口"),
@@ -138,7 +138,7 @@ private val ONBOARDING_PAGES = listOf(
         subtitle = "一键重建跨平台歌单并智能匹配音源；支持透明唱片、黑胶、樱花飘落、双语歌词与均衡器。",
         chips = listOf(
             OnboardingFeatureChip(Icons.Rounded.QueueMusic, "跨平台歌单重建"),
-            OnboardingFeatureChip(Icons.Rounded.AutoAwesome, "AI 识歌与心动推荐"),
+            OnboardingFeatureChip(com.bilipure.music.ui.components.DeepSeekIcons.Whale, "AI 识歌与心动推荐"),
             OnboardingFeatureChip(Icons.Rounded.Album, "多款唱片样式"),
             OnboardingFeatureChip(Icons.Rounded.DownloadDone, "离线缓存与定时"),
         ),
@@ -674,7 +674,7 @@ private fun AiStudioHeroVisual() {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = OnbPink, modifier = Modifier.size(16.dp))
+            Icon(com.bilipure.music.ui.components.DeepSeekIcons.Whale, contentDescription = null, tint = OnbPink, modifier = Modifier.size(16.dp))
             Text(
                 text = "最近想多看摄影与科技教程，减少水帖",
                 color = OnbInk,
@@ -1055,7 +1055,7 @@ private fun EcosystemBentoHeroVisual() {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             EcosystemTile(
-                icon = Icons.Rounded.AutoAwesome,
+                icon = com.bilipure.music.ui.components.DeepSeekIcons.Whale,
                 title = "AI 分析与长文总结",
                 sub = "自动存入 AI 收藏 · DeepSeek 续聊",
                 modifier = Modifier.weight(1f),

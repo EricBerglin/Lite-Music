@@ -15,7 +15,14 @@ data class DeepSeekChatMessage(
     val id: String = UUID.randomUUID().toString().take(12),
     val role: String, // "user" or "assistant"
     val content: String,
+    val reasoning: String = "",
+    val thinkingDurationMs: Long = 0L,
     val modelLabel: String = "",
+    val agentSummary: String = "",
+    val videoCards: List<AgentVideoCard> = emptyList(),
+    val trackCards: List<AgentTrackCard> = emptyList(),
+    val liveCards: List<AgentLiveCard> = emptyList(),
+    val actionChips: List<AgentActionChip> = emptyList(),
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -58,15 +65,71 @@ object DeepSeekChatStore {
         userText: String,
         assistantText: String,
         modelLabel: String,
+        reasoning: String = "",
+        thinkingDurationMs: Long = 0L,
+        agentSummary: String = "",
+        videoCards: List<AgentVideoCard> = emptyList(),
+        trackCards: List<AgentTrackCard> = emptyList(),
+        liveCards: List<AgentLiveCard> = emptyList(),
+        actionChips: List<AgentActionChip> = emptyList(),
     ): DeepSeekChatThread {
         ensureInitialized(context)
         val file = File(context.applicationContext.filesDir, FILE_NAME)
-        val now = System.currentTimeMillis()
+        return saveTurnToFile(
+            file = file,
+            threadId = threadId,
+            userText = userText,
+            assistantText = assistantText,
+            modelLabel = modelLabel,
+            reasoning = reasoning,
+            thinkingDurationMs = thinkingDurationMs,
+            agentSummary = agentSummary,
+            videoCards = videoCards,
+            trackCards = trackCards,
+            liveCards = liveCards,
+            actionChips = actionChips,
+        )
+    }
+
+    internal fun resetForTests(initial: List<DeepSeekChatThread> = emptyList()) {
+        synchronized(lock) {
+            _threads.value = initial
+            initialized = true
+        }
+    }
+
+    internal fun saveTurnToFile(
+        file: File,
+        threadId: String?,
+        userText: String,
+        assistantText: String,
+        modelLabel: String,
+        reasoning: String = "",
+        thinkingDurationMs: Long = 0L,
+        agentSummary: String = "",
+        videoCards: List<AgentVideoCard> = emptyList(),
+        trackCards: List<AgentTrackCard> = emptyList(),
+        liveCards: List<AgentLiveCard> = emptyList(),
+        actionChips: List<AgentActionChip> = emptyList(),
+        now: Long = System.currentTimeMillis(),
+    ): DeepSeekChatThread {
         return synchronized(lock) {
             val current = _threads.value.toMutableList()
             val idx = if (!threadId.isNullOrBlank()) current.indexOfFirst { it.id == threadId } else -1
             val userMsg = DeepSeekChatMessage(role = "user", content = userText.trim(), createdAtMs = now)
-            val botMsg = DeepSeekChatMessage(role = "assistant", content = assistantText.trim(), modelLabel = modelLabel, createdAtMs = now + 1L)
+            val botMsg = DeepSeekChatMessage(
+                role = "assistant",
+                content = assistantText.trim(),
+                reasoning = reasoning.trim(),
+                thinkingDurationMs = thinkingDurationMs.coerceAtLeast(0L),
+                modelLabel = modelLabel,
+                agentSummary = agentSummary.trim(),
+                videoCards = videoCards,
+                trackCards = trackCards,
+                liveCards = liveCards,
+                actionChips = actionChips,
+                createdAtMs = now + 1L,
+            )
             val updated = if (idx >= 0) {
                 val prev = current.removeAt(idx)
                 prev.copy(
@@ -113,7 +176,7 @@ object DeepSeekChatStore {
         isLenient = true
     }
 
-    private fun loadFromFile(file: File): List<DeepSeekChatThread> {
+    internal fun loadFromFile(file: File): List<DeepSeekChatThread> {
         if (!file.exists()) return emptyList()
         return runCatching {
             val raw = file.readText(Charsets.UTF_8)

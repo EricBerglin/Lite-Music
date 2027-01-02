@@ -750,7 +750,7 @@ fun VideoCommentsSheet(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.AutoAwesome,
+                                    imageVector = DeepSeekIcons.Whale,
                                     contentDescription = null,
                                     tint = if (aiSelected) sheetAccent else sheetAccentFill.copy(alpha = 0.8f),
                                     modifier = Modifier.size(14.dp),
@@ -1183,7 +1183,7 @@ fun VideoCommentsSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = DeepSeekIcons.Whale,
                             contentDescription = null,
                             tint = sheetAccent,
                             modifier = Modifier.size(17.dp),

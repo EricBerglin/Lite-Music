@@ -585,9 +585,9 @@ fun LittleTvFeedScreen(
     var livePreviewLineCache by remember { mutableStateOf<Map<String, com.bilipure.music.core.live.LiveStreamLine>>(emptyMap()) }
     val activeDeckVideoByRow = remember { mutableStateMapOf<String, BiliVideoItem>() }
 
-    LaunchedEffect(isPreviewMuted) {
+    LaunchedEffect(isPreviewMuted, activePreviewLiveId) {
         if (!handedOffPlayer) {
-            previewPlayer.volume = if (isPreviewMuted) 0f else 1f
+            previewPlayer.volume = if (activePreviewLiveId != null || isPreviewMuted) 0f else 1f
         }
     }
 
@@ -625,10 +625,10 @@ fun LittleTvFeedScreen(
         }
     }
 
-    // Identify the video row closest to the vertical center of the viewport
-    val centeredRowAnchorBvid by remember(listState, displayedVideos) {
+    // Identify the video or live row closest to the vertical center of the viewport
+    val centeredRowAnchorBvid by remember(listState, displayedVideos, displayedHomeEntries) {
         derivedStateOf {
-            if (displayedVideos.isEmpty()) return@derivedStateOf null
+            if (displayedVideos.isEmpty() && displayedHomeEntries.isEmpty()) return@derivedStateOf null
             val info = listState.layoutInfo
             val visible = info.visibleItemsInfo
             if (visible.isEmpty()) return@derivedStateOf null
@@ -642,19 +642,32 @@ fun LittleTvFeedScreen(
     }
     val centeredTargetVideo: BiliVideoItem? = remember(centeredRowAnchorBvid, displayedVideos, activeDeckVideoByRow.toMap()) {
         val anchorKey = centeredRowAnchorBvid ?: return@remember null
-        if (anchorKey.startsWith("live_card_")) return@remember null
+        if (anchorKey.startsWith("live_card_") || anchorKey.startsWith("live_")) return@remember null
         activeDeckVideoByRow[anchorKey] ?: displayedVideos.firstOrNull { it.bvid == anchorKey }
     }
-    val centeredTargetLiveRoom: com.bilipure.music.core.live.LiveRoom? = remember(centeredRowAnchorBvid, interleavedLiveRooms) {
+    val centeredTargetLiveRoom: com.bilipure.music.core.live.LiveRoom? = remember(
+        centeredRowAnchorBvid,
+        interleavedLiveRooms,
+        displayedHomeEntries,
+    ) {
         val anchorKey = centeredRowAnchorBvid ?: return@remember null
-        if (!anchorKey.startsWith("live_card_")) return@remember null
-        val gid = anchorKey.removePrefix("live_card_")
-        interleavedLiveRooms.firstOrNull { it.globalId == gid }
+        val gid = when {
+            anchorKey.startsWith("live_card_") -> anchorKey.removePrefix("live_card_")
+            anchorKey.startsWith("live_") -> anchorKey.removePrefix("live_")
+            else -> return@remember null
+        }
+        displayedHomeEntries
+            .mapNotNull { (it as? com.bilipure.music.core.recommendation.FeedMixScheduler.MixedFeedItem.LiveEntry)?.room }
+            .firstOrNull { it.globalId == gid }
+            ?: interleavedLiveRooms.firstOrNull { it.globalId == gid }
     }
 
-    // Pause immediately on scroll, when leaving page, or in double-column mode; auto-play centered video OR live card!
+    // Pause immediately on scroll or when leaving page.
+    // Live cards preview real-time SILENTLY in both single-column AND double-column (every-5-rows) modes!
     LaunchedEffect(centeredTargetVideo?.bvid, centeredTargetLiveRoom?.globalId, listState.isScrollInProgress, isActiveInPager, isDoubleColumn) {
-        if (isDoubleColumn || !isActiveInPager || listState.isScrollInProgress || (centeredTargetVideo == null && centeredTargetLiveRoom == null)) {
+        val allowLive = centeredTargetLiveRoom != null
+        val allowVideo = !isDoubleColumn && centeredTargetVideo != null
+        if (!isActiveInPager || listState.isScrollInProgress || (!allowLive && !allowVideo)) {
             if (activePreviewBvid != null || activePreviewLiveId != null) {
                 previewPlayer.pause()
                 activePreviewBvid = null
@@ -664,10 +677,13 @@ fun LittleTvFeedScreen(
             return@LaunchedEffect
         }
 
-        // Branch A: Centered item is an interleaved Live Stream card -> auto-play real live stream preview!
+        // Branch A: Centered item is an interleaved Live Stream card -> auto-play real-time SILENT live preview!
         if (centeredTargetLiveRoom != null) {
             val liveRoom = centeredTargetLiveRoom
-            if (activePreviewLiveId == liveRoom.globalId && previewPlayer.isPlaying) return@LaunchedEffect
+            if (activePreviewLiveId == liveRoom.globalId && previewPlayer.isPlaying) {
+                previewPlayer.volume = 0f
+                return@LaunchedEffect
+            }
             if (activePreviewBvid != null || (activePreviewLiveId != null && activePreviewLiveId != liveRoom.globalId)) {
                 previewPlayer.pause()
                 activePreviewBvid = null
@@ -721,7 +737,7 @@ fun LittleTvFeedScreen(
                     .createMediaSource(MediaItem.fromUri(line.url))
             }
             previewPlayer.setMediaSource(mediaSource)
-            previewPlayer.volume = if (isPreviewMuted) 0f else 1f
+            previewPlayer.volume = 0f // Strictly silent real-time live preview!
             previewPlayer.prepare()
             previewPlayer.playWhenReady = true
             return@LaunchedEffect
@@ -1805,47 +1821,74 @@ fun LittleTvFeedScreen(
                         }
                     } else if (isUnifiedHomeMode) {
                         if (isDoubleColumn) {
-                            val pairs = displayedHomeEntries.chunked(2)
-                            pairs.forEachIndexed { pairIdx, pair ->
+                            val dualVideos = displayedHomeEntries.mapNotNull {
+                                (it as? com.bilipure.music.core.recommendation.FeedMixScheduler.MixedFeedItem.VideoEntry)
+                            }
+                            val dualLives = displayedHomeEntries.mapNotNull {
+                                (it as? com.bilipure.music.core.recommendation.FeedMixScheduler.MixedFeedItem.LiveEntry)?.room
+                            }
+                            val videoRows = dualVideos.chunked(2)
+                            videoRows.forEachIndexed { rowIdx, pair ->
                                 item(key = "dual_home_${pair.first().stableKey}_${pair.getOrNull(1)?.stableKey ?: "end"}") {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(
-                                                start = 12.dp,
-                                                end = 12.dp,
-                                                top = if (pairIdx == 0) 8.dp else 0.dp,
-                                                bottom = 10.dp,
+                                                start = 6.dp,
+                                                end = 6.dp,
+                                                top = if (rowIdx == 0) 6.dp else 0.dp,
+                                                bottom = 6.dp,
                                             ),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         pair.forEach { entry ->
-                                            when (entry) {
-                                                is com.bilipure.music.core.recommendation.FeedMixScheduler.MixedFeedItem.LiveEntry -> {
-                                                    val liveRoom = entry.room
-                                                    BiliDualColumnLiveCard(
-                                                        room = liveRoom,
-                                                        onClick = { onOpenLiveRoom(liveRoom) },
-                                                        modifier = Modifier.weight(1f),
-                                                    )
-                                                }
-                                                is com.bilipure.music.core.recommendation.FeedMixScheduler.MixedFeedItem.VideoEntry -> {
-                                                    val v = entry.video
-                                                    BiliDualColumnVideoCard(
-                                                        video = v,
-                                                        tagLabel = v.tname.ifBlank { entry.primaryCategory.ifBlank { entry.reasonText.take(6) } },
-                                                        onClick = { onOpenVideo(v) },
-                                                        onMoreClick = {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            moreMenuVideo = v
-                                                        },
-                                                        modifier = Modifier.weight(1f),
-                                                    )
-                                                }
-                                            }
+                                            val v = entry.video
+                                            BiliDualColumnVideoCard(
+                                                video = v,
+                                                tagLabel = v.tname.ifBlank { entry.primaryCategory.ifBlank { entry.reasonText.take(6) } },
+                                                onClick = { onOpenVideo(v) },
+                                                onMoreClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    moreMenuVideo = v
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                            )
                                         }
                                         if (pair.size == 1) {
                                             Spacer(Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                                // Every 5 rows of dual-column videos, interleave one full-width landscape Live card
+                                // strictly ordered by our custom RecommendationProfile / UnifiedRecommendationEngine!
+                                if ((rowIdx + 1) % 5 == 0 && studioProfile.homeLiveRatioPercent > 0) {
+                                    val liveIdx = ((rowIdx + 1) / 5) - 1
+                                    val liveRoom = dualLives.getOrNull(liveIdx)
+                                    if (liveRoom != null) {
+                                        item(key = "live_card_${liveRoom.globalId}") {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 6.dp, end = 6.dp, bottom = 6.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (palette.isDark) Color(0xFF15161A) else palette.bgSurface),
+                                            ) {
+                                                FeedInterleavedLiveCard(
+                                                    room = liveRoom,
+                                                    inlinePreviewPlayer = if (activePreviewLiveId == liveRoom.globalId) previewPlayer else null,
+                                                    isPreviewFirstFrameRendered = isPreviewFirstFrameRendered,
+                                                    previewVideoRatio = previewVideoRatio,
+                                                    isPreviewMuted = true,
+                                                    onTogglePreviewMute = null,
+                                                    onClick = {
+                                                        previewPlayer.pause()
+                                                        activePreviewBvid = null
+                                                        activePreviewLiveId = null
+                                                        isPreviewFirstFrameRendered = false
+                                                        onOpenLiveRoom(liveRoom)
+                                                    },
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -1856,14 +1899,14 @@ fun LittleTvFeedScreen(
                             when (entry) {
                                 is com.bilipure.music.core.recommendation.FeedMixScheduler.MixedFeedItem.LiveEntry -> {
                                     val liveRoom = entry.room
-                                    item(key = entry.stableKey) {
+                                    item(key = "live_card_${liveRoom.globalId}") {
                                         FeedInterleavedLiveCard(
                                             room = liveRoom,
                                             inlinePreviewPlayer = if (activePreviewLiveId == liveRoom.globalId) previewPlayer else null,
                                             isPreviewFirstFrameRendered = isPreviewFirstFrameRendered,
                                             previewVideoRatio = previewVideoRatio,
-                                            isPreviewMuted = isPreviewMuted,
-                                            onTogglePreviewMute = { isPreviewMuted = !isPreviewMuted },
+                                            isPreviewMuted = true,
+                                            onTogglePreviewMute = null,
                                             onClick = {
                                                 previewPlayer.pause()
                                                 activePreviewBvid = null
@@ -1984,12 +2027,12 @@ fun LittleTvFeedScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(
-                                                start = 12.dp,
-                                                end = 12.dp,
-                                                top = if (pairIdx == 0) 8.dp else 0.dp,
-                                                bottom = 10.dp,
+                                                start = 6.dp,
+                                                end = 6.dp,
+                                                top = if (pairIdx == 0) 6.dp else 0.dp,
+                                                bottom = 6.dp,
                                             ),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         pair.forEachIndexed { colIdx, v ->
                                             val rank = if (isRankingTab) pairIdx * 2 + colIdx + 1 else null
@@ -2173,7 +2216,7 @@ fun LittleTvFeedScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 HorizontalDivider(color = palette.divider)
-                LittleTvSheetRow(Icons.Rounded.AutoAwesome, "多推荐此类内容（${cls.primaryCategory}）") {
+                LittleTvSheetRow(com.bilipure.music.ui.components.DeepSeekIcons.Whale, "多推荐此类内容（${cls.primaryCategory}）") {
                     aiMusicService.unifiedRecommendationEngine.interestManager.recordExplicitVideoAction(
                         profile = studioProfile,
                         video = target,
@@ -2466,60 +2509,31 @@ private fun FeedInterleavedLiveCard(
                         modifier = Modifier.size(width = fitW, height = fitH),
                     )
                 }
-                if (isPreviewFirstFrameRendered && onTogglePreviewMute != null) {
+                if (isPreviewFirstFrameRendered) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .padding(8.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(Color(0x883A3A42))
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onTogglePreviewMute()
-                            }
-                            .padding(horizontal = 9.dp, vertical = 4.dp),
+                            .background(Color(0x9912141A))
+                            .padding(horizontal = 8.dp, vertical = 3.5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         Icon(
-                            imageVector = if (isPreviewMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = if (isPreviewMuted) "取消静音" else "静音",
+                            imageVector = Icons.AutoMirrored.Rounded.VolumeOff,
+                            contentDescription = "静音实时预览",
                             tint = Color.White,
-                            modifier = Modifier.size(14.dp),
+                            modifier = Modifier.size(13.dp),
                         )
                         Text(
-                            text = if (isPreviewMuted) "预览中" else "声音已开",
-                            fontSize = 10.5.sp,
+                            text = "实时预览",
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = Color.White,
                         )
                     }
                 }
-            }
-            // Top-left Live badge with platform name
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(8.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0xE6E84A85))
-                    .padding(horizontal = 9.dp, vertical = 3.5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(Color.White),
-                )
-                Text(
-                    text = "直播中 · ${room.platform.displayName}",
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                )
             }
             // Bottom-right translucent gray online viewer count badge
             val liveAudienceLabel = when {
@@ -2546,11 +2560,21 @@ private fun FeedInterleavedLiveCard(
             }
         }
 
+        // Distinct per-platform brand color & short display label for the info/description section
+        val (platformShortName, platformColor) = when (room.platform) {
+            com.bilipure.music.core.live.LivePlatform.BILIBILI -> "B站直播" to Color(0xFFFB7299)
+            com.bilipure.music.core.live.LivePlatform.HUYA -> "虎牙直播" to Color(0xFFFF9600)
+            com.bilipure.music.core.live.LivePlatform.DOUYU -> "斗鱼直播" to Color(0xFFFF5D23)
+            com.bilipure.music.core.live.LivePlatform.ACFUN -> "AcFun" to Color(0xFFFD4C5D)
+            com.bilipure.music.core.live.LivePlatform.TWITCH -> "Twitch" to Color(0xFF9146FF)
+            com.bilipure.music.core.live.LivePlatform.YOUTUBE -> "YouTube" to Color(0xFFFF2D20)
+            com.bilipure.music.core.live.LivePlatform.DOUYIN -> "抖音直播" to Color(0xFFFE2C55)
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(80.dp)
-                .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 9.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
@@ -2566,12 +2590,12 @@ private fun FeedInterleavedLiveCard(
             )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
                     text = room.title.ifBlank { "${room.anchorName} 的直播间" },
                     fontSize = 13.5.sp,
-                    lineHeight = 17.5.sp,
+                    lineHeight = 18.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = if (palette.isDark) palette.textPrimary else Color(0xFF111216),
                     maxLines = 2,
@@ -2582,9 +2606,32 @@ private fun FeedInterleavedLiveCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    // Per-platform colored Live badge placed cleanly in the description/info row!
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(platformColor.copy(alpha = if (palette.isDark) 0.22f else 0.14f))
+                            .padding(horizontal = 5.5.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(platformColor),
+                        )
+                        Text(
+                            text = platformShortName,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = platformColor,
+                            maxLines = 1,
+                        )
+                    }
                     Text(
                         text = room.anchorName.ifBlank { "主播" },
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         lineHeight = 14.5.sp,
                         color = palette.textSecondary,
                         maxLines = 1,
@@ -2596,14 +2643,14 @@ private fun FeedInterleavedLiveCard(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0x2BE84A85))
-                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                .background(if (palette.isDark) Color(0x1CFFFFFF) else Color(0x120F172A))
+                                .padding(horizontal = 5.dp, vertical = 1.5.dp),
                         ) {
                             Text(
                                 text = room.areaName,
                                 fontSize = 9.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFFFFB3CE),
+                                fontWeight = FontWeight.Medium,
+                                color = palette.textSecondary,
                                 maxLines = 1,
                             )
                         }
@@ -2877,7 +2924,7 @@ internal fun YouTubeStyleVideoCard(
                         horizontalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = com.bilipure.music.ui.components.DeepSeekIcons.Whale,
                             contentDescription = null,
                             tint = palette.textMuted,
                             modifier = Modifier.size(if (compactDarkFeedStyle) 10.dp else 11.dp),
@@ -3154,26 +3201,25 @@ private fun BiliDualColumnVideoCard(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalBiliPurePalette.current
-    val cardShape = RoundedCornerShape(14.dp)
-    val cleanTag = tagLabel?.trim()?.takeIf { it.isNotBlank() }?.take(8)
+    val cardShape = RoundedCornerShape(6.dp)
+    val cardBg = if (palette.isDark) Color(0xFF15161A) else palette.bgSurface
 
     Column(
         modifier = modifier
             .pressableScale(0.975f)
             .clip(cardShape)
-            .background(palette.bgSurface)
-            .border(0.75.dp, palette.glassBorder, cardShape)
+            .background(cardBg)
             .clickable(onClick = onClick),
     ) {
-        // 16:10 Cover with smooth bottom vignette, play/comment stats on left, translucent duration pill on right
+        // Bilibili dual-column 16:10.5 cover proportion with clean bottom vignette stats & plain duration
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
+                .aspectRatio(16f / 10.5f)
                 .background(palette.bgElevated),
         ) {
             AsyncImage(
-                model = optimizeBiliThumbnailUrl(video.coverUrl, width = 672, height = 420),
+                model = optimizeBiliThumbnailUrl(video.coverUrl, width = 672, height = 440),
                 contentDescription = video.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
@@ -3191,10 +3237,10 @@ private fun BiliDualColumnVideoCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(7.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
                             .background(badgeBg)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
                     ) {
                         Text(
                             text = "TOP $rankIndex",
@@ -3208,11 +3254,10 @@ private fun BiliDualColumnVideoCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(7.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xB80E0E14))
-                            .border(0.6.dp, Color(0x44FFFFFF), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color(0xA60E0E14))
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
                     ) {
                         Text(
                             text = "竖屏",
@@ -3231,10 +3276,10 @@ private fun BiliDualColumnVideoCard(
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
-                            .padding(7.dp)
-                            .clip(RoundedCornerShape(6.dp))
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(4.dp))
                             .background(badgeColor.copy(alpha = 0.85f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
                     ) {
                         Text(
                             text = badgeText,
@@ -3246,39 +3291,39 @@ private fun BiliDualColumnVideoCard(
                 }
             }
 
-            // Bottom vignette + play/comment stats + translucent duration pill
+            // Bottom vignette + Bilibili-style play/comment counts on left & clean duration on right
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .align(Alignment.BottomCenter)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color(0xCC060608)),
+                            listOf(Color.Transparent, Color(0xBF060608)),
                         ),
                     )
-                    .padding(start = 8.dp, end = 7.dp, top = 20.dp, bottom = 6.dp),
+                    .padding(start = 7.dp, end = 7.dp, top = 18.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (video.viewCount > 0L) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PlayArrow,
                                 contentDescription = null,
                                 tint = Color.White.copy(alpha = 0.92f),
-                                modifier = Modifier.size(12.dp),
+                                modifier = Modifier.size(12.5.dp),
                             )
                             Text(
                                 text = Formatters.formatPlayCount(video.viewCount),
                                 fontSize = 10.5.sp,
-                                color = Color.White.copy(alpha = 0.94f),
+                                color = Color.White.copy(alpha = 0.95f),
                                 maxLines = 1,
                             )
                         }
@@ -3286,18 +3331,18 @@ private fun BiliDualColumnVideoCard(
                     if (video.replyCount > 0L) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.5.dp),
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.ChatBubbleOutline,
                                 contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.86f),
-                                modifier = Modifier.size(10.dp),
+                                tint = Color.White.copy(alpha = 0.88f),
+                                modifier = Modifier.size(10.5.dp),
                             )
                             Text(
                                 text = Formatters.formatPlayCount(video.replyCount),
                                 fontSize = 10.5.sp,
-                                color = Color.White.copy(alpha = 0.90f),
+                                color = Color.White.copy(alpha = 0.92f),
                                 maxLines = 1,
                             )
                         }
@@ -3306,60 +3351,36 @@ private fun BiliDualColumnVideoCard(
                 if (video.durationSec > 0) {
                     val mins = video.durationSec / 60
                     val secs = video.durationSec % 60
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .background(Color(0x9914141B))
-                            .padding(horizontal = 5.dp, vertical = 1.5.dp),
-                    ) {
-                        Text(
-                            text = "%02d:%02d".format(mins, secs),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = Color.White.copy(alpha = 0.95f),
-                            maxLines = 1,
-                        )
-                    }
+                    Text(
+                        text = "%d:%02d".format(mins, secs),
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Color.White.copy(alpha = 0.95f),
+                        maxLines = 1,
+                    )
                 }
             }
         }
 
-        // Stitch Card Body: Fixed 2-line title + Electric-Purple Micro-Tag + Avatar & Creator Footer
+        // Compact Bilibili Card Body: Fixed 2-line title + Creator Footer (NO extra bloat row, NO border!)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 10.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp),
+                .padding(start = 8.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = video.title,
                 fontSize = 13.5.sp,
-                lineHeight = 18.5.sp,
-                fontWeight = FontWeight.SemiBold,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Medium,
                 color = palette.textPrimary,
                 maxLines = 2,
                 minLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
 
-            // Signature Category / Reason Micro-Tag
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
-                    .background(palette.accentSoft)
-                    .padding(horizontal = 7.dp, vertical = 2.5.dp),
-            ) {
-                Text(
-                    text = cleanTag ?: "精选推荐",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.roseChipText,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            // Creator Avatar + Name + Overflow Menu
+            // Creator Row + Overflow Menu
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -3368,14 +3389,13 @@ private fun BiliDualColumnVideoCard(
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(18.dp)
+                            .size(16.dp)
                             .clip(CircleShape)
-                            .background(Color(0xFF23232D))
-                            .border(0.6.dp, Color(0x44FF5C93), CircleShape),
+                            .background(palette.bgElevated),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (video.authorAvatar.isNotBlank()) {
@@ -3388,16 +3408,16 @@ private fun BiliDualColumnVideoCard(
                         } else {
                             Text(
                                 text = (video.authorName.firstOrNull() ?: 'U').toString(),
-                                fontSize = 9.sp,
+                                fontSize = 8.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFFFFB3CE),
+                                color = palette.textMuted,
                             )
                         }
                     }
                     Text(
                         text = video.authorName.ifBlank { "UP主" },
                         fontSize = 11.5.sp,
-                        color = Color(0xFF9C9CA8),
+                        color = palette.textMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -3405,7 +3425,7 @@ private fun BiliDualColumnVideoCard(
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "更多",
-                    tint = Color(0xFF7E7E8A),
+                    tint = palette.textMuted,
                     modifier = Modifier
                         .size(16.dp)
                         .clickable(onClick = onMoreClick),
@@ -3421,7 +3441,9 @@ private fun BiliDualColumnLiveCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val cardShape = RoundedCornerShape(14.dp)
+    val palette = LocalBiliPurePalette.current
+    val cardShape = RoundedCornerShape(6.dp)
+    val cardBg = if (palette.isDark) Color(0xFF15161A) else palette.bgSurface
     val (platLabel, platColor) = when (room.platform) {
         com.bilipure.music.core.live.LivePlatform.HUYA -> "虎牙" to Color(0xFFFF9600)
         com.bilipure.music.core.live.LivePlatform.DOUYU -> "斗鱼" to Color(0xFFFF5D23)
@@ -3435,15 +3457,14 @@ private fun BiliDualColumnLiveCard(
         modifier = modifier
             .pressableScale(0.975f)
             .clip(cardShape)
-            .background(Color(0xFF111116))
-            .border(0.75.dp, Color(0x38FF5C93), cardShape)
+            .background(cardBg)
             .clickable(onClick = onClick),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 10f)
-                .background(Color(0xFF1A1A22)),
+                .aspectRatio(16f / 10.5f)
+                .background(palette.bgElevated),
         ) {
             AsyncImage(
                 model = room.coverUrl,

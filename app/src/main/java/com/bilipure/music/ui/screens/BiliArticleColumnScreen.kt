@@ -1120,7 +1120,7 @@ fun BiliArticleColumnScreen(
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        imageVector = com.bilipure.music.ui.components.DeepSeekIcons.Whale,
                                         contentDescription = null,
                                         tint = palette.accent,
                                         modifier = Modifier.size(13.5.dp),
@@ -2019,7 +2019,7 @@ internal fun ArticleFeedbackSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                    Icon(com.bilipure.music.ui.components.DeepSeekIcons.Whale, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                     Column {
                         Text("推荐原因", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = palette.accent)
                         Text(article.aiReason, fontSize = 12.5.sp, color = palette.textPrimary)

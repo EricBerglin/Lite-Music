@@ -853,11 +853,7 @@ fun DeepSeekAnimeBadge(
 ) {
     val palette = LocalBiliPurePalette.current
     val shape = RoundedCornerShape(cornerRadius)
-    Image(
-        painter = painterResource(id = R.drawable.ic_deepseek_pink),
-        contentDescription = "DeepSeek AI",
-        colorFilter = if (palette.isDark || palette.isAccentVariant) ColorFilter.tint(palette.accentFill) else null,
-        contentScale = ContentScale.Crop,
+    Box(
         modifier = modifier
             .size(size)
             .clip(shape)
@@ -865,7 +861,15 @@ fun DeepSeekAnimeBadge(
                 if (palette.isDark) palette.bgElevated else Color.White
             )
             .border(0.7.dp, palette.glassBorder, shape),
-    )
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = DeepSeekIcons.Whale,
+            contentDescription = "DeepSeek AI",
+            tint = palette.accent,
+            modifier = Modifier.size(size * 0.62f),
+        )
+    }
 }
 
 /**

@@ -1058,6 +1058,47 @@ fun SocialPostFeedScreen(
                                         Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                                     }
                                 },
+                                onHotCommentLikeClick = { comment ->
+                                    if (!isBiliLoggedIn) {
+                                        Toast.makeText(context, "请先登录 B 站账号后再点赞评论", Toast.LENGTH_SHORT).show()
+                                        onOpenQrLogin()
+                                    } else {
+                                        val oid = post.rawArticle.effectiveCommentOid
+                                        val replyType = post.rawArticle.effectiveCommentType
+                                        if (oid > 0L && comment.rpid > 0L) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val nextLiked = !comment.isLiked
+                                            val delta = if (nextLiked) 1L else -1L
+                                            val prevList = hotCommentsByPostId[post.stableId].orEmpty()
+                                            hotCommentsByPostId[post.stableId] = prevList.map { c ->
+                                                if (c.rpid == comment.rpid) {
+                                                    c.copy(
+                                                        isLiked = nextLiked,
+                                                        likeCount = (c.likeCount + delta).coerceAtLeast(0L),
+                                                    )
+                                                } else c
+                                            }
+                                            scope.launch {
+                                                val result = withContext(Dispatchers.IO) {
+                                                    biliApi.toggleCommentLike(
+                                                        oid = oid,
+                                                        rpid = comment.rpid,
+                                                        like = nextLiked,
+                                                        replyType = replyType,
+                                                    )
+                                                }
+                                                result.onFailure { err ->
+                                                    hotCommentsByPostId[post.stableId] = prevList
+                                                    Toast.makeText(
+                                                        context,
+                                                        err.message ?: "点赞失败",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                            }
+                                        }
+                                    }
+                                },
                                 onBookmarkClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     controller.toggleLocalBookmark(post) { msg ->
@@ -1728,6 +1769,7 @@ private fun SocialPostTimelineRow(
     onQuoteImageClick: (Int) -> Unit,
     onCommentClick: () -> Unit,
     onLikeClick: () -> Unit,
+    onHotCommentLikeClick: (BiliComment) -> Unit = {},
     onBookmarkClick: () -> Unit,
     onShareClick: () -> Unit,
     onMoreClick: () -> Unit,
@@ -2152,47 +2194,58 @@ private fun SocialPostTimelineRow(
                                 modifier = Modifier.padding(top = 2.dp),
                             )
 
-                            if (comment.replyCount > 0 || comment.likeCount > 0L) {
-                                Row(
-                                    modifier = Modifier.padding(top = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                ) {
-                                    if (comment.replyCount > 0) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.ChatBubbleOutline,
-                                                contentDescription = null,
-                                                tint = subInkColor,
-                                                modifier = Modifier.size(13.dp),
-                                            )
-                                            Text(
-                                                text = formatCompactProfileCount(comment.replyCount.toLong()),
-                                                fontSize = 11.5.sp,
-                                                color = subInkColor,
-                                            )
-                                        }
+                            Row(
+                                modifier = Modifier.padding(top = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                if (comment.replyCount > 0) {
+                                    Row(
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ChatBubbleOutline,
+                                            contentDescription = null,
+                                            tint = subInkColor,
+                                            modifier = Modifier.size(13.dp),
+                                        )
+                                        Text(
+                                            text = formatCompactProfileCount(comment.replyCount.toLong()),
+                                            fontSize = 11.5.sp,
+                                            color = subInkColor,
+                                        )
                                     }
-                                    if (comment.likeCount > 0L) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable(
+                                            interactionSource = remember(comment.rpid) {
+                                                androidx.compose.foundation.interaction.MutableInteractionSource()
+                                            },
+                                            indication = null,
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.FavoriteBorder,
-                                                contentDescription = null,
-                                                tint = subInkColor,
-                                                modifier = Modifier.size(13.dp),
-                                            )
-                                            Text(
-                                                text = formatCompactProfileCount(comment.likeCount),
-                                                fontSize = 11.5.sp,
-                                                color = subInkColor,
-                                            )
+                                            onHotCommentLikeClick(comment)
                                         }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (comment.isLiked) Icons.Rounded.Favorite else Icons.Outlined.FavoriteBorder,
+                                        contentDescription = if (comment.isLiked) "取消点赞" else "点赞评论",
+                                        tint = if (comment.isLiked) brandPink else subInkColor,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    if (comment.likeCount > 0L) {
+                                        Text(
+                                            text = formatCompactProfileCount(comment.likeCount),
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (comment.isLiked) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (comment.isLiked) brandPink else subInkColor,
+                                        )
                                     }
                                 }
                             }

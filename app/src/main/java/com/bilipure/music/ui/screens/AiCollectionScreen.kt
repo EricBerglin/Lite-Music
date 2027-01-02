@@ -268,7 +268,7 @@ fun AiCollectionScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = if (selectedKind == AiCollectionKind.ANALYSIS) Icons.Rounded.Bolt else Icons.Rounded.AutoAwesome,
+                            imageVector = com.bilipure.music.ui.components.DeepSeekIcons.Whale,
                             contentDescription = null,
                             tint = accent,
                             modifier = Modifier.size(28.dp),
@@ -729,7 +729,7 @@ private fun AiCollectionDetailChatScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+                            Icon(com.bilipure.music.ui.components.DeepSeekIcons.Whale, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
                             Text("DeepSeek 追问回复", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = accent)
                         }
                         Text(

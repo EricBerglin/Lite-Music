@@ -1354,7 +1354,7 @@ fun MultiPlatformFeedbackSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                    Icon(DeepSeekIcons.Whale, contentDescription = null, tint = palette.accent, modifier = Modifier.size(16.dp))
                     Column {
                         Text("推荐原因", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = palette.accent)
                         Text(item.recommendationReason, fontSize = 12.5.sp, color = palette.textPrimary)

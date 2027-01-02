@@ -220,7 +220,7 @@ fun DeepSeekVideoAiSheet(
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
+                                imageVector = DeepSeekIcons.Whale,
                                 contentDescription = "选择 DeepSeek 模型与思考深度",
                                 tint = biliPink,
                                 modifier = Modifier.size(12.dp),
@@ -454,7 +454,7 @@ fun DeepSeekVideoAiSheet(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Rounded.AutoAwesome,
+                                            imageVector = DeepSeekIcons.Whale,
                                             contentDescription = null,
                                             tint = biliPink,
                                             modifier = Modifier.size(14.dp),
@@ -696,7 +696,7 @@ fun DeepSeekVideoAiSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = DeepSeekIcons.Whale,
                             contentDescription = null,
                             tint = biliPink,
                             modifier = Modifier.size(17.dp),

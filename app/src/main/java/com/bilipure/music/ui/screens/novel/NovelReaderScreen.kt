@@ -846,7 +846,7 @@ fun NovelReaderScreen(
                 ReaderIconButton(Icons.Rounded.SwapHoriz, "换源") {
                     showSourceSheet = true
                 }
-                ReaderIconButton(Icons.Rounded.AutoAwesome, "AI 助手") {
+                ReaderIconButton(com.bilipure.music.ui.components.DeepSeekIcons.Whale, "AI 助手") {
                     if (!repository.aiAssistant.isAiConfigured()) {
                         Toast.makeText(context, "请先在「我的 → 设置」中配置 AI API Key", Toast.LENGTH_LONG).show()
                     } else if (!config.aiConsentGranted) {

@@ -63,6 +63,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -91,6 +92,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Sensors
 import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material.icons.outlined.Smartphone
+import androidx.compose.material.icons.outlined.MailOutline
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -453,7 +455,7 @@ fun VideoLivePagerScreen(
     val searchHeaderHeight = 46.dp * chromeRevealFraction
     val searchHeaderAlpha = chromeRevealFraction
     val liveRailHeight = liveRailFullHeight * chromeRevealFraction
-    val bottomBarClearanceForFeeds = 60.dp
+    val bottomBarClearanceForFeeds = 76.dp
     val statusBarTopPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val screenWidthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
     val maxSafeDrawerDp = minOf(360f, (screenWidthDp - 40).coerceAtLeast(240).toFloat())
@@ -1148,6 +1150,35 @@ fun VideoLivePagerScreen(
                             modifier = Modifier.size(24.dp),
                         )
                     }
+                    // Heybox-style Top-Right Messages / Notifications icon (1-tap Bilibili Message Center)
+                    val msgBadgeText = if (isBiliLoggedIn) unreadSummary.badgeText() else null
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                showMorePanel = false
+                                onOpenMessageCenter()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Outlined.MailOutline,
+                            contentDescription = "消息通知",
+                            tint = if (isSunny) Color(0xFF0F172A) else Color(0xEBFFFFFF),
+                            modifier = Modifier.size(22.dp),
+                        )
+                        if (msgBadgeText != null) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 2.dp, y = 2.dp)
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(biliPink),
+                            )
+                        }
+                    }
                 }
             }
             // Row 2: X-Style Cross-Platform Followed Live Capsules (strictly collapsed to 0dp when empty or disabled!)
@@ -1255,7 +1286,7 @@ fun VideoLivePagerScreen(
                                 }
                             }
                         }
-                        MikuBottomNavTab.NOTIFICATIONS -> onOpenMessageCenter()
+                        MikuBottomNavTab.VERTICAL_VIDEO -> onOpenVerticalFeed()
                     }
                 },
                 modifier = Modifier.align(Alignment.BottomCenter),

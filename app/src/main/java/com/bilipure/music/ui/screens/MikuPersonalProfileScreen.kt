@@ -716,9 +716,9 @@ internal fun MikuPersonalProfileScreen(
                     // Row 5: DeepSeek AI
                     PlatformAccountRow(
                         palette = palette,
-                        icon = Icons.Rounded.AutoAwesome,
-                        iconBg = if (palette.isDark) Color(0xFF201A38) else Color(0xFFF0ECFE),
-                        iconTint = Color(0xFF7C5CFC),
+                        icon = com.bilipure.music.ui.components.DeepSeekIcons.Whale,
+                        iconBg = palette.accent.copy(alpha = if (palette.isDark) 0.16f else 0.12f),
+                        iconTint = palette.accent,
                         title = "DeepSeek AI",
                         subtitle = if (isDeepSeekConfigured) {
                             "智能推荐与识词 · $deepSeekModelLabel"

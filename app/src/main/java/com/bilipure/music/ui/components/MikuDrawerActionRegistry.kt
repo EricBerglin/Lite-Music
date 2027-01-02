@@ -110,7 +110,7 @@ object MikuDrawerActionRegistry {
             stableId = ID_AI_PLAYLIST_MATCH,
             title = "歌单匹配",
             subtitle = "AI 智能歌单与歌曲匹配",
-            icon = Icons.Outlined.AutoAwesome,
+            icon = DeepSeekIcons.Whale,
             category = DrawerActionCategory.MEDIA,
         ),
         MikuDrawerActionSpec(

@@ -107,7 +107,7 @@ fun BrowserMenuSheet(
         MenuGridItem(BrowserMenuAction.REFRESH, "刷新", Icons.Outlined.Refresh),
         // Row 2
         MenuGridItem(BrowserMenuAction.READER_MODE, "阅读模式", Icons.Outlined.MenuBook, isReaderMode),
-        MenuGridItem(BrowserMenuAction.AI_ASSISTANT, "AI 助手", Icons.Outlined.AutoAwesome),
+        MenuGridItem(BrowserMenuAction.AI_ASSISTANT, "AI 助手", com.bilipure.music.ui.components.DeepSeekIcons.Whale),
         MenuGridItem(BrowserMenuAction.TRANSLATE, "网页翻译", Icons.Outlined.Translate),
         MenuGridItem(BrowserMenuAction.FIND_IN_PAGE, "页内查找", Icons.Outlined.FindInPage),
         // Row 3

@@ -2362,7 +2362,7 @@ internal fun AiProposalBottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
+                Icon(com.bilipure.music.ui.components.DeepSeekIcons.Whale, contentDescription = null, tint = colors.accent, modifier = Modifier.size(20.dp))
                 Text(if (isLocalPreset) "本地快捷预设预览" else "我会这样调整你的推荐", fontSize = 17.5.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
             }
             if (isLocalPreset) {

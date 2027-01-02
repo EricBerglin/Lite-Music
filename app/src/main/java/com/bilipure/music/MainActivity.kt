@@ -3673,6 +3673,8 @@ private fun BiliPureRootShell(
                             val msgUi by app.biliMessageController.uiState.collectAsState()
                             com.bilipure.music.ui.screens.DeepSeekAssistantScreen(
                                 deepSeekClient = app.deepSeekClient,
+                                biliApi = app.biliApi,
+                                followedLiveRailController = app.followedLiveRailController,
                                 isDeepSeekConfigured = isDeepSeekConfigured,
                                 isBiliLoggedIn = currentUser != null && app.cookieJar.isLoggedIn(),
                                 unreadSummary = msgUi.unread,
@@ -3684,14 +3686,58 @@ private fun BiliPureRootShell(
                                 onOpenAiCollection = {
                                     subPage = SubPage.AiCollection(returnTo = SubPage.DeepSeekChat)
                                 },
+                                onOpenVideo = { video ->
+                                    returnSubPageAfterVideoPlayer = SubPage.DeepSeekChat
+                                    subPage = SubPage.LittleTvPlayer(video)
+                                },
+                                onPlayTrack = { track, queue ->
+                                    app.playerController.playTrack(track, queue.ifEmpty { listOf(track) })
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "正在播放：${track.cleanTitle.ifBlank { track.title }}",
+                                        android.widget.Toast.LENGTH_SHORT,
+                                    ).show()
+                                },
+                                onOpenLiveRoom = { room ->
+                                    returnSubPageAfterLivePlayer = SubPage.DeepSeekChat
+                                    subPage = SubPage.LivePlayer(room)
+                                },
+                                onAgentNavigate = { targetId ->
+                                    when (targetId) {
+                                        "open_algorithm_studio", "algorithm_studio" -> subPage = SubPage.AlgorithmCard
+                                        "open_ai_collection", "ai_collection" -> subPage = SubPage.AiCollection(returnTo = SubPage.DeepSeekChat)
+                                        "open_message_center", "message_center" -> subPage = SubPage.BiliMessageCenter
+                                        "open_vertical_video", "vertical_video" -> subPage = SubPage.VerticalVideoFeed()
+                                        "open_video_home" -> {
+                                            littleTvPagerPage = 0
+                                            subPage = SubPage.LittleTv
+                                        }
+                                        "open_live_hall", "live_hall" -> {
+                                            littleTvPagerPage = 1
+                                            subPage = SubPage.LittleTv
+                                        }
+                                        "open_posts", "posts" -> {
+                                            littleTvPagerPage = 2
+                                            subPage = SubPage.LittleTv
+                                        }
+                                        "open_music_home", "music_home" -> subPage = null
+                                        "sunny_mode_on" -> app.preferences.setVideoSunnyMode(true)
+                                        "sunny_mode_off" -> app.preferences.setVideoSunnyMode(false)
+                                    }
+                                },
+                                onPauseBackgroundMusic = {
+                                    if (app.playerController.state.value.isPlaying) {
+                                        app.playerController.pause()
+                                    }
+                                },
                                 onBottomTabClick = { tab ->
                                     when (tab) {
                                         com.bilipure.music.ui.components.MikuBottomNavTab.HOME -> {
                                             littleTvPagerPage = 0
                                             subPage = SubPage.LittleTv
                                         }
-                                        com.bilipure.music.ui.components.MikuBottomNavTab.NOTIFICATIONS -> {
-                                            subPage = SubPage.BiliMessageCenter
+                                        com.bilipure.music.ui.components.MikuBottomNavTab.VERTICAL_VIDEO -> {
+                                            subPage = SubPage.VerticalVideoFeed()
                                         }
                                         com.bilipure.music.ui.components.MikuBottomNavTab.AI_ASSISTANT -> Unit
                                         com.bilipure.music.ui.components.MikuBottomNavTab.POSTS -> {
@@ -5360,7 +5406,7 @@ private fun BiliPureRootShell(
                     )
                 }
             }
-            if (subPage != null && subPage != SubPage.Settings && subPage !is SubPage.AiCollection && subPage != SubPage.DeepSeekChat && subPage != SubPage.Search && subPage !is SubPage.ArticleSearch && subPage !is SubPage.ArticleReader && subPage != SubPage.LittleTv && subPage != SubPage.AlgorithmCard && subPage !is SubPage.VerticalVideoFeed && subPage != SubPage.YouTubeWebChannel && subPage != SubPage.TwitchWebChannel && subPage != SubPage.LittleTvSearch && subPage != SubPage.LiveSearch && subPage != SubPage.Novel && subPage != SubPage.MyBiliProfile && subPage != SubPage.MikuProfile && subPage !is SubPage.LittleTvPlayer && subPage !is SubPage.LivePlayer && subPage !is SubPage.Browser && subPage !is SubPage.ZhihuWebReader && playbackState.currentTrack != null) {
+            if (subPage != null && subPage != SubPage.Settings && subPage !is SubPage.AiCollection && subPage != SubPage.BiliMessageCenter && subPage != SubPage.DeepSeekChat && subPage != SubPage.Search && subPage !is SubPage.ArticleSearch && subPage !is SubPage.ArticleReader && subPage != SubPage.LittleTv && subPage != SubPage.AlgorithmCard && subPage !is SubPage.VerticalVideoFeed && subPage != SubPage.YouTubeWebChannel && subPage != SubPage.TwitchWebChannel && subPage != SubPage.LittleTvSearch && subPage != SubPage.LiveSearch && subPage != SubPage.Novel && subPage != SubPage.MyBiliProfile && subPage != SubPage.MikuProfile && subPage !is SubPage.LittleTvPlayer && subPage !is SubPage.LivePlayer && subPage !is SubPage.Browser && subPage !is SubPage.ZhihuWebReader && playbackState.currentTrack != null) {
                 // Subpages (AI Match, Collections): centered compact pure-white Mini Player pill only (hidden on Search & Settings!)
                 Box(
                     modifier = Modifier

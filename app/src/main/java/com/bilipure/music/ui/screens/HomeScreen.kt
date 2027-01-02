@@ -385,13 +385,13 @@ fun HomeScreen(
                             modifier = Modifier
                                 .size(32.dp)
                                 .clip(CircleShape)
-                                .background(palette.accentSecondary.copy(alpha = 0.22f)),
+                                .background(palette.accent.copy(alpha = 0.16f)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.AutoAwesome,
+                                imageVector = com.bilipure.music.ui.components.DeepSeekIcons.Whale,
                                 contentDescription = null,
-                                tint = palette.accentSecondary,
+                                tint = palette.accent,
                                 modifier = Modifier.size(17.dp),
                             )
                         }
@@ -697,9 +697,9 @@ private fun GalleryCuratedCard(
                 ) {
                     if (playlist.isAiGenerated) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = com.bilipure.music.ui.components.DeepSeekIcons.Whale,
                             contentDescription = null,
-                            tint = palette.accentSecondary,
+                            tint = palette.accent,
                             modifier = Modifier.size(12.dp),
                         )
                     }

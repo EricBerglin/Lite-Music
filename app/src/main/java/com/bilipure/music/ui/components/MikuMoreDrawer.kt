@@ -627,7 +627,7 @@ private fun MikuAlgorithmEntryCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
+                        imageVector = DeepSeekIcons.Whale,
                         contentDescription = null,
                         tint = tokens.accent,
                         modifier = Modifier.size(20.dp),

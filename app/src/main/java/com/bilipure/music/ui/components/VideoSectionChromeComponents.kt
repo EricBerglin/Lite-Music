@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -32,11 +33,10 @@ import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.MusicNote
-import androidx.compose.material.icons.outlined.Notifications
+import androidx.compose.material.icons.outlined.SmartDisplay
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -374,15 +374,16 @@ fun ProgressiveFrostedBackdrop(
  * with the DeepSeek AI Assistant centered in slot #3.
  */
 enum class MikuBottomNavTab(
+    val label: String,
     val contentDesc: String,
     val outlinedIcon: ImageVector,
     val filledIcon: ImageVector,
 ) {
-    HOME("视频推荐首页", Icons.Outlined.Home, Icons.Filled.Home),
-    NOTIFICATIONS("消息通知", Icons.Outlined.Notifications, Icons.Filled.Notifications),
-    AI_ASSISTANT("DeepSeek AI 助手", Icons.Outlined.AutoAwesome, Icons.Filled.AutoAwesome),
-    POSTS("帖子信息流", Icons.AutoMirrored.Outlined.Article, Icons.AutoMirrored.Filled.Article),
-    MUSIC("音乐首页", Icons.Outlined.MusicNote, Icons.Filled.MusicNote),
+    HOME("首页", "视频推荐首页", Icons.Outlined.Home, Icons.Filled.Home),
+    VERTICAL_VIDEO("竖屏", "竖屏视频", Icons.Outlined.SmartDisplay, Icons.Filled.SmartDisplay),
+    AI_ASSISTANT("DeepSeek", "DeepSeek AI 助手", DeepSeekIcons.Whale, DeepSeekIcons.Whale),
+    POSTS("帖子", "帖子信息流", Icons.AutoMirrored.Outlined.Article, Icons.AutoMirrored.Filled.Article),
+    MUSIC("音乐", "音乐首页", Icons.Outlined.MusicNote, Icons.Filled.MusicNote),
 }
 
 /**
@@ -413,8 +414,8 @@ fun MikuBottomNavigationBar(
     val density = LocalDensity.current
 
     val navBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val effectiveBottomInset = (navBottomInset * 0.58f).coerceAtLeast(if (navBottomInset > 0.dp) 8.dp else 0.dp)
-    val bodyHeight = 46.dp
+    val effectiveBottomInset = navBottomInset.coerceAtLeast(if (navBottomInset > 0.dp) 12.dp else 6.dp)
+    val bodyHeight = 56.dp
     val featherExtension = 10.dp
     val totalSurfaceHeight = bodyHeight + effectiveBottomInset + featherExtension
     val slideDistancePx = with(density) { (bodyHeight + effectiveBottomInset + 8.dp).toPx() }
@@ -466,13 +467,10 @@ fun MikuBottomNavigationBar(
                 .fillMaxWidth()
                 .height(bodyHeight + effectiveBottomInset),
         ) {
-            HorizontalDivider(color = hairlineColor, thickness = 0.5.dp)
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(bodyHeight)
-                    .padding(top = 2.dp),
+                    .height(bodyHeight),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MikuBottomNavTab.entries.forEach { tab ->
@@ -487,19 +485,12 @@ fun MikuBottomNavigationBar(
                         ),
                         label = "navIconPressScale_${tab.name}",
                     )
-                    val badgeText = if (tab == MikuBottomNavTab.NOTIFICATIONS && isBiliLoggedIn) {
-                        unreadSummary.badgeText()
-                    } else null
-                    val showUnknownDot = tab == MikuBottomNavTab.NOTIFICATIONS &&
-                        isBiliLoggedIn &&
-                        badgeText == null &&
-                        unreadSummary.hasUnknownUnreadDot
 
                     Box(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 52.dp)
                             .semantics {
                                 contentDescription = tab.contentDesc
                                 selected = isSelected
@@ -518,84 +509,65 @@ fun MikuBottomNavigationBar(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Box(
-                            modifier = Modifier.graphicsLayer {
-                                scaleX = pressScale
-                                scaleY = pressScale
-                            },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Crossfade(
-                                targetState = isSelected,
-                                animationSpec = tween(durationMillis = if (reducedMotion) 80 else 185),
-                                label = "navIconCrossfade_${tab.name}",
-                            ) { active ->
-                                if (tab == MikuBottomNavTab.AI_ASSISTANT && active) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(25.dp)
-                                            .clip(androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
-                                            .background(activeTint),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = tab.filledIcon,
-                                            contentDescription = tab.contentDesc,
-                                            tint = if (isDark) Color(0xFF0A0A0D) else Color.White,
-                                            modifier = Modifier.size(18.dp),
-                                        )
+                        if (tab == MikuBottomNavTab.AI_ASSISTANT) {
+                            // Heybox-style prominent centered rounded-rectangle pill housing DeepSeek Whale
+                            val centerBg = when {
+                                isSelected -> accentColor
+                                isDark -> Color(0xFFE4E7EE)
+                                else -> Color(0xFFE4EFFD)
+                            }
+                            val centerIconTint = when {
+                                isSelected -> Color.White
+                                isDark -> Color(0xFF12141A)
+                                else -> accentColor
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        scaleX = pressScale
+                                        scaleY = pressScale
                                     }
-                                } else {
+                                    .width(46.dp)
+                                    .height(34.dp)
+                                    .clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp))
+                                    .background(centerBg),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = DeepSeekIcons.Whale,
+                                    contentDescription = tab.contentDesc,
+                                    tint = centerIconTint,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier.graphicsLayer {
+                                    scaleX = pressScale
+                                    scaleY = pressScale
+                                },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(1.dp),
+                            ) {
+                                Crossfade(
+                                    targetState = isSelected,
+                                    animationSpec = tween(durationMillis = if (reducedMotion) 80 else 185),
+                                    label = "navIconCrossfade_${tab.name}",
+                                ) { active ->
                                     Icon(
                                         imageVector = if (active) tab.filledIcon else tab.outlinedIcon,
                                         contentDescription = tab.contentDesc,
-                                        tint = if (active) activeTint else inactiveTint,
-                                        modifier = Modifier.size(24.dp),
+                                        tint = if (active) accentColor else inactiveTint,
+                                        modifier = Modifier.size(23.dp),
                                     )
                                 }
-                            }
-
-                            // Subtle top-right active brand dot (when no numeric unread badge occupies the corner)
-                            if (isSelected && tab != MikuBottomNavTab.AI_ASSISTANT && badgeText == null && !showUnknownDot) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 3.dp, y = (-2).dp)
-                                        .size(5.dp)
-                                        .clip(CircleShape)
-                                        .background(accentColor),
-                                )
-                            }
-
-                            // Unread badge for Bell Notifications tab (only when Bilibili is logged in!)
-                            if (badgeText != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = if (badgeText.length > 1) 9.dp else 6.dp, y = (-4).dp)
-                                        .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
-                                        .clip(CircleShape)
-                                        .background(accentColor)
-                                        .padding(horizontal = 4.dp, vertical = 1.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = badgeText,
-                                        color = Color.White,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        lineHeight = 11.sp,
-                                    )
-                                }
-                            } else if (showUnknownDot) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 3.dp, y = (-2).dp)
-                                        .size(7.dp)
-                                        .clip(CircleShape)
-                                        .background(accentColor),
+                                Text(
+                                    text = tab.label,
+                                    color = if (isSelected) activeTint else inactiveTint,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    lineHeight = 13.sp,
                                 )
                             }
                         }

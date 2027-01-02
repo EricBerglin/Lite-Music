@@ -256,7 +256,7 @@ fun BrowserReaderOverlay(
                     .clickable(onClick = onOpenAiAssistant),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Outlined.AutoAwesome, contentDescription = "AI 网页助手", tint = palette.accent, modifier = Modifier.size(19.dp))
+                Icon(com.bilipure.music.ui.components.DeepSeekIcons.Whale, contentDescription = "AI 网页助手", tint = palette.accent, modifier = Modifier.size(19.dp))
             }
             // Appearance
             Box(
@@ -678,7 +678,7 @@ fun BrowserAiSheet(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
+                Icon(com.bilipure.music.ui.components.DeepSeekIcons.Whale, contentDescription = null, tint = palette.accent, modifier = Modifier.size(20.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text("AI 网页助手", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = palette.textPrimary)
                     Text("仅用户主动触发 · 自动隔离无痕页与登录/支付敏感页", fontSize = 11.sp, color = palette.textMuted)
@@ -911,7 +911,7 @@ fun BrowserToolboxSheet(
                 onDismiss()
                 onOpenExtensions()
             }
-            ToolboxActionRow(Icons.Outlined.AutoAwesome, "AI 网页助手", "摘要、分段总结、多语言与双语对照翻译、问答") {
+            ToolboxActionRow(com.bilipure.music.ui.components.DeepSeekIcons.Whale, "AI 网页助手", "摘要、分段总结、多语言与双语对照翻译、问答") {
                 onDismiss()
                 onOpenAiAssistant()
             }
